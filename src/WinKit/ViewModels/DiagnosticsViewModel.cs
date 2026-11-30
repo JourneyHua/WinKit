@@ -26,6 +26,9 @@ public sealed class DiagnosticsViewModel : ObservableObject, IModule, IDisposabl
     private IReadOnlyList<AnomalyAlert> _historyAlerts = Array.Empty<AnomalyAlert>();
     private AnomalyAlert? _selectedAlert;
     private NetworkConnectionItem? _selectedConnection;
+    private IReadOnlyList<DiagnosticIssue> _allPriorityIssues = Array.Empty<DiagnosticIssue>();
+    private IReadOnlyList<DiagnosticIssue> _priorityIssues = Array.Empty<DiagnosticIssue>();
+    private int _selectedTabIndex;
     private bool _working;
     private bool _disposed;
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true, UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow };
@@ -50,6 +53,7 @@ public sealed class DiagnosticsViewModel : ObservableObject, IModule, IDisposabl
         OpenProcessesCommand = new RelayCommand(() => _navigate?.Invoke("processes"));
         OpenActionsCommand = new RelayCommand(() => _navigate?.Invoke("securityactions"));
         OpenDiagnosticsCommand = new RelayCommand(() => _navigate?.Invoke("diagnostics"));
+        OpenIssueCommand = new RelayCommand(parameter => OpenIssue(parameter as DiagnosticIssue), parameter => !_disposed && parameter is DiagnosticIssue);
     }
 
     public event Action<MonitoringSnapshot>? SnapshotUpdated;
@@ -79,10 +83,39 @@ public sealed class DiagnosticsViewModel : ObservableObject, IModule, IDisposabl
     public string Filter { get => _filter; set { if (Set(ref _filter, value)) OnPropertyChanged(nameof(Connections)); } }
     public string SettingsJson { get => _settingsJson; set => Set(ref _settingsJson, value); }
     public bool IsWorking { get => _working; private set { if (!Set(ref _working, value)) return; RefreshCommand.RaiseCanExecuteChanged(); SaveSettingsCommand.RaiseCanExecuteChanged(); LoadHistoryCommand.RaiseCanExecuteChanged(); ClearHistoryCommand.RaiseCanExecuteChanged(); ExportHistoryCommand.RaiseCanExecuteChanged(); } }
-    public AnomalyAlert? SelectedAlert { get => _selectedAlert; set { if (!Set(ref _selectedAlert, value)) return; OnPropertyChanged(nameof(SelectedEvidence)); MuteAlertCommand.RaiseCanExecuteChanged(); AllowProcessCommand.RaiseCanExecuteChanged(); } }
+    public AnomalyAlert? SelectedAlert { get => _selectedAlert; set { if (!Set(ref _selectedAlert, value)) return; OnPropertyChanged(nameof(SelectedEvidence)); OnPropertyChanged(nameof(SelectedGuidance)); MuteAlertCommand.RaiseCanExecuteChanged(); AllowProcessCommand.RaiseCanExecuteChanged(); } }
+    public DiagnosticIssue? SelectedGuidance => SelectedAlert is { } alert ? DiagnosticGuidance.ForAlert(alert) : null;
+    public int SelectedTabIndex { get => _selectedTabIndex; set => Set(ref _selectedTabIndex, value); }
     public NetworkConnectionItem? SelectedConnection { get => _selectedConnection; set { if (Set(ref _selectedConnection, value)) AllowSourceCommand.RaiseCanExecuteChanged(); } }
     public string SelectedEvidence => SelectedAlert is null ? "选择告警查看原始采集证据与时间。" : $"{SelectedAlert.Title}\n首次 {SelectedAlert.FirstSeen:yyyy-MM-dd HH:mm:ss} · 最近 {SelectedAlert.LastSeen:yyyy-MM-dd HH:mm:ss}\n{SelectedAlert.Detail}\n" + string.Join("\n", SelectedAlert.Evidence);
-    public string Summary => !_settings.Enabled ? "持续监测已关闭" : Snapshot.Collectors.Count == 0 ? "正在初始化监测…" : $"{Alerts.Count} 项告警 · {CollectionStates.Count(c => c.IsStale)} 个采集源不可用/过期 · 最近更新 {Snapshot.CapturedAt:HH:mm:ss}";
+    public IReadOnlyList<DiagnosticIssue> PriorityIssues => _priorityIssues;
+    public IReadOnlyList<DiagnosticIssue> AllPriorityIssues => _allPriorityIssues;
+    public bool HasPriorityIssues => AllPriorityIssues.Count > 0;
+    private bool MonitoringEnabled => _settings.Enabled && Snapshot.IsMonitoringEnabled;
+    private int ActiveWarningCount => AllPriorityIssues.Sum(issue => issue.Count);
+    private int MutedWarningCount => Snapshot.Alerts.Count(a => (a.Severity is AnomalySeverity.Warning or AnomalySeverity.Critical) && IsMutedBySettings(a));
+    private int CoverageGapCount => Snapshot.Alerts.Count(a => DiagnosticGuidance.RuleIdFor(a) == "coverage");
+    private int UnavailableSourceCount => CollectionStates.Count(c => c.IsStale);
+    private bool IncompleteCoverage => UnavailableSourceCount > 0 || CoverageGapCount > 0 || Snapshot.Alerts.Any(a => a.IsStale);
+    public string HomeStatusTitle => !MonitoringEnabled ? "持续监测已关闭"
+        : Snapshot.Collectors.Count == 0 ? "正在初始化监测"
+        : HasPriorityIssues ? $"有 {AllPriorityIssues.Count} 类异常需要关注"
+        : IncompleteCoverage ? "监测覆盖尚不完整"
+        : MutedWarningCount > 0 ? "当前无未静音的警告"
+        : "已采集项目暂未发现警告";
+    public string HomeStatusDetail => !MonitoringEnabled ? "可在异常与端口的阈值与记录设置中开启；关闭期间无法判断新的异常。"
+        : Snapshot.Collectors.Count == 0 ? "正在等待首次采集结果，尚不能判断系统状态。"
+        : HasPriorityIssues ? $"共 {ActiveWarningCount} 项未静音警告，已按规则合并；先核对原因与证据，再选择下一步。" + (MutedWarningCount > 0 ? $"另有 {MutedWarningCount} 项警告已静音。" : "")
+        : (IncompleteCoverage ? "部分来源不可用、证据过期或存在覆盖缺口，未读取的数据保持未知。" : "结论仅限当前已读取的数据，信息观察可在异常与端口中查看。")
+            + (MutedWarningCount > 0 ? $"另有 {MutedWarningCount} 项警告已静音，原始证据仍保留。" : "");
+    public string MonitoringNotice => !MonitoringEnabled ? "监测已关闭 · 当前状态未知"
+        : Snapshot.Collectors.Count == 0 ? "等待首次采集 · 状态尚未知"
+        : UnavailableSourceCount > 0 ? $"{UnavailableSourceCount} 个采集源不可用/过期 · 保留最近证据"
+        : Snapshot.Alerts.Any(a => a.IsStale) ? "部分证据已过期 · 当前状态待重新确认"
+        : CoverageGapCount > 0 ? $"{CoverageGapCount} 项采集覆盖缺口 · 最近更新 {Snapshot.CapturedAt:HH:mm:ss}"
+        : $"只读监测 · 最近更新 {Snapshot.CapturedAt:HH:mm:ss}";
+    public string Summary => !MonitoringEnabled ? "持续监测已关闭" : Snapshot.Collectors.Count == 0 ? "正在初始化监测…"
+        : $"{ActiveWarningCount} 项未静音警告（{AllPriorityIssues.Count} 类） · {Snapshot.Alerts.Count(a => a.Severity == AnomalySeverity.Information)} 条信息观察 · {UnavailableSourceCount} 个采集源不可用/过期";
     public string CommitHeadroom => Snapshot.System?.CommitAvailableBytes is long n ? $"系统提交余量 {ThisPcService.FormatSize(n)}" : "系统提交余量尚不可用";
     public RelayCommand RefreshCommand { get; }
     public RelayCommand SaveSettingsCommand { get; }
@@ -98,6 +131,57 @@ public sealed class DiagnosticsViewModel : ObservableObject, IModule, IDisposabl
     public RelayCommand OpenProcessesCommand { get; }
     public RelayCommand OpenActionsCommand { get; }
     public RelayCommand OpenDiagnosticsCommand { get; }
+    public RelayCommand OpenIssueCommand { get; }
+    private bool IsMutedBySettings(AnomalyAlert alert) => alert.IsMuted || _settings.MuteUntil > DateTimeOffset.UtcNow
+        || _settings.MutedRules.Contains(alert.Id, StringComparer.OrdinalIgnoreCase)
+        || _settings.MutedRules.Contains(DiagnosticGuidance.RuleIdFor(alert), StringComparer.OrdinalIgnoreCase);
+
+    private void RebuildIssues()
+    {
+        _allPriorityIssues = MonitoringEnabled
+            ? DiagnosticGuidance.Group(Snapshot.Alerts.Select(a => a with { IsMuted = IsMutedBySettings(a) })) : Array.Empty<DiagnosticIssue>();
+        _priorityIssues = _allPriorityIssues.Take(3).ToArray();
+        foreach (var name in new[] { nameof(PriorityIssues), nameof(AllPriorityIssues), nameof(HasPriorityIssues), nameof(HomeStatusTitle), nameof(HomeStatusDetail), nameof(MonitoringNotice), nameof(Summary) }) OnPropertyChanged(name);
+    }
+
+    private void OpenIssue(DiagnosticIssue? issue)
+    {
+        if (_disposed || issue is null) return;
+        if (issue.Alert is { } alert) SelectedAlert = Snapshot.Alerts.FirstOrDefault(a => a.Id == alert.Id) ?? alert;
+        // Only known module keys and these two settings pages can be launched. No repair runs here.
+        switch (issue.Target)
+        {
+            case "processes":
+            case "clean":
+            case "securityactions":
+                if (_navigate is null) { Message = "当前无法切换模块，请从侧栏打开对应页面。"; break; }
+                _navigate(issue.Target);
+                Message = issue.Target == "clean" ? "已打开系统清理，请先扫描并预览后再选择清理。"
+                    : issue.Target == "securityactions" ? "已打开安全处置与恢复，请先输入精确目标并预览。"
+                    : "已打开进程管理，请核对进程实例及相关计数。";
+                break;
+            case "windowsdefender://network":
+            case "windowsdefender://threatsettings":
+                if (Native.OpenPath(issue.Target)) Message = "已打开 Windows 安全中心，请核对当前配置和保护提供程序。";
+                else
+                {
+                    SelectedTabIndex = 0;
+                    _navigate?.Invoke("diagnostics");
+                    Message = "无法打开 Windows 安全中心；请从开始菜单手动打开并核对防火墙或防病毒状态。采集证据已保留。";
+                }
+                break;
+            case "diagnostics":
+                SelectedTabIndex = issue.RuleId switch { "collector.unavailable" or "coverage" => 3, "exposure.listener" => 1, _ => 0 };
+                _navigate?.Invoke("diagnostics");
+                Message = $"已定位：{issue.Title}。" + (issue.IsStale ? "证据含过期项，请先重新采集确认。" : "请结合原始证据核对实际影响。");
+                break;
+            default:
+                Message = "该建议的目标暂不支持，请查看原始证据后从侧栏选择相应模块。";
+                break;
+        }
+        _status(Message);
+    }
+
     public void Start() { if (!_disposed && _persist) _initialization ??= InitializeAsync(); }
     public void Refresh() => _ = RefreshAsync();
     private async Task InitializeAsync()
@@ -109,7 +193,7 @@ public sealed class DiagnosticsViewModel : ObservableObject, IModule, IDisposabl
         SettingsJson = JsonSerializer.Serialize(_settings, JsonOptions);
         _monitor = new MonitorService(OnSnapshot, settings: _settings, collector: new MonitoringWindowsCollector(), history: new DiagnosticHistoryStore(_historyDirectory, _settings));
         _monitor.Start();
-        OnPropertyChanged(nameof(Summary));
+        RebuildIssues();
     }
     private void OnSnapshot(MonitoringSnapshot snapshot)
     {
@@ -119,6 +203,7 @@ public sealed class DiagnosticsViewModel : ObservableObject, IModule, IDisposabl
         {
             if (_disposed) return;
             Snapshot = snapshot;
+            RebuildIssues();
             if (SelectedAlert is { } selected) SelectedAlert = snapshot.Alerts.FirstOrDefault(a => a.Id == selected.Id);
             foreach (var name in new[] { nameof(Alerts), nameof(Connections), nameof(LoginEvents), nameof(Tunnels), nameof(ExposureIssues), nameof(CollectionStates), nameof(NetworkStatus), nameof(LoginStatus), nameof(FrpStatus), nameof(Summary), nameof(CommitHeadroom) }) OnPropertyChanged(name);
             Message = string.IsNullOrEmpty(snapshot.HistoryIssue) ? "监听不等于公网可达；登录与资源增长的时间关联不代表因果。来源可能被 frp 代理隐藏。" : snapshot.HistoryIssue;
@@ -147,7 +232,7 @@ public sealed class DiagnosticsViewModel : ObservableObject, IModule, IDisposabl
             _settings = normalized; _monitor?.UpdateSettings(normalized);
             SettingsJson = JsonSerializer.Serialize(normalized, JsonOptions);
             Message = "监测设置已应用；静音只停止通知，仍保留证据。";
-            OnPropertyChanged(nameof(Summary));
+            RebuildIssues();
         }
         catch (Exception ex) { Message = $"设置未应用：{ex.Message}"; }
         finally { IsWorking = false; }

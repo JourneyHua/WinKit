@@ -22,6 +22,7 @@ internal static class Program
         Console.WriteLine("MonitorProbe: source-linked monitoring code + production Exposure service/models; fake providers + in-memory test encryption only.");
         try
         {
+            Run("diagnostic guidance groups rules and preserves stale evidence", DiagnosticGuidanceGroups);
             Run("settings normalization and defensive copies", SettingsNormalization);
             Run("absolute/spike cause merge and notification upgrades", AbsoluteSpikeNotifications);
             Run("sustained trends require elapsed samples", SustainedTrend);
@@ -81,6 +82,36 @@ internal static class Program
     private static MonitoringSettings TrendSettings => new() { HandleWarning = 100_000, HandleCritical = 200_000, GrowthSamples = 3, GrowthWindowSeconds = 30, SampleIntervalSeconds = 5, HandleGrowthMinimum = 50, GrowthRatio = .5, SpikeRatio = 100 };
     private static AnomalyAlert Handles(AnomalyEvaluation evaluation) => evaluation.Alerts.Single(a => a.Id.StartsWith("process.handles:", StringComparison.Ordinal));
     private static DiagnosticHistoryStore History(string name, MonitoringSettings? settings = null, IMonitoringDataProtector? protector = null) => new(DirectoryFor(name), settings ?? new(), protector ?? new TestProtector());
+
+    private static void DiagnosticGuidanceGroups()
+    {
+        AnomalyAlert Alert(string id, AnomalySeverity severity, int minute, bool stale = false, bool muted = false) => new()
+        {
+            Id = id, Severity = severity, Title = id, Detail = "fact from collector", Source = "Processes",
+            FirstSeen = Epoch, LastSeen = Epoch.AddMinutes(minute), IsStale = stale, IsMuted = muted
+        };
+        var groups = DiagnosticGuidance.Group(new[]
+        {
+            Alert("process.handles:1", AnomalySeverity.Warning, 2),
+            Alert("process.handles:2", AnomalySeverity.Critical, 1, stale: true),
+            Alert("process.handles:3", AnomalySeverity.Warning, 3, muted: true),
+            Alert("process.threads:1", AnomalySeverity.Warning, 1),
+            Alert("process.threads:2", AnomalySeverity.Warning, 5, stale: true),
+            Alert("system.commit:system", AnomalySeverity.Warning, 4),
+            Alert("coverage:Processes", AnomalySeverity.Information, 5)
+        });
+        Check(groups.Count == 3, "muted alerts and informational coverage do not enter priority groups");
+        Check(groups[0].RuleId == "process.handles" && groups[0].Count == 2 && groups[0].Severity == AnomalySeverity.Critical,
+            "related process warnings group by rule and retain the strongest severity");
+        Check(groups[0].IsStale && groups[0].Alert?.Id == "process.handles:2" && groups[0].Reason.Contains("已过期"),
+            "stale member and representative evidence stay explicit");
+        Check(groups[1].RuleId == "system.commit" && groups[1].Target == "processes",
+            "higher severity outranks freshness across rules");
+        Check(groups[2].RuleId == "process.threads" && groups[2].IsStale && groups[2].Alert?.Id == "process.threads:1",
+            "fresh evidence represents its rule while stale sibling remains surfaced");
+        Check(DiagnosticGuidance.ForAlert(Alert("security.firewall:system", AnomalySeverity.Warning, 5)).Target == "windowsdefender://network",
+            "security action opens the matching settings page");
+    }
 
     private static void SettingsNormalization()
     {

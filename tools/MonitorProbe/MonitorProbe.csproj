@@ -16,5 +16,6 @@
     <Compile Include="../../src/WinKit/Services/Monitoring/*.cs" Link="Monitoring/%(Filename)%(Extension)" />
     <Compile Include="../../src/WinKit/Services/Anomaly/*.cs" Link="Anomaly/%(Filename)%(Extension)" />
     <Compile Include="../../src/WinKit/Services/DiagnosticHistory/*.cs" Link="DiagnosticHistory/%(Filename)%(Extension)" />
+    <Compile Include="../../src/WinKit/Services/DiagnosticGuidance.cs" Link="DiagnosticGuidance.cs" />
   </ItemGroup>
 </Project>

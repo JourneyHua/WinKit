@@ -374,22 +374,33 @@ internal static class Program
         var now = DateTimeOffset.Now;
         var alerts = new[]
         {
-            new AnomalyAlert { Id = "ui-critical", Source = "Processes", ProcessId = 9123, ProcessStartTimeUtcTicks = 2002, Severity = AnomalySeverity.Critical, Title = "测试夹具：工作集快速增长", Detail = "合成证据，不代表真实主机风险。", Evidence = ["fixture PID + start ticks"], FirstSeen = now.AddMinutes(-2), LastSeen = now, IsStale = true, IsMuted = true },
-            new AnomalyAlert { Id = "ui-warning", Source = "System", Severity = AnomalySeverity.Warning, Title = "测试夹具：提交余量降低", Detail = "仅验证注意状态和窄窗口布局。", FirstSeen = now.AddMinutes(-1), LastSeen = now },
-            new AnomalyAlert { Id = "ui-info", Source = "Connections", Severity = AnomalySeverity.Information, Title = "测试夹具：连接证据待核实", Detail = "Unknown 不等于外网入站或攻击。", FirstSeen = now.AddMinutes(-1), LastSeen = now }
-        };
+            new AnomalyAlert { Id = "process.handles:fixture-a", Source = "Processes", ProcessId = 9123, ProcessStartTimeUtcTicks = 2002, Severity = AnomalySeverity.Critical, Title = "句柄夹具 A", Detail = "合成证据，不代表真实主机风险。", Evidence = ["fixture PID + start ticks"], FirstSeen = now.AddMinutes(-2), LastSeen = now, IsStale = true },
+            new AnomalyAlert { Id = "process.handles:fixture-b", Source = "Processes", Severity = AnomalySeverity.Critical, Title = "句柄夹具 B", Detail = "第二个进程实例应合并为一类。", FirstSeen = now.AddMinutes(-1), LastSeen = now },
+            new AnomalyAlert { Id = "system.commit:fixture", Source = "System", Severity = AnomalySeverity.Warning, Title = "提交夹具", Detail = "仅验证建议与窄窗口布局。", FirstSeen = now.AddMinutes(-1), LastSeen = now },
+            new AnomalyAlert { Id = "system.disk:fixture", Source = "System", Severity = AnomalySeverity.Warning, Title = "磁盘夹具", Detail = "清理必须先扫描预览。", FirstSeen = now.AddMinutes(-1), LastSeen = now },
+            new AnomalyAlert { Id = "security.firewall:fixture", Source = "Security", Severity = AnomalySeverity.Warning, Title = "防火墙夹具", Detail = "设置入口不自动修改策略。", FirstSeen = now.AddMinutes(-1), LastSeen = now },
+            new AnomalyAlert { Id = "system.physical:muted", Source = "System", Severity = AnomalySeverity.Critical, Title = "静音夹具不进入首页", Detail = "仍保留原始证据。", FirstSeen = now.AddMinutes(-1), LastSeen = now, IsMuted = true }
+        }.Concat(Enumerable.Range(0, 12).Select(index => new AnomalyAlert
+        {
+            Id = "exposure.listener:fixture-" + index, Source = "Connections", Severity = AnomalySeverity.Information,
+            Title = "普通监听夹具不进入首页", Detail = "本机监听不代表公网可达。", FirstSeen = now, LastSeen = now
+        })).ToArray();
         var snapshot = new MonitoringSnapshot { CapturedAt = now, IsMonitoringEnabled = true, Alerts = alerts, Collectors = [new() { Source = "Fixture", LastSuccessfulAt = now, IsStale = false }] };
         typeof(DiagnosticsViewModel).GetMethod("OnSnapshot", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(_vm.Diagnostics, [snapshot]);
         DrainDispatcher();
+        Check(_vm.Diagnostics.AllPriorityIssues.Count == 4 && _vm.Diagnostics.PriorityIssues.Count == 3, "home limits four grouped warning rules to three priority issues");
+        Check(_vm.Diagnostics.PriorityIssues[0] is { RuleId: "process.handles", Count: 2, IsStale: true }, "home merges process instances and retains stale sibling evidence");
+        Check(_vm.Diagnostics.AllPriorityIssues.All(issue => issue.RuleId != "system.physical" && !issue.RuleId.StartsWith("exposure.", StringComparison.Ordinal)), "snapshot mute and informational listeners stay out of home warnings");
+        Check(_vm.Diagnostics.Alerts.Count == alerts.Length, "raw diagnostic observations and muted evidence remain available");
         overview.Cards.Clear();
         foreach (var title in new[] { "系统信息", "处理器与内存", "存储状态", "防护状态" })
             overview.Cards.Add(new OverviewCard
             {
                 Title = title + " · fixture", Subtitle = "合成 QA 数据；未执行主机扫描",
-                Items = [new() { Label = "状态", Value = "fixture test image", Detail = "仅临时测试数据", Level = "ok" }, new() { Label = "证据", Value = "8 cores / 16 GB", Detail = "非真实硬件信息", Level = "ok" }, new() { Label = "路径", Value = @"C:\Fixture", Detail = "不遍历磁盘", Level = "" }]
+                Items = [new() { Label = "状态", Value = "fixture", Detail = "仅临时测试数据", Level = "ok" }, new() { Label = "证据", Value = "8 cores / 16 GB", Detail = "非真实硬件信息", Level = "ok" }, new() { Label = "路径", Value = @"C:\Fixture", Detail = "不遍历磁盘", Level = "" }]
             });
         overview.KeyMetrics.Clear();
-        foreach (var label in new[] { "Windows", "CPU", "内存", "系统盘" })
+        foreach (var label in new[] { "内存", "已运行", "系统盘", "待重启" })
             overview.KeyMetrics.Add(new OverviewItem { Label = label, Value = "fixture", Detail = "synthetic QA", Level = "ok" });
     }
 
@@ -469,20 +480,33 @@ internal static class Program
     private static void InspectOverviewVisibility(UserControl view, double width, double height)
     {
         var overview = (OverviewViewModel)_vm.NavItems.Single(x => x.Key == "overview").ViewModel;
-        var titles = Descendants(view).OfType<TextBlock>().Where(t => overview.Cards.Any(c => c.Title == t.Text)).ToArray();
-        var scroll = titles.Length == 0 ? null : Ancestors(titles[0]).OfType<ScrollViewer>().FirstOrDefault();
-        var visibleTitles = 0;
-        if (scroll is not null)
-            foreach (var title in titles)
-            {
-                var rect = title.TransformToAncestor(scroll).TransformBounds(new Rect(0, 0, title.ActualWidth, title.ActualHeight));
-                if (Rect.Intersect(rect, new Rect(0, 0, scroll.ActualWidth, scroll.ActualHeight)).Height > 1) visibleTitles++;
-            }
-        LayoutMeasurements.Add(new { Page = "overview-card-visibility", RequestedWindowWidth = width, RequestedWindowHeight = height, WindowWidth = _window.ActualWidth, WindowHeight = _window.ActualHeight, SystemCardViewportHeight = scroll?.ActualHeight, VisibleSystemCardTitles = visibleTitles, CardCount = overview.Cards.Count });
-        Check(scroll is { ActualHeight: > 20 } && visibleTitles > 0, "overview priority card does not push ALL system cards outside viewport at " + width + "x" + height);
-        var texts = Descendants(view).OfType<TextBlock>().Where(t => t.IsVisible).ToArray();
-        Check(texts.Any(t => t.Text == "证据过期") && texts.Any(t => t.Text == "已静音"), "overview displays separate stale and muted labels");
-        Check(texts.Any(t => t.Text == "严重" && Equals(t.Foreground, _app.TryFindResource("Brush.Danger"))) && texts.Any(t => t.Text == "注意" && Equals(t.Foreground, _app.TryFindResource("Brush.Warn"))), "overview severity uses distinct danger/warning theme brushes");
+        var elements = Descendants(view).OfType<FrameworkElement>().ToArray();
+        var scroll = elements.OfType<ScrollViewer>().First();
+        scroll.ScrollToTop(); DrainDispatcher(); _window.UpdateLayout();
+        var details = elements.OfType<Expander>().Single(e => Equals(e.Header, "系统、硬件与技术明细"));
+        Check(!details.IsExpanded, "home hardware and technical details start collapsed at " + width + "x" + height);
+        var titles = elements.OfType<TextBlock>().Where(t => overview.Cards.Any(c => c.Title == t.Text)).ToArray();
+        Check(titles.All(t => !t.IsVisible), "collapsed hardware cards do not add visible text to home");
+        var issues = elements.OfType<ItemsControl>().Single(e => System.Windows.Automation.AutomationProperties.GetName(e) == "首页优先问题");
+        Check(issues.Items.Count == 3, "real home view binds only three grouped issues");
+        var issueButtons = Descendants(issues).OfType<Button>().Where(b => b.DataContext is DiagnosticIssue).ToArray();
+        Check(issueButtons.Length == 3 && issueButtons.All(b => ReferenceEquals(b.Command, _vm.Diagnostics.OpenIssueCommand) && b.CommandParameter is DiagnosticIssue { Recommendation.Length: > 0, ActionLabel.Length: > 0 }), "each visible issue binds a concrete recommendation and action command");
+        var texts = elements.OfType<TextBlock>().Where(t => t.IsVisible).ToArray();
+        Check(!texts.Any(t => t.Text is "普通监听夹具不进入首页" or "静音夹具不进入首页"), "listener observations and muted warnings are not repeated on home");
+        Check(texts.Any(t => t.Text.Contains("证据已过期", StringComparison.Ordinal)), "grouped stale evidence remains explicit");
+        Check(texts.Any(t => t.Text == "严重" && Equals(t.Foreground, _app.TryFindResource("Brush.Danger"))) && texts.Any(t => t.Text == "警告" && Equals(t.Foreground, _app.TryFindResource("Brush.Warn"))), "group severity labels retain distinct danger and warning theme brushes");
+        var elevate = elements.OfType<Button>().Single(b => Equals(b.Content, "以管理员身份重新启动"));
+        Check(ReferenceEquals(elevate.Command, _vm.ElevateCommand) && elevate.Visibility == (_vm.ShowElevateButton ? Visibility.Visible : Visibility.Collapsed), "home administrator command and visibility bind through Window.DataContext");
+        var footerElevate = Descendants(_window).OfType<Button>().Single(b => Equals(b.Content, "以管理员身份重新打开"));
+        Check(ReferenceEquals(footerElevate.Command, _vm.ElevateCommand) && footerElevate.Visibility == elevate.Visibility, "sidebar offers the same administrator restart entry without navigating to a restricted page");
+        var notice = elements.OfType<TextBlock>().Single(t => t.Text == _vm.Diagnostics.MonitoringNotice);
+        Check(notice.IsVisible && notice.Parent is Border { Visibility: Visibility.Visible }, "nonempty monitoring notice is displayed");
+        Check(_window.Icon is not null, "actual window loads the packaged application icon");
+        details.IsExpanded = true; DrainDispatcher(); _window.UpdateLayout();
+        var expandedTitles = Descendants(details).OfType<TextBlock>().Count(t => t.IsVisible && overview.Cards.Any(c => c.Title == t.Text));
+        Check(expandedTitles == overview.Cards.Count, "hardware detail cards remain accessible by expanding the section");
+        details.IsExpanded = false; scroll.ScrollToTop(); DrainDispatcher(); _window.UpdateLayout();
+        LayoutMeasurements.Add(new { Page = "overview-priority-visibility", RequestedWindowWidth = width, RequestedWindowHeight = height, WindowWidth = _window.ActualWidth, WindowHeight = _window.ActualHeight, PriorityIssues = issues.Items.Count, HardwareCards = overview.Cards.Count, DetailsCollapsed = !details.IsExpanded });
     }
 
     private static IEnumerable<DependencyObject> Ancestors(DependencyObject element)

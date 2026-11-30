@@ -2,7 +2,7 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <Grid Margin="20,14">
-        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
         <DockPanel Margin="0,0,0,8">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                 <Button Content="进程管理" Command="{Binding OpenProcessesCommand}" Style="{StaticResource BtnBase}" Margin="0,0,8,0"/>
@@ -12,7 +12,22 @@
             <StackPanel><TextBlock Text="{Binding Summary}" Style="{StaticResource H2}"/><TextBlock Text="{Binding CommitHeadroom}" Style="{StaticResource Muted}"/></StackPanel>
         </DockPanel>
         <TextBlock Grid.Row="1" Text="{Binding Message}" Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,8"/>
-        <TabControl Grid.Row="2">
+        <Border Grid.Row="2" Padding="12" Margin="0,0,0,8">
+            <Border.Style>
+                <Style TargetType="Border" BasedOn="{StaticResource Card}">
+                    <Style.Triggers><DataTrigger Binding="{Binding SelectedGuidance}" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers>
+                </Style>
+            </Border.Style>
+            <StackPanel>
+                <DockPanel>
+                    <Button DockPanel.Dock="Right" Content="{Binding SelectedGuidance.ActionLabel}" Command="{Binding OpenIssueCommand}" CommandParameter="{Binding SelectedGuidance}" Style="{StaticResource BtnSmall}" Margin="12,0,0,0"/>
+                    <TextBlock Text="{Binding SelectedGuidance.Title}" Style="{StaticResource H2}" TextWrapping="Wrap"/>
+                </DockPanel>
+                <TextBlock Text="{Binding SelectedGuidance.Reason}" Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                <TextBlock Text="{Binding SelectedGuidance.Recommendation}" Foreground="{DynamicResource Brush.Text}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+            </StackPanel>
+        </Border>
+        <TabControl Grid.Row="3" SelectedIndex="{Binding SelectedTabIndex}">
             <TabItem Header="告警与证据">
                 <Grid Margin="8"><Grid.RowDefinitions><RowDefinition Height="3*"/><RowDefinition Height="Auto"/><RowDefinition Height="2*"/></Grid.RowDefinitions>
                     <DataGrid ItemsSource="{Binding Alerts}" SelectedItem="{Binding SelectedAlert}" AutoGenerateColumns="False" IsReadOnly="True" EnableRowVirtualization="True">
