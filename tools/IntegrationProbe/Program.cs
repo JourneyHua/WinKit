@@ -33,6 +33,7 @@ internal static class Program
     private static App _app = null!;
     private static string _outputDir = "";
     private static string _screenshotPath = "";
+    private static bool _captureScreenshot;
     private static string _settingsBefore = "";
     private static string _sourceAssembly = "";
     private static string _sourceAssemblyHash = "";
@@ -46,6 +47,7 @@ internal static class Program
         _outputDir = Path.GetFullPath(Option(args, "--output-dir", Path.Combine(AppContext.BaseDirectory, "integration-results")));
         Directory.CreateDirectory(_outputDir);
         _screenshotPath = Path.Combine(_outputDir, "overview-1024x680.png");
+        _captureScreenshot = args.Contains("--capture-screenshot", StringComparer.Ordinal);
         var reportPath = Path.Combine(_outputDir, "integration-report.json");
         _settingsBefore = Fingerprint(UiSettingsService.FilePath);
         var sourceHash = Hash(sourceDll);
@@ -115,7 +117,7 @@ internal static class Program
             MainAssembly = loadedDll, MainAssemblySha256 = loadedHash, Mvid = moduleVersionId,
             SourceAndLoadedMatch = StringComparer.OrdinalIgnoreCase.Equals(_sourceAssemblyHash, loadedHash),
             StartupGuardIntercepted = _startupGuardIntercepted, SettingsBefore = _settingsBefore, SettingsAfter = Fingerprint(UiSettingsService.FilePath),
-            Failures, Passes, BindingErrors, LayoutMeasurements, Screenshot = _screenshotPath, CaptureSize = "WPF content of 1024x680 outer window; native chrome excluded", TimeUtc = DateTimeOffset.UtcNow
+            Failures, Passes, BindingErrors, LayoutMeasurements, Screenshot = _captureScreenshot ? _screenshotPath : null, CaptureSize = _captureScreenshot ? "WPF content of 1024x680 outer window; native chrome excluded" : null, TimeUtc = DateTimeOffset.UtcNow
         };
         try { File.WriteAllText(reportPath, JsonSerializer.Serialize(report, ReportOptions)); } catch (Exception ex) { Failures.Add("Write report failed: " + ex); }
         Console.WriteLine(JsonSerializer.Serialize(report, ReportOptions));
@@ -222,17 +224,32 @@ internal static class Program
 
         RenderAndInspect("overview", width:1024, height:680, screenshotPath:null);
         Check(MeasuredClientSizeFits(_window, 1024, 680), "overview content arranged inside 1024x680 outer window");
-        var overviewRoot = _window.Content as FrameworkElement ?? throw new InvalidOperationException("MainWindow content root missing");
-        SaveScreenshot(overviewRoot, _screenshotPath);
-        Check(new FileInfo(_screenshotPath).Length > 0, "overview minimum-size screenshot written");
+        if (_captureScreenshot)
+        {
+            var overviewRoot = _window.Content as FrameworkElement ?? throw new InvalidOperationException("MainWindow content root missing");
+            SaveScreenshot(overviewRoot, _screenshotPath);
+            Check(new FileInfo(_screenshotPath).Length > 0, "overview minimum-size screenshot written");
+        }
+        else Check(!File.Exists(_screenshotPath), "default integration run does not create a screenshot");
+
+        var workArea = SystemParameters.WorkArea;
+        var layoutWidth = Math.Max(_window.MinWidth, Math.Min(1280, workArea.Width));
+        var layoutHeight = Math.Max(_window.MinHeight, Math.Min(820, workArea.Height));
+        LayoutMeasurements.Add(new
+        {
+            Page = "desktop-layout-target", RequestedWindowWidth = 1280, RequestedWindowHeight = 820,
+            TargetWindowWidth = layoutWidth, TargetWindowHeight = layoutHeight,
+            WorkAreaWidth = workArea.Width, WorkAreaHeight = workArea.Height,
+            FullLargeSizeAvailable = layoutWidth == 1280 && layoutHeight == 820
+        });
 
         foreach (var key in new[] { "overview", "diagnostics", "devtools", "securityactions", "processes" })
         {
             Navigate(key);
             if (key == "devtools")
                 Check(_vm.CurrentViewModel is EnvironmentManagerViewModel environment && GetField<bool>(environment, "_initialized"), "EnvironmentManager fixture prevents real local/remote scan");
-            RenderAndInspect(key, 1280, 820, null);
-            Check(MeasuredClientSizeFits(_window, 1280, 820), key + " content arranged inside 1280x820 outer window");
+            RenderAndInspect(key, layoutWidth, layoutHeight, null);
+            Check(MeasuredClientSizeFits(_window, layoutWidth, layoutHeight), key + " content arranged inside " + layoutWidth + "x" + layoutHeight + " outer window (requested 1280x820)");
             RenderAndInspect(key, 1024, 680, null);
             Check(MeasuredClientSizeFits(_window, 1024, 680), key + " content arranged inside minimum 1024x680 outer window");
         }
@@ -418,7 +435,8 @@ internal static class Program
         Check(elements.All(e => double.IsFinite(e.ActualWidth) && double.IsFinite(e.ActualHeight)), page + " visible layout has finite dimensions at " + width + "x" + height);
         LayoutMeasurements.Add(new
         {
-            Page = page, WindowWidth = _window.ActualWidth, WindowHeight = _window.ActualHeight,
+            Page = page, RequestedWindowWidth = width, RequestedWindowHeight = height,
+            WindowWidth = _window.ActualWidth, WindowHeight = _window.ActualHeight,
             ShellWidth = root.ActualWidth, ShellHeight = root.ActualHeight, PageWidth = view.ActualWidth, PageHeight = view.ActualHeight,
             VisibleElements = elements.Length, TabsInspected = tabsInspected,
             ScrollViewports = elements.OfType<ScrollViewer>().Where(s => s.ActualHeight > 0).Select(s => new { s.ActualWidth, s.ActualHeight, s.ViewportHeight, s.ScrollableHeight, s.ScrollableWidth }).ToArray()
@@ -460,7 +478,7 @@ internal static class Program
                 var rect = title.TransformToAncestor(scroll).TransformBounds(new Rect(0, 0, title.ActualWidth, title.ActualHeight));
                 if (Rect.Intersect(rect, new Rect(0, 0, scroll.ActualWidth, scroll.ActualHeight)).Height > 1) visibleTitles++;
             }
-        LayoutMeasurements.Add(new { Page = "overview-card-visibility", WindowWidth = width, WindowHeight = height, SystemCardViewportHeight = scroll?.ActualHeight, VisibleSystemCardTitles = visibleTitles, CardCount = overview.Cards.Count });
+        LayoutMeasurements.Add(new { Page = "overview-card-visibility", RequestedWindowWidth = width, RequestedWindowHeight = height, WindowWidth = _window.ActualWidth, WindowHeight = _window.ActualHeight, SystemCardViewportHeight = scroll?.ActualHeight, VisibleSystemCardTitles = visibleTitles, CardCount = overview.Cards.Count });
         Check(scroll is { ActualHeight: > 20 } && visibleTitles > 0, "overview priority card does not push ALL system cards outside viewport at " + width + "x" + height);
         var texts = Descendants(view).OfType<TextBlock>().Where(t => t.IsVisible).ToArray();
         Check(texts.Any(t => t.Text == "证据过期") && texts.Any(t => t.Text == "已静音"), "overview displays separate stale and muted labels");

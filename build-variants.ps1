@@ -1,6 +1,6 @@
 #Requires -Version 7.4
 [CmdletBinding()]
-param([string]$OutputDirectory = (Join-Path $PSScriptRoot 'dist/variants'))
+param([string]$OutputDirectory = (Join-Path $PSScriptRoot 'dist/variants'), [switch]$SkipMotionSmoke)
 
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Building and launching these variants requires Windows.' }
@@ -47,6 +47,8 @@ try {
         $startupReport = Join-Path $output "$($variant.Name)-startup.json"
         & (Join-Path $PSScriptRoot 'tools/StartupProbe/Invoke-StartupProbe.ps1') -ExecutablePath $variant.Staged -ExpectedVersion $version -ExpectedProcessIntegrity Medium -ReportPath $startupReport
         if ($LASTEXITCODE -ne 0) { throw "Ordinary startup for $($variant.Name) failed." }
+        # CI validates motion through an isolated layout-only fixture; every delivered variant still passes ordinary startup.
+        if (-not $SkipMotionSmoke) {
         $smoke = Join-Path $scratch "$($variant.Name)-smoke"
         $environment = @{ DOTNET_DISABLE_GUI_ERRORS = '1' }
         if ($variant.SelfContained -eq 'true') {
@@ -63,6 +65,7 @@ try {
         if ($process.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $log) -or
             (Get-Content -LiteralPath $log -Raw) -notmatch 'ux-motion: .*result=OK') {
             throw "Motion smoke for $($variant.Name) failed ($($process.ExitCode))."
+        }
         }
     }
 

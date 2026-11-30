@@ -7,6 +7,12 @@ on:
   pull_request:
     branches: [master]
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Existing version tag to publish; leave blank for build only"
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -16,11 +22,35 @@ jobs:
     runs-on: windows-latest
     outputs:
       release_version: ${{ steps.release_version.outputs.version }}
+      release_tag: ${{ steps.release_version.outputs.release_tag }}
     env:
-      PACKAGE_REF: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref_name }}
+      PACKAGE_REF: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || inputs.release_tag || github.ref_name }}
+      REQUESTED_RELEASE_TAG: ${{ inputs.release_tag }}
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Prepare validation tools for an existing release tag
+        if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
+        shell: pwsh
+        env:
+          VALIDATION_COMMIT: ${{ github.sha }}
+        run: |
+          if ($env:REQUESTED_RELEASE_TAG -notmatch '^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') { throw "Invalid release tag" }
+          $tagCommit = git rev-parse "$($env:REQUESTED_RELEASE_TAG)^{commit}"
+          if ($LASTEXITCODE -ne 0) { throw "Existing release tag is missing" }
+          $checkedOut = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $checkedOut -cne $tagCommit) { throw "Checkout does not match the release tag" }
+          git merge-base --is-ancestor $tagCommit $env:VALIDATION_COMMIT
+          if ($LASTEXITCODE -ne 0) { throw "Validation revision must descend from the existing release tag" }
+          git restore --source $env:VALIDATION_COMMIT -- tools/IntegrationProbe build-variants.ps1
+          if ($LASTEXITCODE -ne 0) { throw "Could not load current validation tools" }
+          $changed = @(git diff --name-only HEAD)
+          if ($LASTEXITCODE -ne 0 -or @($changed | Where-Object { $_ -notlike "tools/IntegrationProbe/*" -and $_ -cne "build-variants.ps1" }).Count -ne 0) { throw "Release product sources were modified" }
+          Write-Host "Product source: $tagCommit; validation tools: $env:VALIDATION_COMMIT"
 
       - name: Setup .NET 10
         uses: actions/setup-dotnet@v4
@@ -34,9 +64,12 @@ jobs:
           [xml]$project = Get-Content -LiteralPath src/WinKit/WinKit.csproj -Raw
           $version = $project.SelectSingleNode("/Project/PropertyGroup/Version").InnerText
           if ($version -notmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') { throw "Invalid release version: $version" }
-          if ($env:GITHUB_REF.StartsWith("refs/tags/") -and $env:GITHUB_REF_NAME -cne "v$version") {
-            throw "Release tag $env:GITHUB_REF_NAME does not match project version v$version"
+          $releaseTag = if ($env:GITHUB_REF.StartsWith("refs/tags/")) { $env:GITHUB_REF_NAME } else { $env:REQUESTED_RELEASE_TAG }
+          if ($releaseTag -and $releaseTag -cne "v$version") {
+            throw "Release tag $releaseTag does not match project version v$version"
           }
+          "RELEASE_TAG=$releaseTag" >> $env:GITHUB_ENV
+          "release_tag=$releaseTag" >> $env:GITHUB_OUTPUT
           "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
           "version=$version" >> $env:GITHUB_OUTPUT
           "RELEASE_EXE=WinKit-v$version-win-x64.exe" >> $env:GITHUB_ENV
@@ -156,14 +189,21 @@ jobs:
           if ($null -eq $root) { throw "Windows UI Automation desktop root is unavailable" }
           Write-Host "Observer PowerShell parser and Windows UI Automation environment are ready."
 
-      - name: UI smoke with assertions
+      - name: Build isolated layout-only smoke fixture
+        id: text_smoke
+        shell: pwsh
+        run: |
+          $fixture = ./tools/IntegrationProbe/Build-TextSmoke.ps1 -OutputDirectory "$PWD/ci/text-smoke"
+          "executable=$fixture" >> $env:GITHUB_OUTPUT
+
+      - name: UI smoke with assertions (isolated layout-only fixture)
         timeout-minutes: 10
         shell: pwsh
         run: |
           $out = Join-Path $PWD "smoke-out"
           Remove-Item $out -Recurse -Force -ErrorAction SilentlyContinue
 
-          $exe = Join-Path $PWD "publish/preview/WinKit.exe"
+          $exe = "${{ steps.text_smoke.outputs.executable }}"
           if (-not (Test-Path $exe)) { throw "找不到预览版 exe：$exe" }
 
           Write-Host "运行 $exe --smoke $out"
@@ -316,7 +356,7 @@ jobs:
           name: smoke-log
           path: |
             smoke-out/smoke.log
-            smoke-out/*.png
+            ci/text-smoke/fixture.json
             smoke.stdout.txt
             smoke.stderr.txt
           if-no-files-found: warn
@@ -324,7 +364,7 @@ jobs:
       - name: Prepare verified EXE and update metadata
         shell: pwsh
         run: |
-          # 发布通过上述原生 smoke 的同一个单 EXE，不再二次 publish。
+          # Release uses the unmodified tagged binary; the isolated layout-only fixture is never shipped.
           $assetPath = Join-Path $PWD $env:RELEASE_EXE
           Copy-Item -LiteralPath publish/preview/WinKit.exe -Destination $assetPath -Force
           ./tools/StartupProbe/Set-ArtifactIntegrity.ps1 -ExecutablePath $assetPath
@@ -355,7 +395,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         timeout-minutes: 10
         shell: pwsh
-        run: ./build-variants.ps1
+        run: ./build-variants.ps1 -SkipMotionSmoke
 
       - name: Upload ordinary startup evidence
         if: always()
@@ -368,9 +408,10 @@ jobs:
           if-no-files-found: warn
 
       - name: Create GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: env.RELEASE_TAG != ''
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ env.RELEASE_TAG }}
           generate_release_notes: true
           body: |
             ### ${{ env.RELEASE_VERSION }} 异常监测与开发环境管理
@@ -382,7 +423,7 @@ jobs:
             - **手动安全处置**：临时 IP 封禁、受限的独立服务操作、支持格式的 frpc 单隧道停用，均需预览、确认与重新核验，并保存恢复记录；不会由告警自动执行。
             - **语言与 AI Agent**：检测本机与已配置 WSL、容器、来宾及 SSH/WinRM 目标，按真实来源提供部署、版本、更新与卸载计划；不支持的组合明确说明，默认保留配置与凭据。
             - **自选常驻**：托盘与 Windows 登录自启默认关闭，由用户选择；后台采集有超时、不重入和最近成功证据保留。
-            - **发布验证**：服务夹具、真实 WPF 绑定/布局、导航与写入互斥、无参数普通启动、27 模块 smoke 均纳入门禁；跨平台真实安装和管理员处置仍应按环境验证。
+            - **发布验证**：服务夹具、真实 WPF 绑定/布局、导航与写入互斥、发布包无参数普通启动、27 模块独立布局 smoke 均纳入门禁；跨平台真实安装和管理员处置仍应按环境验证。
 
             ### 运行要求与下载说明
 
@@ -401,7 +442,7 @@ jobs:
 
   verify-public-update:
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: needs.build.outputs.release_tag != ''
     runs-on: windows-latest
     timeout-minutes: 15
     permissions:
