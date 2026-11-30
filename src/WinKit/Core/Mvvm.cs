@@ -24,6 +24,7 @@ public sealed class RelayCommand : ICommand
 {
     private readonly Action<object?> _execute;
     private readonly Func<object?, bool>? _canExecute;
+    private readonly List<Func<bool>> _guards = new();
 
     public RelayCommand(Action execute, Func<bool>? canExecute = null)
     {
@@ -37,7 +38,17 @@ public sealed class RelayCommand : ICommand
         _canExecute = canExecute;
     }
 
-    public bool CanExecute(object? parameter) => _canExecute?.Invoke(parameter) ?? true;
+    /// <summary>附加宿主安全门；保留命令自己的选择、权限及本地忙碌条件。</summary>
+    public RelayCommand AddGuard(Func<bool> guard)
+    {
+        ArgumentNullException.ThrowIfNull(guard);
+        _guards.Add(guard);
+        RaiseCanExecuteChanged();
+        return this;
+    }
+
+    public bool CanExecute(object? parameter)
+        => _guards.All(guard => guard()) && (_canExecute?.Invoke(parameter) ?? true);
 
     public void Execute(object? parameter)
     {

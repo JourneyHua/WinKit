@@ -203,6 +203,11 @@ public sealed class ContextMenuViewModel : ObservableObject, IModule, IModuleAct
         set
         {
             if (value == _useClassicMenuByDefault) return;
+            if (!EnsureCanMutate())
+            {
+                OnPropertyChanged();
+                return;
+            }
             try
             {
                 _newService.SetForcedClassicMenu(value);
@@ -500,7 +505,7 @@ public sealed class ContextMenuViewModel : ObservableObject, IModule, IModuleAct
 
     private void ToggleBlock(NewMenuItem? item)
     {
-        if (item is null) return;
+        if (item is null || !EnsureCanMutate()) return;
 
         var target = !item.IsBlocked;
         try
@@ -518,7 +523,7 @@ public sealed class ContextMenuViewModel : ObservableObject, IModule, IModuleAct
 
     private async void Uninstall(NewMenuItem? item)
     {
-        if (item is null || IsLoading || _disposed) return;
+        if (item is null || _disposed || !EnsureCanMutate()) return;
         List<UninstallEntry> candidates;
         IsLoading = true;
         try
@@ -532,7 +537,7 @@ public sealed class ContextMenuViewModel : ObservableObject, IModule, IModuleAct
             return;
         }
         finally { IsLoading = false; }
-        if (!_isActive || _disposed) return;
+        if (!_isActive || _disposed || !EnsureCanMutate()) return;
 
         if (candidates.Count == 0)
         {
@@ -560,13 +565,14 @@ public sealed class ContextMenuViewModel : ObservableObject, IModule, IModuleAct
             chosen = candidates[labels.IndexOf(picked)];
         }
 
+        if (!EnsureCanMutate()) return;
         var confirm = MessageBox.Show(
             $"将启动「{chosen.Name}」自带的卸载程序。\n\n" +
             $"卸载程序：{chosen.UninstallString}\n\n" +
             "WinKit 不会替你删除任何文件，卸载完成后会自动复查残留。继续吗？",
             "确认卸载", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
 
-        if (confirm != MessageBoxResult.OK) return;
+        if (confirm != MessageBoxResult.OK || !EnsureCanMutate()) return;
 
         try
         {
@@ -758,8 +764,20 @@ public sealed class ContextMenuViewModel : ObservableObject, IModule, IModuleAct
         OnPropertyChanged(nameof(EntryCountText));
     }
 
+    private bool EnsureCanMutate()
+    {
+        if (!IsLoading && MutationGuard.CanWrite(this)) return true;
+        SetError("正在执行其他操作，请稍候再修改右键菜单。");
+        return false;
+    }
+
     private void OnToggleEntry(MenuEntry entry, bool enabled)
     {
+        if (!EnsureCanMutate())
+        {
+            Rollback(entry, enabled);
+            return;
+        }
         if (Native.RequireAdmin("修改右键菜单") is { } adminNeeded)
         {
             Rollback(entry, enabled);
@@ -784,6 +802,11 @@ public sealed class ContextMenuViewModel : ObservableObject, IModule, IModuleAct
 
     private void OnToggleNewMenuItem(NewMenuItem item, bool blocked)
     {
+        if (!EnsureCanMutate())
+        {
+            Rollback(item, blocked);
+            return;
+        }
         if (Native.RequireAdmin("修改「新建」菜单") is { } adminNeeded)
         {
             Rollback(item, blocked);
@@ -814,7 +837,8 @@ public sealed class ContextMenuViewModel : ObservableObject, IModule, IModuleAct
     {
         var handler = entry.ToggleRequested;
         entry.ToggleRequested = null;
-        entry.IsDisabled = !attempted;
+        // IsEnabledOn requests a write before changing IsDisabled; the old disabled value equals attempted.
+        entry.IsDisabled = attempted;
         entry.ToggleRequested = handler;
     }
 
@@ -828,6 +852,7 @@ public sealed class ContextMenuViewModel : ObservableObject, IModule, IModuleAct
 
     private void Delete(MenuEntry? entry)
     {
+        if (!EnsureCanMutate()) return;
         if (Native.RequireAdmin("删除菜单项") is { } adminNeeded)
         {
             SetError(adminNeeded);
@@ -842,7 +867,7 @@ public sealed class ContextMenuViewModel : ObservableObject, IModule, IModuleAct
             MessageBoxImage.Warning,
             MessageBoxResult.Cancel);
 
-        if (result != MessageBoxResult.OK) return;
+        if (result != MessageBoxResult.OK || !EnsureCanMutate()) return;
 
         try
         {
@@ -863,12 +888,12 @@ public sealed class ContextMenuViewModel : ObservableObject, IModule, IModuleAct
 
     private void Rename(MenuEntry? entry)
     {
-        if (entry is null || !entry.CanRename) return;
+        if (entry is null || !entry.CanRename || !EnsureCanMutate()) return;
 
         var name = InputDialog.Prompt(Application.Current.MainWindow, "重命名菜单项",
             $"为“{entry.DisplayName}”设置显示名称\n（只改显示名，不改功能）", entry.DisplayName);
 
-        if (string.IsNullOrWhiteSpace(name) || name == entry.DisplayName) return;
+        if (string.IsNullOrWhiteSpace(name) || name == entry.DisplayName || !EnsureCanMutate()) return;
 
         try
         {

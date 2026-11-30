@@ -90,6 +90,7 @@ public sealed class ThisPcViewModel : ObservableObject, IModule
 
     private void OnFolderToggled(ThisPcItem item, bool visible)
     {
+        if (!EnsureCanMutate(item, visible)) return;
         var guid = item.Id.Replace("folder:", "");
         try
         {
@@ -105,6 +106,7 @@ public sealed class ThisPcViewModel : ObservableObject, IModule
 
     private void OnNodeToggled(ThisPcItem item, bool visible)
     {
+        if (!EnsureCanMutate(item, visible)) return;
         var clsid = item.Id.Replace("node:", "");
         try
         {
@@ -120,6 +122,7 @@ public sealed class ThisPcViewModel : ObservableObject, IModule
 
     private void OnDriveToggled(ThisPcItem item, bool visible)
     {
+        if (!EnsureCanMutate(item, visible)) return;
         var letter = item.Id.Replace("drive:", "")[0];
         try
         {
@@ -131,6 +134,14 @@ public sealed class ThisPcViewModel : ObservableObject, IModule
             Rollback(item, visible);
             MessageBox.Show($"操作失败：{ex.Message}", "WinKit", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
+    }
+
+    private bool EnsureCanMutate(ThisPcItem item, bool attempted)
+    {
+        if (!IsLoading && MutationGuard.CanWrite(this)) return true;
+        Rollback(item, attempted);
+        _status("正在执行其他操作，请稍候再修改此电脑设置。");
+        return false;
     }
 
     /// <summary>

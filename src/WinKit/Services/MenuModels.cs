@@ -87,7 +87,8 @@ public sealed class MenuEntry : ObservableObject
         set
         {
             if (value == !IsDisabled) return;
-            ToggleRequested?.Invoke(this, value);
+            try { ToggleRequested?.Invoke(this, value); }
+            finally { OnPropertyChanged(); }
         }
     }
 

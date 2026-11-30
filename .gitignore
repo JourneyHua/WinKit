@@ -23,3 +23,6 @@ tools/ReportProbe/results.json
 ci-temp/
 ci/
 tools/*Probe/artifacts/
+# Local agent worktrees and isolated build artifacts
+.agents/
+.artifacts/

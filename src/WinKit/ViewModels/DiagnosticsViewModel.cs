@@ -17,6 +17,8 @@ public sealed class DiagnosticsViewModel : ObservableObject, IModule, IDisposabl
     private readonly CancellationTokenSource _lifetime = new();
     private MonitorService? _monitor;
     private Task? _initialization;
+    private Task<MonitoringSnapshot?>? _refreshTask;
+    private bool _initializing;
     private MonitoringSnapshot _snapshot = new();
     private MonitoringSettings _settings = new();
     private string _settingsJson = "";
@@ -82,7 +84,9 @@ public sealed class DiagnosticsViewModel : ObservableObject, IModule, IDisposabl
     public string Message { get => _message; private set => Set(ref _message, value); }
     public string Filter { get => _filter; set { if (Set(ref _filter, value)) OnPropertyChanged(nameof(Connections)); } }
     public string SettingsJson { get => _settingsJson; set => Set(ref _settingsJson, value); }
-    public bool IsWorking { get => _working; private set { if (!Set(ref _working, value)) return; RefreshCommand.RaiseCanExecuteChanged(); SaveSettingsCommand.RaiseCanExecuteChanged(); LoadHistoryCommand.RaiseCanExecuteChanged(); ClearHistoryCommand.RaiseCanExecuteChanged(); ExportHistoryCommand.RaiseCanExecuteChanged(); } }
+    public bool IsWorking { get => _working; private set { if (!Set(ref _working, value)) return; OnPropertyChanged(nameof(IsRefreshing)); RefreshCommand.RaiseCanExecuteChanged(); SaveSettingsCommand.RaiseCanExecuteChanged(); LoadHistoryCommand.RaiseCanExecuteChanged(); ClearHistoryCommand.RaiseCanExecuteChanged(); ExportHistoryCommand.RaiseCanExecuteChanged(); } }
+    // Resident collectors can remain running after their bounded request times out; only foreground work owns this UI lock.
+    public bool IsRefreshing => IsWorking || _initializing;
     public AnomalyAlert? SelectedAlert { get => _selectedAlert; set { if (!Set(ref _selectedAlert, value)) return; OnPropertyChanged(nameof(SelectedEvidence)); OnPropertyChanged(nameof(SelectedGuidance)); MuteAlertCommand.RaiseCanExecuteChanged(); AllowProcessCommand.RaiseCanExecuteChanged(); } }
     public DiagnosticIssue? SelectedGuidance => SelectedAlert is { } alert ? DiagnosticGuidance.ForAlert(alert) : null;
     public int SelectedTabIndex { get => _selectedTabIndex; set => Set(ref _selectedTabIndex, value); }
@@ -186,38 +190,70 @@ public sealed class DiagnosticsViewModel : ObservableObject, IModule, IDisposabl
     public void Refresh() => _ = RefreshAsync();
     private async Task InitializeAsync()
     {
-        try { _settings = await Task.Run(_store.Load, _lifetime.Token); }
-        catch (OperationCanceledException) { return; }
-        catch (Exception ex) { Message = $"监测配置未能读取（{ex.GetType().Name}），本次使用默认阈值；未覆盖原配置。"; }
-        if (_disposed) return;
-        SettingsJson = JsonSerializer.Serialize(_settings, JsonOptions);
-        _monitor = new MonitorService(OnSnapshot, settings: _settings, collector: new MonitoringWindowsCollector(), history: new DiagnosticHistoryStore(_historyDirectory, _settings));
-        _monitor.Start();
-        RebuildIssues();
+        _initializing = true;
+        OnPropertyChanged(nameof(IsRefreshing));
+        try
+        {
+            try { _settings = await Task.Run(_store.Load, _lifetime.Token); }
+            catch (OperationCanceledException) { return; }
+            catch (Exception ex) { Message = $"监测配置未能读取（{ex.GetType().Name}），本次使用默认阈值；未覆盖原配置。"; }
+            if (_disposed) return;
+            SettingsJson = JsonSerializer.Serialize(_settings, JsonOptions);
+            _monitor = new MonitorService(OnSnapshot, settings: _settings, collector: new MonitoringWindowsCollector(), history: new DiagnosticHistoryStore(_historyDirectory, _settings));
+            _monitor.Start();
+            RebuildIssues();
+        }
+        finally { _initializing = false; OnPropertyChanged(nameof(IsRefreshing)); }
     }
     private void OnSnapshot(MonitoringSnapshot snapshot)
     {
         var dispatcher = Application.Current?.Dispatcher;
         if (_disposed || dispatcher is null || dispatcher.HasShutdownStarted) return;
-        dispatcher.BeginInvoke(new Action(() =>
-        {
-            if (_disposed) return;
-            Snapshot = snapshot;
-            RebuildIssues();
-            if (SelectedAlert is { } selected) SelectedAlert = snapshot.Alerts.FirstOrDefault(a => a.Id == selected.Id);
-            foreach (var name in new[] { nameof(Alerts), nameof(Connections), nameof(LoginEvents), nameof(Tunnels), nameof(ExposureIssues), nameof(CollectionStates), nameof(NetworkStatus), nameof(LoginStatus), nameof(FrpStatus), nameof(Summary), nameof(CommitHeadroom) }) OnPropertyChanged(name);
-            Message = string.IsNullOrEmpty(snapshot.HistoryIssue) ? "监听不等于公网可达；登录与资源增长的时间关联不代表因果。来源可能被 frp 代理隐藏。" : snapshot.HistoryIssue;
-            SnapshotUpdated?.Invoke(snapshot);
-            foreach (var alert in snapshot.Notifications.Take(3)) NotificationRaised?.Invoke(alert);
-        }));
+        dispatcher.BeginInvoke(new Action(() => ApplySnapshot(snapshot)));
     }
-    private async Task RefreshAsync()
+    private void ApplySnapshot(MonitoringSnapshot snapshot)
     {
-        if (_disposed || IsWorking || !_persist) return;
+        if (_disposed || ReferenceEquals(Snapshot, snapshot)) return;
+        Snapshot = snapshot;
+        RebuildIssues();
+        if (SelectedAlert is { } selected) SelectedAlert = snapshot.Alerts.FirstOrDefault(a => a.Id == selected.Id);
+        foreach (var name in new[] { nameof(Alerts), nameof(Connections), nameof(LoginEvents), nameof(Tunnels), nameof(ExposureIssues), nameof(CollectionStates), nameof(NetworkStatus), nameof(LoginStatus), nameof(FrpStatus), nameof(Summary), nameof(CommitHeadroom), nameof(IsRefreshing) }) OnPropertyChanged(name);
+        Message = string.IsNullOrEmpty(snapshot.HistoryIssue) ? "监听不等于公网可达；登录与资源增长的时间关联不代表因果。来源可能被 frp 代理隐藏。" : snapshot.HistoryIssue;
+        SnapshotUpdated?.Invoke(snapshot);
+        foreach (var alert in snapshot.Notifications.Take(3)) NotificationRaised?.Invoke(alert);
+    }
+    /// <summary>Joins an existing refresh and completes only after the resulting snapshot is applied to the UI.</summary>
+    public Task<MonitoringSnapshot?> RefreshAsync()
+    {
+        if (_refreshTask is { IsCompleted: false }) return _refreshTask;
+        if (_disposed || !_persist)
+        {
+            if (!_disposed) Message = "此会话未启动持续监测，未采集新数据。";
+            return Task.FromResult<MonitoringSnapshot?>(null);
+        }
+        if (IsWorking)
+        {
+            Message = "监测正在处理其他操作，请完成后重试。";
+            return Task.FromResult<MonitoringSnapshot?>(null);
+        }
+        return _refreshTask = RefreshCoreAsync();
+    }
+    private async Task<MonitoringSnapshot?> RefreshCoreAsync()
+    {
         IsWorking = true;
-        try { _initialization ??= InitializeAsync(); await _initialization; if (_monitor is not null) await _monitor.RefreshAsync(_lifetime.Token); }
-        catch (OperationCanceledException) { }
-        catch (Exception ex) { Message = $"采集未完成：{ex.Message}"; }
+        try
+        {
+            _initialization ??= InitializeAsync();
+            await _initialization;
+            if (_monitor is null || _disposed) return null;
+            await _monitor.RefreshAsync(_lifetime.Token);
+            if (_disposed) return null;
+            // The worker callback is posted to the dispatcher; do not return before its result is visible.
+            ApplySnapshot(_monitor.Latest);
+            return Snapshot;
+        }
+        catch (OperationCanceledException) { return null; }
+        catch (Exception ex) { Message = $"采集未完成：{ex.Message}"; return null; }
         finally { IsWorking = false; }
     }
     private async Task SaveAsync()

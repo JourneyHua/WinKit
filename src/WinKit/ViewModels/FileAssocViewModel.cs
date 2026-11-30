@@ -173,19 +173,28 @@ public sealed class FileAssocViewModel : ObservableObject, IModule
 
     private void CleanInvalid()
     {
+        if (IsBusy || !MutationGuard.CanWrite(this)) return;
+        var targets = FileAssocService.GetInvalidTargets(Items);
+        if (targets.Count == 0)
+        {
+            _status("当前筛选结果中没有可清理的失效关联。");
+            return;
+        }
+        var preview = string.Join("、", targets.Take(12).Select(item => item.Extension));
+        if (targets.Count > 12) preview += $" 等共 {targets.Count} 个";
         var confirm = MessageBox.Show(
-            "将清理「当前用户」下那些指向的程序已经不存在了的扩展名关联。\n\n" +
+            $"将清理当前筛选结果中的 {targets.Count} 个当前用户失效关联：\n{preview}\n\n" +
             "只删 HKCU\\Software\\Classes\\<扩展名> 的默认值，不动系统级登记，也不改你手动指定过的关联。\n" +
             "删除前会存快照，可用「撤销上一步」恢复。确定继续吗？",
             "清理失效关联", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
 
-        if (confirm != MessageBoxResult.OK) return;
+        if (confirm != MessageBoxResult.OK || IsBusy || !MutationGuard.CanWrite(this)) return;
 
         try
         {
             _setBusy?.Invoke(true);
             int removed;
-            try { removed = _service.CleanInvalid(_status); }
+            try { removed = _service.CleanInvalid(targets, _status); }
             finally { _setBusy?.Invoke(false); }
             _status(removed == 0 ? "没有发现失效的关联" : $"已清理 {removed} 个失效关联");
             Refresh();

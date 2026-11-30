@@ -376,7 +376,7 @@ public sealed class DuplicateViewModel : ObservableObject, IModule
 
         var expectedSize = group.Size;
         var expectedHash = group.Hash;
-        _setBusy?.Invoke(true);
+        if (!TryBeginCleanup()) return;
         IsBusy = true;
         ErrorText = "";
         SummaryText = "正在重新核验内容并移入回收站…";
@@ -400,6 +400,18 @@ public sealed class DuplicateViewModel : ObservableObject, IModule
             IsBusy = false;
             _setBusy?.Invoke(false);
         }
+    }
+
+    private bool TryBeginCleanup()
+    {
+        if (!MutationGuard.CanWrite(this))
+        {
+            ErrorText = "当前有其他系统操作正在进行，未执行清理。请稍后重试。";
+            _status(ErrorText);
+            return false;
+        }
+        _setBusy?.Invoke(true);
+        return true;
     }
 
     private void RemoveRecycledFiles(IReadOnlyList<string> movedPaths)

@@ -9,6 +9,7 @@
     <WinKitAssemblyDir Condition="'$(WinKitAssemblyDir)' == ''">$(MSBuildThisFileDirectory)..\..\src\WinKit\bin\Release\net10.0-windows</WinKitAssemblyDir>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="..\MutationSetterProbe\MutationSetterFixture.cs" Link="MutationSetterFixture.cs" />
     <Reference Include="WinKit"><HintPath>$(WinKitAssemblyDir)\WinKit.dll</HintPath><Private>true</Private></Reference>
   </ItemGroup>
   <Target Name="RequirePrebuiltWinKit" BeforeTargets="ResolveReferences">

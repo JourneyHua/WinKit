@@ -190,7 +190,8 @@ public sealed class DiffViewModel : ObservableObject, IModule
     {
         if (!IsBusy) return;
         _cts?.Cancel();
-        _status("已请求取消…");
+        SummaryText = "正在取消，已完成的结果将保留…";
+        _status(SummaryText);
     }
 
     private async Task CompareAsync()
@@ -249,12 +250,12 @@ public sealed class DiffViewModel : ObservableObject, IModule
                 ErrorText = error ?? "已取消对比";
                 SummaryText = cancelled
                     ? $"对比已取消，结果不完整（已返回 {entries.Count} 项）"
-                    : $"对比失败：{error}（已返回 {entries.Count} 项，结果不完整）";
+                    : $"对比结果不完整（已返回 {entries.Count} 项）；请查看说明后重新对比";
                 _status(SummaryText);
                 return;
             }
 
-            SummaryText = DiffService.Summarize(entries);
+            SummaryText = DiffService.Summarize(entries, compareHash);
             _status($"对比完成：{entries.Count} 项");
         }
         catch (OperationCanceledException)
@@ -271,6 +272,8 @@ public sealed class DiffViewModel : ObservableObject, IModule
         }
         finally
         {
+            _cts?.Dispose();
+            _cts = null;
             IsBusy = false;
         }
     }

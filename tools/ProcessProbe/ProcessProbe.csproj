@@ -9,11 +9,13 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/WinKit/Services/ProcessService.cs" Link="Services/ProcessService.cs" />
+    <Compile Include="../../src/WinKit/Services/ProcessTargetIdentity.cs" Link="Services/ProcessTargetIdentity.cs" />
     <Compile Include="../../src/WinKit/Services/Monitoring/MonitoringModels.cs" Link="Services/MonitoringModels.cs" />
     <Compile Include="../../src/WinKit/Services/Monitoring/MonitoringSettings.cs" Link="Services/MonitoringSettings.cs" />
     <Compile Include="../../src/WinKit/Services/Anomaly/AnomalyRuleEngine.cs" Link="Services/AnomalyRuleEngine.cs" />
     <Compile Include="../../src/WinKit/Services/ExposureModels.cs" Link="Services/ExposureModels.cs" />
     <Compile Include="../../src/WinKit/Core/Mvvm.cs" Link="Core/Mvvm.cs" />
+    <Compile Include="../../src/WinKit/Core/MutationGuard.cs" Link="Core/MutationGuard.cs" />
     <Compile Include="../../src/WinKit/ViewModels/ProcessManagerViewModel.cs" Link="ViewModels/ProcessManagerViewModel.cs" />
     <Compile Include="../../src/WinKit/Views/ProcessManagerView.xaml.cs" Link="Views/ProcessManagerView.xaml.cs" />
     <Page Include="../../src/WinKit/Views/ProcessManagerView.xaml" Link="Views/ProcessManagerView.xaml" />

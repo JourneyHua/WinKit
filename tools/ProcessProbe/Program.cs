@@ -156,4 +156,15 @@ Check(vm.Items.Count == 1 && ReferenceEquals(vm.Items[0], live), "filter restora
 Check(ReferenceEquals(vm.SelectedItem, live) && live.WorkingSetBytes == 777, "annotation refresh preserves selected identity and enumerated metrics");
 Check(busyCalls == 0 && !vm.IsBusy, "monitoring annotations never enter mutation busy flow");
 Console.WriteLine("PASS public ApplySnapshot bindings, filtered rows and preserved selection/metrics");
+WinKit.Core.MutationGuard.Attach(vm, () => false);
+var killMethod = typeof(ProcessManagerViewModel).GetMethod("KillAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+foreach (var wholeTree in new[] { false, true })
+{
+    var blockedKill = (Task)killMethod.Invoke(vm, new object?[] { live, wholeTree })!;
+    blockedKill.GetAwaiter().GetResult();
+    Check(blockedKill.IsCompletedSuccessfully && !vm.IsBusy && busyCalls == 0,
+        "blocked process command returns before dialog, host access or mutation busy");
+}
+Console.WriteLine("PASS guarded single/tree commands return before confirmation or host access");
+checks += ProcessSafetyChecks.Run();
 Console.WriteLine($"ProcessProbe: PASS {checks} fixture checks; no host enumeration or termination.");

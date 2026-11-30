@@ -603,7 +603,7 @@ public sealed class AppManagerViewModel : ObservableObject, IModule, IModuleActi
             "优先以静默模式后台升级；若安装器要求交互，会自动弹出安装向导。确定继续吗？",
             "更新应用", MessageBoxButton.OKCancel, MessageBoxImage.Information, MessageBoxResult.Cancel);
 
-        if (confirm != MessageBoxResult.OK) return;
+        if (confirm != MessageBoxResult.OK || !MutationGuard.CanWrite(this)) return;
 
         IsBusy = true;
         var updated = false;
@@ -645,7 +645,7 @@ public sealed class AppManagerViewModel : ObservableObject, IModule, IModuleActi
             $"将依次通过 winget 更新以下 {targets.Count} 个应用：\n\n• {names}\n\n确定开始批量更新吗？",
             "一键更新全部", MessageBoxButton.OKCancel, MessageBoxImage.Information, MessageBoxResult.Cancel);
 
-        if (confirm != MessageBoxResult.OK) return;
+        if (confirm != MessageBoxResult.OK || !MutationGuard.CanWrite(this)) return;
 
         IsBusy = true;
         var succeeded = 0;
@@ -683,14 +683,24 @@ public sealed class AppManagerViewModel : ObservableObject, IModule, IModuleActi
         }
     }
 
+    private static bool RequiresUninstallElevation(InstalledAppItem app) => app.Kind switch
+    {
+        AppSourceKind.Store => false, // Remove-AppxPackage 未指定 -AllUsers，仅当前用户。
+        AppSourceKind.Scoop => app.ScoopIsGlobal,
+        _ => app.Hive != HiveKind.CurrentUser
+    };
+
+    private static bool RequiresResidualElevation(AppResidualReport report)
+        => report.RegistryResiduals.Any(item => item.Hive != HiveKind.CurrentUser);
+
     private async Task UninstallAppAsync(InstalledAppItem? app)
     {
-        if (Native.RequireAdmin("卸载软件") is { } adminNeeded)
+        if (app is null || !CanChangeSoftware || !MutationGuard.CanWrite(this)) return;
+        if (RequiresUninstallElevation(app) && Native.RequireAdmin("卸载系统级软件") is { } adminNeeded)
         {
             SetError(adminNeeded);
             return;
         }
-        if (app is null || !CanChangeSoftware) return;
 
         if (app.Kind == AppSourceKind.Scoop)
         {
@@ -700,18 +710,19 @@ public sealed class AppManagerViewModel : ObservableObject, IModule, IModuleActi
                 return;
             }
 
+            var scoopArguments = $"uninstall {app.ScoopName}{(app.ScoopIsGlobal ? " --global" : "")}";
             var confirmScoop = MessageBox.Show(
-                $"将通过 scoop 卸载「{app.Name}」：\n\nscoop uninstall {app.ScoopName}\n\n" +
-                "不删除任何个人数据；如需保留配置可用 scoop uninstall 的 -p 参数（本工具不代传）。确定继续吗？",
+                $"将通过 scoop 卸载「{app.Name}」：\n\nscoop {scoopArguments}\n\n" +
+                "将运行该包提供的卸载脚本。确定继续吗？",
                 "卸载 Scoop 包", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
 
-            if (confirmScoop != MessageBoxResult.OK) return;
+            if (confirmScoop != MessageBoxResult.OK || !MutationGuard.CanWrite(this)) return;
 
             IsBusy = true;
             try
             {
                 _status($"正在卸载 Scoop 包「{app.Name}」…");
-                var (ok, msg) = await new ScoopService().RunScoopAsync($"uninstall {app.ScoopName}", TimeSpan.FromMinutes(3));
+                var (ok, msg) = await new ScoopService().RunScoopAsync(scoopArguments, TimeSpan.FromMinutes(3));
                 _status(ok ? $"已卸载 Scoop 包：{app.Name}" : $"卸载失败：{msg}");
                 if (!ok)
                 {
@@ -734,7 +745,7 @@ public sealed class AppManagerViewModel : ObservableObject, IModule, IModuleActi
                 $"将卸载商店/打包应用「{app.Name}」：\n\n包名：{app.PackageFullName}\n\n确定继续吗？",
                 "卸载打包应用", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
 
-            if (confirmStore != MessageBoxResult.OK) return;
+            if (confirmStore != MessageBoxResult.OK || !MutationGuard.CanWrite(this)) return;
 
             IsBusy = true;
             try
@@ -762,8 +773,9 @@ public sealed class AppManagerViewModel : ObservableObject, IModule, IModuleActi
             "卸载完成后，WinKit 会自动扫描残留注册表项（可一键快照清理）和残留安装目录。继续吗？",
             "确认卸载", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
 
-        if (confirm != MessageBoxResult.OK) return;
+        if (confirm != MessageBoxResult.OK || !MutationGuard.CanWrite(this)) return;
 
+        IsBusy = true;
         try
         {
             _uninstall.Launch(new UninstallEntry
@@ -783,6 +795,7 @@ public sealed class AppManagerViewModel : ObservableObject, IModule, IModuleActi
             SetResidualResult(app, $"无法启动卸载程序：{ex.Message}\n请检查卸载信息后重试。");
             SetError($"无法启动卸载程序：{ex.Message}");
         }
+        finally { IsBusy = false; }
     }
 
     private void StartUninstallWatch(InstalledAppItem app)
@@ -981,14 +994,15 @@ public sealed class AppManagerViewModel : ObservableObject, IModule, IModuleActi
             $"将清理「{app.Name}」的 {report.RegistryResiduals.Count} 处注册表残留：\n\n• {preview}\n\n" +
             "操作前会创建可撤销快照。继续清理吗？",
             "清理卸载注册表残留", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
-        if (confirm != MessageBoxResult.OK) return;
+        if (confirm != MessageBoxResult.OK || !MutationGuard.CanWrite(this)) return;
 
-        if (Native.RequireAdmin("清理注册表残留") is { } adminNeeded)
+        if (RequiresResidualElevation(report) && Native.RequireAdmin("清理系统级注册表残留") is { } adminNeeded)
         {
             SetError(adminNeeded);
             return;
         }
 
+        if (!MutationGuard.CanWrite(this)) return;
         IsBusy = true;
         try
         {
@@ -1154,7 +1168,7 @@ public sealed class AppManagerViewModel : ObservableObject, IModule, IModuleActi
             "确定继续吗？",
             $"{actionName}运行库", MessageBoxButton.OKCancel, MessageBoxImage.Information, MessageBoxResult.Cancel);
 
-        if (confirm != MessageBoxResult.OK) return;
+        if (confirm != MessageBoxResult.OK || !MutationGuard.CanWrite(this)) return;
 
         IsBusy = true;
         try
@@ -1188,7 +1202,7 @@ public sealed class AppManagerViewModel : ObservableObject, IModule, IModuleActi
             "确定开始一键补齐吗？",
             "一键补齐缺失运行库", MessageBoxButton.OKCancel, MessageBoxImage.Information, MessageBoxResult.Cancel);
 
-        if (confirm != MessageBoxResult.OK) return;
+        if (confirm != MessageBoxResult.OK || !MutationGuard.CanWrite(this)) return;
 
         IsBusy = true;
         var okCount = 0;
@@ -1337,7 +1351,7 @@ public sealed class AppManagerViewModel : ObservableObject, IModule, IModuleActi
             "确定继续吗？",
             $"{actionName}系统工具", MessageBoxButton.OKCancel, MessageBoxImage.Information, MessageBoxResult.Cancel);
 
-        if (confirm != MessageBoxResult.OK) return;
+        if (confirm != MessageBoxResult.OK || !MutationGuard.CanWrite(this)) return;
 
         IsBusy = true;
         try
@@ -1369,7 +1383,7 @@ public sealed class AppManagerViewModel : ObservableObject, IModule, IModuleActi
             $"将依次通过系统 winget 官方源安装/更新以下 {targets.Count} 款工具：\n\n• {preview}\n\n确定开始批量安装吗？",
             "批量安装系统工具", MessageBoxButton.OKCancel, MessageBoxImage.Information, MessageBoxResult.Cancel);
 
-        if (confirm != MessageBoxResult.OK) return;
+        if (confirm != MessageBoxResult.OK || !MutationGuard.CanWrite(this)) return;
 
         IsBusy = true;
         var okCount = 0;

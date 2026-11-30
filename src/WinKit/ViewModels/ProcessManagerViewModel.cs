@@ -251,21 +251,21 @@ public sealed class ProcessManagerViewModel : ObservableObject, IModule
 
     private async Task KillAsync(ProcessItem? item, bool wholeTree)
     {
-        if (IsBusy || item is null) return;
+        if (!MutationGuard.CanWrite(this) || IsBusy || item is null) return;
         IsBusy = true;
         var mutationBusy = false;
 
         try
         {
-            var what = wholeTree ? "它和它启动的所有子进程" : "它";
+            var what = wholeTree ? "该进程及其所有子进程" : "仅该进程，不包含子进程";
             var confirm = MessageBox.Show(
-                $"结束「{item.Name}」（PID {item.Pid}）？\n\n会结束{what}。\n未保存的数据会丢失，可能导致应用退出、桌面或服务中断。",
+                $"结束「{item.Name}」（PID {item.Pid}）？\n\n会结束{what}。\n未保存的数据可能丢失，可能导致应用退出、桌面或服务中断。此操作不可撤销。",
                 wholeTree ? "结束进程树" : "结束进程",
-                MessageBoxButton.YesNo,
+                MessageBoxButton.OKCancel,
                 MessageBoxImage.Warning,
-                MessageBoxResult.No);
+                MessageBoxResult.Cancel);
 
-            if (confirm != MessageBoxResult.Yes) return;
+            if (confirm != MessageBoxResult.OK || !MutationGuard.CanWrite(this)) return;
 
             mutationBusy = true;
             _setBusy?.Invoke(true);

@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/WinKit/Services/SystemCleanService.cs" Link="SystemCleanService.cs" />
+    <Compile Include="../../src/WinKit/Services/RegistryCleanupSafety.cs" Link="RegistryCleanupSafety.cs" />
   </ItemGroup>
 </Project>

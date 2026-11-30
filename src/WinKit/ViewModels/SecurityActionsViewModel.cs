@@ -84,9 +84,10 @@ public sealed class SecurityActionsViewModel : ObservableObject, IModule, IDispo
     });
     private async Task ExecuteAsync()
     {
-        var plan = _plan; if (IsBusy || plan?.CanExecute != true) return;
+        var plan = _plan; if (_disposed || IsBusy || plan?.CanExecute != true || !MutationGuard.CanWrite(this)) return;
         // Default is Cancel. This is the only call site that can authorize a mutation.
-        if (MessageBox.Show(plan.PreviewText + "\n\n是否按以上预览执行？执行时还会复核；证据变化即拒绝。", "手动处置确认", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel) != MessageBoxResult.OK) return;
+        if (MessageBox.Show(plan.PreviewText + "\n\n是否按以上预览执行？执行时还会复核；证据变化即拒绝。", "手动处置确认", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel) != MessageBoxResult.OK
+            || _disposed || IsBusy || !ReferenceEquals(plan, _plan) || !MutationGuard.CanWrite(this)) return;
         await RunAsync(async ct =>
         {
             InvalidatePlan();
@@ -97,7 +98,7 @@ public sealed class SecurityActionsViewModel : ObservableObject, IModule, IDispo
     }
     private async Task RunAsync(Func<CancellationToken, Task> work, bool writesSystem = false)
     {
-        if (_disposed || IsBusy) return;
+        if (_disposed || IsBusy || (writesSystem && !MutationGuard.CanWrite(this))) return;
         IsBusy = true;
         try
         {
@@ -131,8 +132,9 @@ public sealed class SecurityActionsViewModel : ObservableObject, IModule, IDispo
     }
     private void RequestElevation()
     {
-        if (_service.IsAdministrator || IsBusy) return;
-        if (MessageBox.Show("由Windows显示UAC并打开管理员窗口；不会自动执行任何处置。请在新窗口重新输入并预览。", "按需提权", MessageBoxButton.OKCancel, MessageBoxImage.Information, MessageBoxResult.Cancel) != MessageBoxResult.OK) return;
+        if (_service.IsAdministrator || _disposed || IsBusy || !MutationGuard.CanWrite(this)) return;
+        if (MessageBox.Show("由Windows显示UAC并打开管理员窗口；不会自动执行任何处置。请在新窗口重新输入并预览。", "按需提权", MessageBoxButton.OKCancel, MessageBoxImage.Information, MessageBoxResult.Cancel) != MessageBoxResult.OK
+            || _disposed || IsBusy || !MutationGuard.CanWrite(this)) return;
         try
         {
             var executable = Environment.ProcessPath;

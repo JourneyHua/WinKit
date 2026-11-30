@@ -43,9 +43,21 @@
                 <StackPanel VerticalAlignment="Center">
                     <TextBlock Text="{Binding Diagnostics.HomeStatusTitle}" TextWrapping="Wrap" FontSize="23" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}" />
                     <TextBlock Text="{Binding Diagnostics.HomeStatusDetail}" Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,3,16,0" />
+                    <TextBlock Text="{Binding SummaryText}" Margin="0,4,16,0" TextWrapping="Wrap"
+                               AutomationProperties.LiveSetting="Polite">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource Muted}">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding RefreshHasError}" Value="True">
+                                        <Setter Property="Foreground" Value="{DynamicResource Brush.Warn}" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
                 </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button Content="刷新" Style="{StaticResource RefreshBtn}" Command="{Binding RefreshCommand}" Margin="0,0,8,0" />
+                    <Button Content="{Binding RefreshText}" Style="{StaticResource RefreshBtn}" Command="{Binding RefreshCommand}" Margin="0,0,8,0" />
                     <Button Content="以管理员身份重新启动" Style="{StaticResource BtnBase}"
                             Command="{Binding DataContext.ElevateCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                             Visibility="{Binding DataContext.ShowElevateButton, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}"

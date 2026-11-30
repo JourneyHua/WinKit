@@ -84,6 +84,8 @@ jobs:
         run: |
           dotnet run --project tools/Probe/Probe.csproj -c Release --no-build -- --selftest
           if ($LASTEXITCODE -ne 0) { throw "Selftest failed with exit code $LASTEXITCODE" }
+          dotnet run --project tools/Probe/Probe.csproj -c Release --no-build -- --diff-disk-selftest
+          if ($LASTEXITCODE -ne 0) { throw "Diff/disk uncertainty regression failed with exit code $LASTEXITCODE" }
 
       - name: Package management and page-cache regression tests
         shell: pwsh
@@ -96,7 +98,7 @@ jobs:
       - name: Diagnostic, remediation, process, and environment fixtures
         shell: pwsh
         run: |
-          foreach ($probe in @("ExposureProbe", "MonitorProbe", "ProcessProbe", "EnvironmentProbe", "RemediationProbe")) {
+          foreach ($probe in @("ExposureProbe", "MonitorProbe", "ProcessProbe", "EnvironmentProbe", "RemediationProbe", "NetworkMutationProbe", "MutationSetterProbe", "SecurityBackupMutationProbe", "JournalPrewriteProbe")) {
             dotnet run --project "tools/$probe/$probe.csproj" -c Release
             if ($LASTEXITCODE -ne 0) { throw "$probe failed with exit code $LASTEXITCODE" }
           }
@@ -414,14 +416,16 @@ jobs:
           tag_name: ${{ env.RELEASE_TAG }}
           generate_release_notes: true
           body: |
-            ### ${{ env.RELEASE_VERSION }} 首页与处理建议
+            ### ${{ env.RELEASE_VERSION }} 体验一致性与操作保护
 
-            - **首页重排**：按状态、关键指标、最多三类待处理问题和常用操作排列；系统与硬件明细默认折叠。
-            - **异常有下一步**：同规则合并，展示原因、具体建议和对应入口；保留过期证据提示，静音告警与普通监听观察不再逐条占据首页。
-            - **独立 EXE 更新**：检查只获取发布和校验信息，点击后仅下载未压缩的 x64 自包含 EXE；不下载完整压缩包，不退回需要外部运行时的文件。
-            - **管理员入口常驻**：首页和左下角均提供重新打开入口；保留 PATH 草稿保护、UAC 取消及启动失败反馈。
-            - **统一应用图标**：EXE、窗口、任务栏、侧栏及托盘使用同一蓝色 W 图标，覆盖九种 Windows 图标尺寸。
-            - **发布验证**：分组与静音夹具、真实 WPF 绑定及窄窗口布局、更新文件选择、普通启动和独立布局 smoke 均须通过。
+            - **后台操作不中断浏览**：执行修改时仍可切换页面、滚动和复制；其他修改统一防重入，进度与结果回到所属模块。
+            - **结果明确可信**：无法读取的磁盘、启动来源和系统状态显示「未能确认」；体检不完整时暂不评分，报告可直达对应模块。
+            - **清理前重新核实**：正确解析带参数的启动命令，只处理已确认失效的目标；注册项发生外部变化时整批停止，保留外部新值。
+            - **危险操作更难误触**：结束进程核对同一进程实例，确认框说明范围和未保存内容风险，默认取消；批量清理数量与实际范围一致。
+            - **按操作申请权限**：当前用户的启动项、任务栏和支持用户级卸载的应用不再一律要求管理员；系统级修改保留权限保护。
+            - **刷新有回应**：首页显式刷新同时更新系统信息与监测证据；采集超时保留最近结果，刷新按钮可恢复使用。
+            - **维护设置可保留**：关闭自动维护先备份再停用，重新启用沿用原计划；更新缓存与系统还原结果如实反映失败和未知状态。
+            - **发布验证**：新增修改互斥、复选框回退、进程身份、清理校验和写入前拒绝夹具，继续验证真实 WPF、小窗口、普通启动及生产更新链路。
 
             ### 运行要求与下载说明
 

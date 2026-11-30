@@ -38,7 +38,8 @@ public sealed class SystemTweakViewModel : ObservableObject, IModule
         OpenTweakRegeditCommand = new RelayCommand(p => OpenTweakRegedit(p as TweakSwitchItem));
 
         RefreshPortsCommand = new RelayCommand(() => _ = LoadPortsAsync());
-        KillPortProcessCommand = new RelayCommand(p => KillPortProcess(p as PortProcessItem));
+        KillPortProcessCommand = new RelayCommand(p => _ = KillPortProcessAsync(p as PortProcessItem),
+            p => !IsBusy && p is PortProcessItem { CanKill: true });
         OpenPortProcessFolderCommand = new RelayCommand(p => OpenPortProcessFolder(p as PortProcessItem));
         CopyPortInfoCommand = new RelayCommand(p => CopyPortInfo(p as PortProcessItem));
 
@@ -178,6 +179,13 @@ public sealed class SystemTweakViewModel : ObservableObject, IModule
 
     private void OnTweakToggled(TweakSwitchItem item, bool isOn)
     {
+        if (IsBusy || !MutationGuard.CanWrite(this))
+        {
+            item.ToggleRequested = null;
+            item.IsOn = !isOn;
+            item.ToggleRequested = OnTweakToggled;
+            return;
+        }
         if (Native.RequireAdmin("修改系统设置") is { } adminNeeded)
         {
             // 开关已经被界面拨过去了，这里要拨回来，并且必须摘掉回调再写，否则会又触发一次
@@ -246,29 +254,35 @@ public sealed class SystemTweakViewModel : ObservableObject, IModule
         PortSummaryText = $"共捕获 {_allPorts.Count} 条端口记录（TCP LISTENING {listeningCount} 个）· 当前显示 {Ports.Count} 条";
     }
 
-    private void KillPortProcess(PortProcessItem? item)
+    private async Task KillPortProcessAsync(PortProcessItem? item)
     {
-        if (item is null || !item.CanKill) return;
+        if (!MutationGuard.CanWrite(this) || IsBusy || item is null || !item.CanKill || !_allPorts.Contains(item)) return;
 
         var confirm = MessageBox.Show(
             $"确定结束占用端口 {item.LocalPort} ({item.Protocol}) 的进程吗？\n\n" +
             $"进程名：{item.ProcessName} (PID: {item.Pid})\n" +
-            $"路径：{item.ExecutablePath}",
-            "结束占用端口的进程", MessageBoxButton.OKCancel, MessageBoxImage.Warning);
+            $"路径：{item.ExecutablePath}\n\n" +
+            "会结束该进程及其所有子进程。未保存的数据可能丢失，应用或服务可能中断。此操作不可撤销。",
+            "结束占用端口的进程树", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
 
-        if (confirm != MessageBoxResult.OK) return;
+        if (confirm != MessageBoxResult.OK || !MutationGuard.CanWrite(this) || IsBusy || !_allPorts.Contains(item)) return;
 
+        IsBusy = true;
+        var succeeded = false;
         try
         {
-            using var proc = Process.GetProcessById(item.Pid);
-            RunGlobalWrite(() => proc.Kill(true));
-            _status($"已结束进程：{item.ProcessName} (PID: {item.Pid})");
-            _ = LoadPortsAsync();
+            SetError("");
+            var result = await RunGlobalWriteAsync(() => Task.Run(() => ProcessService.TerminateProcess(item.Identity, true)));
+            _status(result.Message);
+            succeeded = result.Ok;
+            if (!result.Ok) SetError(result.Message);
         }
         catch (Exception ex)
         {
             SetError($"结束进程失败：{ex.Message}");
         }
+        finally { IsBusy = false; }
+        if (succeeded) await LoadPortsAsync();
     }
 
     private void OpenPortProcessFolder(PortProcessItem? item)

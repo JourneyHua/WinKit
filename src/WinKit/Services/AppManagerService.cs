@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using System.Text.Json;
 using WinKit.Core;
 
 namespace WinKit.Services;
@@ -47,6 +48,7 @@ public sealed class InstalledAppItem : ObservableObject
 
     /// <summary>Scoop 包名（scoop update/uninstall 用），非 Scoop 应用为空。</summary>
     public string ScoopName { get; init; } = "";
+    public bool ScoopIsGlobal { get; init; }
 
     public string Version
     {
@@ -112,8 +114,12 @@ public sealed class AppResidualReport
     public bool FolderStillExists { get; init; }
     public List<(HiveKind Hive, string SubKey, string Description)> RegistryResiduals { get; init; } = new();
 
+    internal Dictionary<(HiveKind Hive, string SubKey), AppResidualEvidence> RemovalEvidence { get; init; } = new();
+
     public bool HasAny => FolderStillExists || RegistryResiduals.Count > 0;
 }
+
+internal sealed record AppResidualEvidence(string Fingerprint, string ValueName, string SourceValue, bool IsModule);
 
 public sealed class AppManagerService
 {
@@ -134,6 +140,7 @@ public sealed class AppManagerService
     };
 
     private readonly ChangeJournal _journal;
+    private static readonly RegistryCleanupSafety CleanupSafety = new();
     private readonly InstalledSoftwareSnapshotCache _snapshot;
     private readonly bool _refreshSnapshotOnRead;
     private readonly Func<List<ScoopPackage>> _readScoopPackages;
@@ -256,6 +263,7 @@ public sealed class AppManagerService
                     LatestVersion = pkg.HasUpdate ? pkg.LatestVersion : "",
                     Kind = AppSourceKind.Scoop,
                     ScoopName = pkg.Name,
+                    ScoopIsGlobal = pkg.IsGlobal,
                     InstallLocation = pkg.InstallPath,
                     SizeText = "Scoop 包"
                 });
@@ -525,20 +533,24 @@ public sealed class AppManagerService
     public AppResidualReport ScanResiduals(InstalledAppItem app)
     {
         var regResiduals = new List<(HiveKind Hive, string SubKey, string Description)>();
+        var evidence = new Dictionary<(HiveKind Hive, string SubKey), AppResidualEvidence>();
+
+        void AddResidual(HiveKind hive, string subKey, string description, string valueName, string source, bool isModule)
+        {
+            var fingerprint = CaptureResidualFingerprint(hive, subKey);
+            if (fingerprint is null) return;
+            regResiduals.Add((hive, subKey, description));
+            evidence[(hive, subKey)] = new(fingerprint, valueName, source, isModule);
+        }
 
         if (app.Kind == AppSourceKind.Desktop && !string.IsNullOrWhiteSpace(app.SubKey))
         {
             var regPath = RegPath.Of(app.Hive, app.SubKey);
             if (Reg.Exists(regPath))
             {
-                var exe = ContextMenuService.ExtractExecutable(app.UninstallString);
-                var missing = !string.IsNullOrWhiteSpace(exe)
-                              && !exe.EndsWith("msiexec.exe", StringComparison.OrdinalIgnoreCase)
-                              && !File.Exists(Environment.ExpandEnvironmentVariables(exe));
-                if (missing)
-                {
-                    regResiduals.Add((app.Hive, app.SubKey, $"失效的卸载注册项：{regPath.FullPath}"));
-                }
+                var command = Reg.GetString(regPath, "UninstallString", expand: false);
+                if (command is not null && CleanupSafety.InspectCommand(command).State == CleanupPathState.Missing)
+                    AddResidual(app.Hive, app.SubKey, $"失效的卸载注册项：{regPath.FullPath}", "UninstallString", command, false);
             }
         }
 
@@ -566,17 +578,14 @@ public sealed class AppManagerService
                     foreach (var server in new[] { "InprocServer32", "LocalServer32" })
                     {
                         var sub = $@"Software\Classes\CLSID\{clsid}\{server}";
-                        var raw = Reg.GetString(RegPath.Of(hive, sub));
+                        var raw = Reg.GetString(RegPath.Of(hive, sub), "", expand: false);
                         if (string.IsNullOrWhiteSpace(raw)) continue;
 
-                        var exe = ContextMenuService.ExtractExecutable(Environment.ExpandEnvironmentVariables(raw));
-                        if (string.IsNullOrWhiteSpace(exe)) continue;
-                        if (!NormalizeLocation(exe).StartsWith(normLoc, StringComparison.OrdinalIgnoreCase)) continue;
-                        if (File.Exists(exe)) continue;
+                        var isModule = server == "InprocServer32";
+                        var check = CleanupSafety.InspectCommand(raw, isModule);
+                        if (check.State != CleanupPathState.Missing || !CleanupSafety.IsWithinDirectory(check.Path, app.InstallLocation)) continue;
 
-                        var clsidKey = $@"Software\Classes\CLSID\{clsid}";
-                        regResiduals.Add((hive, clsidKey, $"残留 COM 类 {clsid}（文件已不存在：{exe}）"));
-                        break;
+                        AddResidual(hive, sub, $"残留 COM 服务器 {clsid}\\{server}（文件已不存在：{check.Path}）", "", raw, isModule);
                     }
                 }
             }
@@ -587,7 +596,8 @@ public sealed class AppManagerService
             AppName = app.Name,
             InstallLocation = app.InstallLocation,
             FolderStillExists = folderExists,
-            RegistryResiduals = regResiduals
+            RegistryResiduals = regResiduals,
+            RemovalEvidence = evidence
         };
     }
 
@@ -600,14 +610,41 @@ public sealed class AppManagerService
             .Distinct()
             .ToArray();
 
-        _journal.Record($"清理「{report.AppName}」卸载残留（{tracked.Length} 项）", tracked, () =>
+        void ValidateAll()
         {
             foreach (var (hive, subKey) in tracked)
-                Reg.DeleteTree(RegPath.Of(hive, subKey));
-        });
+            {
+                if (!report.RemovalEvidence.TryGetValue((hive, subKey), out var evidence))
+                    throw new InvalidOperationException("残留清单缺少失效证据，请重新扫描后再试。");
+                var current = Reg.GetString(RegPath.Of(hive, subKey), evidence.ValueName, expand: false);
+                var check = CleanupSafety.InspectCommand(current, evidence.IsModule);
+                if (!string.Equals(current, evidence.SourceValue, StringComparison.Ordinal)
+                    || !RegistryCleanupSafety.EvidenceStillMatches(evidence.Fingerprint, CaptureResidualFingerprint(hive, subKey), check.State)
+                    || (evidence.ValueName.Length == 0 && !CleanupSafety.IsWithinDirectory(check.Path, report.InstallLocation)))
+                    throw new InvalidOperationException("扫描后登记或文件状态已变化，已停止清理。请重新扫描残留后再试。");
+            }
+        }
+
+        ValidateAll();
+        _journal.Record($"清理「{report.AppName}」卸载残留（{tracked.Length} 项）", tracked, () =>
+        {
+            foreach (var (hive, subKey) in tracked) Reg.DeleteTreeOrThrow(RegPath.Of(hive, subKey));
+        }, validateBeforeWrite: ValidateAll);
 
         Native.NotifyAssociationsChanged();
         return tracked.Length;
+    }
+
+    private static string? CaptureResidualFingerprint(HiveKind hive, string subKey)
+    {
+        try
+        {
+            var snapshot = SnapshotEngine.Capture(hive, subKey, budget: 256);
+            if (!snapshot.Existed) return null;
+            SnapshotEngine.Validate(snapshot);
+            return JsonSerializer.Serialize(snapshot);
+        }
+        catch { return null; }
     }
 
     private static string NormalizeLocation(string? path)

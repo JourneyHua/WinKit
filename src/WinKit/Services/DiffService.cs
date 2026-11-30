@@ -1,7 +1,5 @@
-using System.Collections.Concurrent;
 using System.IO;
 using System.Security.Cryptography;
-using System.Text;
 
 namespace WinKit.Services;
 
@@ -12,7 +10,8 @@ public enum DiffKind
     ContentDiffers,
     NewerLeft,
     NewerRight,
-    Same
+    Same,
+    Unknown
 }
 
 public sealed class DiffEntry
@@ -24,6 +23,7 @@ public sealed class DiffEntry
     public DateTime LeftTime { get; init; }
     public DateTime RightTime { get; init; }
     public bool IsFolder { get; init; }
+    public string Detail { get; init; } = "";
 
     public string KindText => Kind switch
     {
@@ -32,6 +32,7 @@ public sealed class DiffEntry
         DiffKind.ContentDiffers => "内容不同",
         DiffKind.NewerLeft => "左侧较新",
         DiffKind.NewerRight => "右侧较新",
+        DiffKind.Unknown => "未能比较",
         _ => "相同"
     };
 
@@ -80,68 +81,59 @@ public sealed class DiffService
         CancellationToken token = default)
     {
         var entries = new List<DiffEntry>();
-
-        var leftIsFile = File.Exists(left);
-        var rightIsFile = File.Exists(right);
-
-        if (!leftIsFile && !Directory.Exists(left)) return (entries, $"左侧路径不存在：{left}");
-        if (!rightIsFile && !Directory.Exists(right)) return (entries, $"右侧路径不存在：{right}");
-
-        // 单文件对单文件
-        if (leftIsFile || rightIsFile)
-        {
-            if (!leftIsFile || !rightIsFile)
-                return (entries, "两个路径必须都是文件或都是文件夹");
-
-            var l = new FileInfo(left);
-            var r = new FileInfo(right);
-            entries.Add(ComparePair(ToEntry(l), ToEntry(r), Path.GetFileName(left), compareHash));
-            return (entries, null);
-        }
-
         try
         {
-            var leftMap = WalkDirectory(left, recursive, progress, token);
-            var rightMap = WalkDirectory(right, recursive, progress, token);
+            token.ThrowIfCancellationRequested();
+            var leftIsFile = File.Exists(left);
+            var rightIsFile = File.Exists(right);
+            if (!leftIsFile && !Directory.Exists(left)) return (entries, $"左侧路径不存在或无法访问：{left}");
+            if (!rightIsFile && !Directory.Exists(right)) return (entries, $"右侧路径不存在或无法访问：{right}");
 
-            var allKeys = leftMap.Keys.Union(rightMap.Keys, StringComparer.OrdinalIgnoreCase)
-                .OrderBy(k => k, StringComparer.OrdinalIgnoreCase);
-
-            foreach (var key in allKeys)
+            if (leftIsFile || rightIsFile)
             {
-                token.ThrowIfCancellationRequested();
-
-                var inLeft = leftMap.TryGetValue(key, out var l);
-                var inRight = rightMap.TryGetValue(key, out var r);
-
-                if (inLeft && !inRight)
-                {
-                    entries.Add(new DiffEntry
-                    {
-                        RelativePath = key,
-                        Kind = DiffKind.OnlyLeft,
-                        LeftSize = l!.Length,
-                        LeftTime = l.LastWriteTime,
-                        IsFolder = l.IsDirectory
-                    });
-                    continue;
-                }
-
-                if (!inLeft && inRight)
-                {
-                    entries.Add(new DiffEntry
-                    {
-                        RelativePath = key,
-                        Kind = DiffKind.OnlyRight,
-                        RightSize = r!.Length,
-                        RightTime = r.LastWriteTime,
-                        IsFolder = r.IsDirectory
-                    });
-                    continue;
-                }
-
-                entries.Add(ComparePair(l!, r!, key, compareHash));
+                if (!leftIsFile || !rightIsFile)
+                    return (entries, "两个路径必须都是文件或都是文件夹");
+                progress?.Invoke("正在对比文件…");
+                entries.Add(ComparePair(ToEntry(new FileInfo(left)), ToEntry(new FileInfo(right)),
+                    Path.GetFileName(left), compareHash, token));
             }
+            else
+            {
+                var (leftMap, leftComplete) = WalkDirectory(left, recursive, progress, token, entries, "左侧");
+                var (rightMap, rightComplete) = WalkDirectory(right, recursive, progress, token, entries, "右侧");
+                var allKeys = leftMap.Keys.Union(rightMap.Keys, StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(k => k, StringComparer.OrdinalIgnoreCase);
+                foreach (var key in allKeys)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var inLeft = leftMap.TryGetValue(key, out var l);
+                    var inRight = rightMap.TryGetValue(key, out var r);
+                    if (inLeft && inRight)
+                    {
+                        if (compareHash && !l!.IsDirectory && !r!.IsDirectory)
+                            progress?.Invoke($"正在校验内容：{key}");
+                        entries.Add(ComparePair(l!, r!, key, compareHash, token));
+                        continue;
+                    }
+
+                    // 对侧遍历不完整时，缺少一条记录不能作为“不存在”的证据。
+                    var missingSideComplete = inLeft ? rightComplete : leftComplete;
+                    entries.Add(new DiffEntry
+                    {
+                        RelativePath = key,
+                        Kind = !missingSideComplete ? DiffKind.Unknown : inLeft ? DiffKind.OnlyLeft : DiffKind.OnlyRight,
+                        Detail = missingSideComplete ? "" : $"{(inLeft ? "右侧" : "左侧")}扫描不完整，无法确认是否存在；请排除读取问题后重新对比。",
+                        LeftSize = l?.Length ?? 0,
+                        RightSize = r?.Length ?? 0,
+                        LeftTime = l?.LastWriteTime ?? default,
+                        RightTime = r?.LastWriteTime ?? default,
+                        IsFolder = (l ?? r)!.IsDirectory
+                    });
+                }
+            }
+            token.ThrowIfCancellationRequested();
+            var unknown = entries.Count(e => e.Kind == DiffKind.Unknown);
+            return (entries, unknown == 0 ? null : $"{unknown} 项未能比较，结果不完整；请查看“未能比较”行的说明后重试。");
         }
         catch (OperationCanceledException)
         {
@@ -151,8 +143,6 @@ public sealed class DiffService
         {
             return (entries, ex.Message);
         }
-
-        return (entries, null);
     }
 
     private static ScanEntry ToEntry(FileInfo info)
@@ -167,7 +157,7 @@ public sealed class DiffService
         };
     }
 
-    private static DiffEntry ComparePair(ScanEntry l, ScanEntry r, string key, bool compareHash)
+    private static DiffEntry ComparePair(ScanEntry l, ScanEntry r, string key, bool compareHash, CancellationToken token)
     {
         if (l.IsDirectory != r.IsDirectory)
         {
@@ -195,13 +185,23 @@ public sealed class DiffService
         }
 
         DiffKind kind;
+        var detail = "";
         if (l.Length != r.Length)
         {
             kind = DiffKind.ContentDiffers;
         }
-        else if (compareHash && HashFile(l.FullPath) != HashFile(r.FullPath))
+        else if (compareHash)
         {
-            kind = DiffKind.ContentDiffers;
+            var leftHash = HashFile(l.FullPath, token);
+            var rightHash = HashFile(r.FullPath, token);
+            if (leftHash is null || rightHash is null)
+            {
+                kind = DiffKind.Unknown;
+                detail = $"{(leftHash is null && rightHash is null ? "两侧" : leftHash is null ? "左侧" : "右侧")}文件无法读取，尚不能确认内容；请检查访问权限或文件占用后重新对比。";
+            }
+            else if (leftHash != rightHash) kind = DiffKind.ContentDiffers;
+            else kind = l.LastWriteTime == r.LastWriteTime ? DiffKind.Same
+                : l.LastWriteTime > r.LastWriteTime ? DiffKind.NewerLeft : DiffKind.NewerRight;
         }
         else if (l.LastWriteTime == r.LastWriteTime)
         {
@@ -216,6 +216,7 @@ public sealed class DiffService
         {
             RelativePath = key,
             Kind = kind,
+            Detail = detail,
             LeftSize = l.Length,
             RightSize = r.Length,
             LeftTime = l.LastWriteTime,
@@ -223,61 +224,108 @@ public sealed class DiffService
         };
     }
 
-    private static Dictionary<string, ScanEntry> WalkDirectory(
-        string root, bool recursive, Action<string>? progress, CancellationToken token)
+    private static (Dictionary<string, ScanEntry> Entries, bool Complete) WalkDirectory(
+        string root, bool recursive, Action<string>? progress, CancellationToken token,
+        List<DiffEntry> issues, string side)
     {
         var map = new Dictionary<string, ScanEntry>(StringComparer.OrdinalIgnoreCase);
-        var rootFull = Path.GetFullPath(root).TrimEnd('\\');
-
+        var rootFull = Path.GetFullPath(root);
+        var pending = new Stack<string>();
+        pending.Push(rootFull);
+        var complete = true;
         var options = new EnumerationOptions
         {
-            RecurseSubdirectories = recursive,
-            IgnoreInaccessible = true,
-            AttributesToSkip = FileAttributes.System,
+            RecurseSubdirectories = false,
+            IgnoreInaccessible = false,
+            AttributesToSkip = 0,
             ReturnSpecialDirectories = false
         };
-
-        var count = 0;
-        foreach (var info in new DirectoryInfo(rootFull).EnumerateFileSystemInfos("*", options))
+        void Report(string path, string reason)
+        {
+            complete = false;
+            issues.Add(new DiffEntry
+            {
+                RelativePath = Path.GetRelativePath(rootFull, path),
+                Kind = DiffKind.Unknown,
+                Detail = $"{side}：{reason}；扫描不完整，请检查后重新对比。"
+            });
+        }
+        while (pending.TryPop(out var directory))
         {
             token.ThrowIfCancellationRequested();
-
-            var relative = Path.GetRelativePath(rootFull, info.FullName);
-            var isDir = (info.Attributes & FileAttributes.Directory) != 0;
-
-            map[relative] = new ScanEntry
+            try
             {
-                FullPath = info.FullName,
-                Length = isDir ? 0 : ((FileInfo)info).Length,
-                LastWriteTime = info.LastWriteTime,
-                IsDirectory = isDir
-            };
-
-            if (++count % 2000 == 0) progress?.Invoke($"已扫描 {count} 项：{Path.GetFileName(rootFull)}");
+                foreach (var info in new DirectoryInfo(directory).EnumerateFileSystemInfos("*", options))
+                {
+                    token.ThrowIfCancellationRequested();
+                    try
+                    {
+                        var isDirectory = (info.Attributes & FileAttributes.Directory) != 0;
+                        map[Path.GetRelativePath(rootFull, info.FullName)] = new ScanEntry
+                        {
+                            FullPath = info.FullName,
+                            Length = isDirectory ? 0 : ((FileInfo)info).Length,
+                            LastWriteTime = info.LastWriteTime,
+                            IsDirectory = isDirectory
+                        };
+                        if (recursive && isDirectory)
+                        {
+                            if ((info.Attributes & FileAttributes.ReparsePoint) != 0)
+                                Report(info.FullName, "目录链接未展开，以免循环遍历或超出所选范围");
+                            else pending.Push(info.FullName);
+                        }
+                        if (map.Count % 2000 == 0) progress?.Invoke($"已扫描 {map.Count} 项：{rootFull}");
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+                    {
+                        Report(info.FullName, ex.Message);
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                Report(directory, ex.Message);
+            }
         }
-
-        progress?.Invoke($"扫描完成：{Path.GetFileName(rootFull)} 共 {map.Count} 项");
-        return map;
+        progress?.Invoke($"{(complete ? "扫描完成" : "部分扫描完成")}：{rootFull} 共 {map.Count} 项");
+        return (map, complete);
     }
 
-    public static string? HashFile(string path)
+    public static string? HashFile(string path, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         try
         {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            using var sha = SHA256.Create();
-            return Convert.ToHexString(sha.ComputeHash(stream));
+            // 在整个校验期间拒绝并发写入，避免把正在变化的内容判成相同。
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            return HashStream(stream, token);
         }
-        catch (Exception)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
             return null;
         }
     }
 
-    /// <summary>按差异类型统计，供界面汇总行使用。</summary>
-    public static string Summarize(IReadOnlyList<DiffEntry> entries)
+    internal static string HashStream(Stream stream, CancellationToken token)
     {
-        if (entries.Count == 0) return "两侧完全一致";
+        using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer = new byte[64 * 1024];
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            var read = stream.Read(buffer, 0, buffer.Length);
+            token.ThrowIfCancellationRequested();
+            if (read == 0) break;
+            sha.AppendData(buffer, 0, read);
+        }
+        return Convert.ToHexString(sha.GetHashAndReset());
+    }
+
+    /// <summary>按差异类型统计，供界面汇总行使用。</summary>
+    public static string Summarize(IReadOnlyList<DiffEntry> entries, bool compareHash = false)
+    {
+        var noDifference = compareHash ? "当前范围内未发现差异（已校验内容）" : "当前范围内大小与修改时间一致（未校验内容）";
+        if (entries.Count == 0) return "当前范围内未发现文件或差异";
 
         var onlyLeft = entries.Count(e => e.Kind == DiffKind.OnlyLeft);
         var onlyRight = entries.Count(e => e.Kind == DiffKind.OnlyRight);
@@ -286,12 +334,14 @@ public sealed class DiffService
         var newerR = entries.Count(e => e.Kind == DiffKind.NewerRight);
 
         var parts = new List<string>();
+        var unknown = entries.Count(e => e.Kind == DiffKind.Unknown);
+        if (unknown > 0) parts.Add($"未能比较 {unknown}（结果不完整）");
         if (differs > 0) parts.Add($"内容不同 {differs}");
         if (onlyLeft > 0) parts.Add($"仅左侧 {onlyLeft}");
         if (onlyRight > 0) parts.Add($"仅右侧 {onlyRight}");
         if (newerL > 0) parts.Add($"左侧较新 {newerL}");
         if (newerR > 0) parts.Add($"右侧较新 {newerR}");
 
-        return parts.Count == 0 ? "两侧完全一致" : string.Join(" · ", parts);
+        return parts.Count == 0 ? noDifference : string.Join(" · ", parts);
     }
 }

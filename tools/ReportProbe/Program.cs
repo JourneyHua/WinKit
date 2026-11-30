@@ -44,6 +44,10 @@ internal static class Program
         await CheckAsync("a new view-model session performs its own collection", SessionIsolationAsync);
         await CheckAsync("an observed running task keeps polling after navigation without duplicate reads", ExistingRunAsync);
         await CheckAsync("an explicit maintenance action rereads status and its completion observer remains active", ExplicitActionAsync);
+        await CheckAsync("incomplete evidence has no score and report sections navigate directly", ReportUxChecks.IncompleteAndNavigationAsync);
+        await CheckAsync("disk risk preserves missing SMART coverage in UI and exports", ReportUxChecks.DiskRiskCoverageAsync);
+        await CheckAsync("maintenance disable backs up custom scheduling and refuses unsafe backup", ReportUxChecks.MaintenanceBackupAsync);
+        await CheckAsync("maintenance mutation rechecks the global gate at execution", ReportUxChecks.MutationGateAsync);
     }
 
     private static async Task CheckAsync(string name, Func<Task<object>> test)

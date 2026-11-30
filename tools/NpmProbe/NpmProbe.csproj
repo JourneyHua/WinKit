@@ -11,6 +11,7 @@
   <ItemGroup>
     <Compile Include="../../src/WinKit/Services/NpmService.cs" Link="NpmService.cs" />
     <Compile Include="../../src/WinKit/Core/Mvvm.cs" Link="Mvvm.cs" />
+    <Compile Include="../../src/WinKit/Core/MutationGuard.cs" Link="Core/MutationGuard.cs" />
     <Compile Include="../../src/WinKit/ViewModels/NpmViewModel.cs" Link="NpmViewModel.cs" />
     <Compile Include="../../src/WinKit/Views/NpmView.xaml.cs" Link="NpmView.xaml.cs" />
     <Page Include="../../src/WinKit/Views/NpmView.xaml" Link="NpmView.xaml" />

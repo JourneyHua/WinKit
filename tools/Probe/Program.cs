@@ -1,5 +1,8 @@
 using System.IO;
 using System.Text;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text.Json;
 using WinKit.Core;
 using WinKit.Services;
 
@@ -20,6 +23,9 @@ internal static class Program
 
         if (args.Length > 0 && args[0] == "--quick-access-selftest")
             return QuickAccessChecks.Run() == 0 ? 0 : 1;
+
+        if (args.Length > 0 && args[0] == "--diff-disk-selftest")
+            return DiffDiskSelfTest() == 0 ? 0 : 1;
 
         if (args.Length > 0 && args[0] == "--duplicate-selftest")
             return DuplicateCleanupSelfTest() == 0 ? 0 : 1;
@@ -626,7 +632,8 @@ internal static class Program
             // 体检报告：结构完整、能导出两种格式
             var report = new HealthReportService().Build();
             Check("体检报告包含 5 个分区", report.Sections.Count == 5);
-            Check("体检评分在 0~100", report.Score is >= 0 and <= 100);
+            Check("完整体检评分在0~100，不完整体检不显示分数",
+                report.Score is >= 0 and <= 100 || !report.IsComplete && report.Score is null);
             Check("体检报告每项都有标签与值",
                 report.Sections.SelectMany(s => s.Items).All(i => !string.IsNullOrWhiteSpace(i.Label) && i.Value is not null));
 
@@ -864,6 +871,7 @@ internal static class Program
             try { Directory.Delete(workDir, true); } catch (Exception) { }
         }
 
+        failures += DiffDiskSelfTest();
         failures += DuplicateCleanupSelfTest();
         failures += JournalSelfTest();
         failures += QuickAccessChecks.Run();
@@ -873,6 +881,184 @@ internal static class Program
             ? $"全部通过（跳过 {skipped} 项）"
             : $"{failures} 项失败，跳过 {skipped} 项");
         return failures == 0 ? 0 : 1;
+    }
+
+    /// <summary>仅访问独立临时夹具和合成磁盘 JSON，不读取真实磁盘健康或修改注册表。</summary>
+    private static int DiffDiskSelfTest()
+    {
+        var failures = 0;
+        var checks = 0;
+        void Check(string name, bool condition)
+        {
+            checks++;
+            if (!condition) failures++;
+            Console.WriteLine($"  {(condition ? "PASS" : "FAIL")}  {name}");
+        }
+        var root = Path.Combine(Path.GetTempPath(), "winkit_diff_disk_" + Guid.NewGuid().ToString("N"));
+        var left = Path.Combine(root, "left");
+        var right = Path.Combine(root, "right");
+        var service = new DiffService();
+        Console.WriteLine("=== 文件对比与磁盘健康证据回归 ===");
+        try
+        {
+            Directory.CreateDirectory(left);
+            Directory.CreateDirectory(right);
+            var lf = Path.Combine(left, "same.txt");
+            var rf = Path.Combine(right, "same.txt");
+            var payload = Enumerable.Range(0, 128 * 1024 + 7).Select(i => (byte)(i % 251)).ToArray();
+            File.WriteAllBytes(lf, payload);
+            File.WriteAllBytes(rf, payload);
+            var stamp = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            File.SetLastWriteTimeUtc(lf, stamp);
+            File.SetLastWriteTimeUtc(rf, stamp);
+            var same = service.Compare(lf, rf, compareHash: true);
+            Check("可读的相同文件仍返回相同", same.Error is null && same.Entries.Single().Kind == DiffKind.Same);
+            Check("哈希覆盖全部分块", DiffService.HashFile(lf) == Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(payload)));
+            using (var lockedLeft = new FileStream(lf, FileMode.Open, FileAccess.Read, FileShare.None))
+            using (var lockedRight = new FileStream(rf, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                var unreadable = service.Compare(lf, rf, compareHash: true);
+                Check("双侧读取失败不得成为相同", unreadable.Error is not null && unreadable.Entries.Single().Kind == DiffKind.Unknown);
+                Check("双侧读取失败给出对应原因", unreadable.Entries.Single().Detail.Contains("两侧"));
+                Check("未知结果汇总明确不完整", DiffService.Summarize(unreadable.Entries, true).Contains("结果不完整"));
+            }
+            using (var lockedLeft = new FileStream(lf, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                var unreadable = service.Compare(lf, rf, compareHash: true);
+                Check("单侧读取失败不误报内容不同", unreadable.Error is not null && unreadable.Entries.Single().Kind == DiffKind.Unknown);
+                Check("单侧读取失败说明正确侧别", unreadable.Entries.Single().Detail.Contains("左侧"));
+            }
+            payload[^1] ^= 0xff;
+            File.WriteAllBytes(rf, payload);
+            File.SetLastWriteTimeUtc(rf, stamp);
+            var different = service.Compare(lf, rf, compareHash: true);
+            Check("同大小同时间的末尾改动仍能识别", different.Error is null && different.Entries.Single().Kind == DiffKind.ContentDiffers);
+            using (var cancel = new CancellationTokenSource())
+            {
+                cancel.Cancel();
+                var stopped = service.Compare(lf, rf, compareHash: true, token: cancel.Token);
+                Check("单文件对比遵守预先取消", stopped.Error == "已取消对比" && stopped.Entries.Count == 0);
+            }
+            using (var cancel = new CancellationTokenSource())
+            using (var stream = new CancelAfterReadStream(new byte[256 * 1024], cancel))
+            {
+                var cancelled = false;
+                try { DiffService.HashStream(stream, cancel.Token); }
+                catch (OperationCanceledException) { cancelled = true; }
+                Check("哈希读取期间取消不被吞掉", cancelled);
+                Check("哈希取消在一个64KiB分块内生效", stream.Position <= 64 * 1024);
+            }
+            using (var cancel = new CancellationTokenSource())
+            {
+                var stopped = service.Compare(left, right, compareHash: true,
+                    progress: message => { if (message.StartsWith("正在校验内容")) cancel.Cancel(); }, token: cancel.Token);
+                Check("目录对比取消传递到哈希阶段", stopped.Error == "已取消对比");
+            }
+            var systemFile = Path.Combine(left, "system.txt");
+            File.WriteAllText(systemFile, "must-not-be-silently-skipped");
+            File.SetAttributes(systemFile, FileAttributes.System | FileAttributes.Hidden);
+            try
+            {
+                var system = service.Compare(left, right);
+                Check("系统和隐藏文件不得静默遗漏", system.Error is null && system.Entries.Any(e => e.RelativePath == "system.txt" && e.Kind == DiffKind.OnlyLeft));
+            }
+            finally { File.SetAttributes(systemFile, FileAttributes.Normal); }
+
+            var blocked = new DirectoryInfo(Path.Combine(left, "blocked"));
+            blocked.Create();
+            Directory.CreateDirectory(Path.Combine(right, "blocked"));
+            File.WriteAllText(Path.Combine(blocked.FullName, "inside.txt"), "same");
+            File.WriteAllText(Path.Combine(right, "blocked", "inside.txt"), "same");
+            var access = blocked.GetAccessControl();
+            var denied = blocked.GetAccessControl();
+            denied.AddAccessRule(new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!,
+                FileSystemRights.ListDirectory, AccessControlType.Deny));
+            try
+            {
+                blocked.SetAccessControl(denied);
+                var partial = service.Compare(left, right);
+                Check("不可读子目录明确产生未能比较", partial.Error is not null && partial.Entries.Any(e => e.Kind == DiffKind.Unknown && e.RelativePath == "blocked"));
+                Check("扫描遗漏不误报仅另一侧存在", partial.Entries.Any(e => e.RelativePath == Path.Combine("blocked", "inside.txt") && e.Kind == DiffKind.Unknown));
+                Check("扫描失败仍保留可读项", partial.Entries.Any(e => e.RelativePath == "same.txt"));
+            }
+            finally
+            {
+                // 将原ACL显式标为待写入；GetAccessControl返回的未修改对象不会覆盖临时拒绝规则。
+                access.SetSecurityDescriptorBinaryForm(access.GetSecurityDescriptorBinaryForm(), AccessControlSections.Access);
+                blocked.SetAccessControl(access);
+            }
+            Check("快速模式不宣称内容完全一致", !DiffService.Summarize(same.Entries).Contains("完全一致") && DiffService.Summarize(same.Entries).Contains("未校验内容"));
+        }
+        catch (Exception ex)
+        {
+            failures++;
+            Console.WriteLine("  FAIL  文件夹具异常：" + ex);
+        }
+        finally
+        {
+            try { if (Directory.Exists(root)) Directory.Delete(root, true); }
+            catch (Exception ex) { failures++; Console.WriteLine("  FAIL  临时夹具清理失败：" + ex.Message); }
+        }
+
+        const string pnpA = @"SCSI\DISK&VEN_ALPHA\A001";
+        const string pnpB = @"SCSI\DISK&VEN_BETA\B001";
+        object[] diskRows = [new { name = "A", serial = "SER-A", health = "Healthy" }, new { name = "B", serial = "SER-B", health = "Healthy" }];
+        object[] deviceRows = [new { serial = "SER-B", pnp = pnpB }, new { serial = "SER-A", pnp = pnpA }];
+        List<DiskHealthItem> Parse(object[] smart, object[]? disks = null, object[]? devices = null) =>
+            DiskHealthService.ParseDisks(JsonSerializer.Serialize(new { disks = disks ?? diskRows, devices = devices ?? deviceRows, smart }));
+        var reordered = Parse([new { instance = pnpB + "_0", predict = true }, new { instance = pnpA + "_0", predict = false }]);
+        Check("SMART按身份匹配并保留明确false", reordered[0].PredictFailure == false && reordered[0].Level == "ok");
+        Check("第二块盘故障不污染第一块", reordered[1].PredictFailure == true && reordered[1].Level == "bad" && reordered[0].Level != "bad");
+        var missing = Parse([new { instance = pnpB + "_0", predict = true }]);
+        Check("缺少第一块SMART不能用列表序号补齐", missing[0].PredictFailure is null && missing[0].Level == "unknown" && missing[1].PredictFailure == true);
+        Check("未知SMART汇总明确不能确认健康", DiskHealthService.Summarize(missing, []).Contains("SMART 未知"));
+        Check("完全未知磁盘不显示正常", new DiskHealthItem().Level == "unknown" && new DiskHealthItem().LevelText == "未知");
+        Check("Storage健康字段不能代替缺失SMART", new DiskHealthItem { HealthText = "Healthy" }.Level == "unknown");
+        Check("未预测故障不声称磁盘完全正常", reordered[0].LevelText == "未见预警");
+        var noBridge = Parse([new { instance = pnpA + "_0", predict = true }], devices: []);
+        Check("缺少设备身份桥接不自动归属故障", noBridge.All(d => d.PredictFailure is null));
+        var duplicates = Parse([new { instance = pnpA + "_0", predict = true }],
+            devices: [new { serial = "SER-A", pnp = pnpA }, new { serial = "SER-A", pnp = pnpB }]);
+        Check("重复序列号桥接保持未知", duplicates[0].PredictFailure is null);
+        var duplicateDisks = Parse([new { instance = pnpA + "_0", predict = true }],
+            disks: [new { serial = "SER-A" }, new { serial = "SER-A" }]);
+        Check("两块物理盘序列号相同保持未知", duplicateDisks.All(d => d.PredictFailure is null));
+        var duplicatePnp = Parse([new { instance = pnpA + "_0", predict = true }],
+            devices: [new { serial = "SER-A", pnp = pnpA }, new { serial = "SER-B", pnp = pnpA }]);
+        Check("重复PNP身份保持未知", duplicatePnp.All(d => d.PredictFailure is null));
+        var conflicting = Parse([new { instance = pnpA + "_0", predict = true }, new { instance = pnpA + "_0", predict = false }]);
+        Check("冲突SMART记录不自动选择一条", conflicting[0].PredictFailure is null);
+        var malformed = Parse([new { instance = pnpA + "_0", predict = "false" }]);
+        Check("格式错误的布尔状态保持未知", malformed[0].PredictFailure is null);
+        var substring = Parse([new { instance = pnpA + "EXTRA_0", predict = true }]);
+        Check("设备身份不能采用包含或索引匹配", substring[0].PredictFailure is null);
+        var unknownCounters = Parse([], disks: [new { serial = "SER-A", temp = "unknown", wear = (int?)null }]);
+        Check("不可用计数器保留null而不是0", unknownCounters[0].Temperature is null && unknownCounters[0].Wear is null);
+        Check("单侧错误计数缺失不显示伪造零", new DiskHealthItem { ReadErrors = 1 }.ErrorText == "1 / —");
+        Check("明确高温证据仍提示注意", new DiskHealthItem { Temperature = 75 }.Level == "warn");
+        var unknownReport = new HealthReport
+        {
+            Sections = [new ReportSection { Title = "未知夹具", Level = "unknown",
+                Items = [new ReportItem { Label = "SMART", Value = "未知", Level = "unknown" }] }]
+        };
+        Check("未知检查不得输出100分或A级", !unknownReport.IsComplete && unknownReport.Score is null && unknownReport.Grade != "A");
+        Check("未知检查摘要明确不完整", unknownReport.SummaryText.Contains("不完整"));
+        var unknownMarkdown = HealthReportService.ToMarkdown(unknownReport);
+        Check("未知检查Markdown不导出100分或A级", !unknownMarkdown.Contains("100") && !unknownMarkdown.Contains("**A**"));
+        using (var unknownJson = JsonDocument.Parse(HealthReportService.ToJson(unknownReport)))
+            Check("未知检查JSON不暴露数字评分", !unknownJson.RootElement.TryGetProperty("Score", out var score) || score.ValueKind == JsonValueKind.Null);
+        Console.WriteLine($"文件与磁盘回归：{checks} 项，{failures} 项失败");
+        return failures;
+    }
+
+    private sealed class CancelAfterReadStream(byte[] data, CancellationTokenSource cancellation) : MemoryStream(data)
+    {
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var read = base.Read(buffer, offset, count);
+            cancellation.Cancel();
+            return read;
+        }
     }
 
     /// <summary>只使用唯一临时目录，验证扫描后变化或被写入的文件绝不按旧指纹清理。</summary>

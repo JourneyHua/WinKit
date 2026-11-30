@@ -9,24 +9,28 @@ public sealed class NetworkViewModel : ObservableObject, IModule
 {
     private readonly NetworkDiagnosticService _service = new();
     private readonly Action<string> _status;
+    private readonly Action<bool>? _setBusy;
+    private readonly Func<bool> _canMutate;
     private bool _isBusy;
     private string _summary = "";
     private WifiInfo _wifi = new();
     private ProxyInfo _proxy = new();
 
-    public NetworkViewModel(Action<string> status)
+    public NetworkViewModel(Action<string> status, Action<bool>? setBusy = null, Func<bool>? canMutate = null)
     {
         _status = status;
+        _setBusy = setBusy;
+        _canMutate = canMutate ?? (() => true);
 
         Adapters = new ObservableCollection<NetworkAdapterInfo>();
         Pings = new ObservableCollection<PingResult>();
         TcpResults = new ObservableCollection<TcpResult>();
         DnsResults = new ObservableCollection<DnsResult>();
 
-        RefreshCommand = new RelayCommand(() => _ = RefreshAsync());
-        FlushDnsCommand = new RelayCommand(() => _ = RunRepairAsync("刷新 DNS 缓存", "ipconfig.exe", "/flushdns"));
-        ResetWinsockCommand = new RelayCommand(ResetWinsock);
-        ResetTcpCommand = new RelayCommand(ResetTcp);
+        RefreshCommand = new RelayCommand(() => _ = RefreshAsync(), () => !IsBusy);
+        FlushDnsCommand = new RelayCommand(() => _ = RunRepairAsync("刷新 DNS 缓存", "ipconfig.exe", "/flushdns"), () => CanRepair);
+        ResetWinsockCommand = new RelayCommand(ResetWinsock, () => CanRepair);
+        ResetTcpCommand = new RelayCommand(ResetTcp, () => CanRepair);
         OpenNetworkSettingsCommand = new RelayCommand(() => Open("ms-settings:network"));
         OpenHostsCommand = new RelayCommand(OpenHosts);
         CopyDnsCommand = new RelayCommand(CopyDns);
@@ -48,7 +52,14 @@ public sealed class NetworkViewModel : ObservableObject, IModule
     public bool IsBusy
     {
         get => _isBusy;
-        private set => Set(ref _isBusy, value);
+        private set
+        {
+            if (!Set(ref _isBusy, value)) return;
+            RefreshCommand.RaiseCanExecuteChanged();
+            FlushDnsCommand.RaiseCanExecuteChanged();
+            ResetWinsockCommand.RaiseCanExecuteChanged();
+            ResetTcpCommand.RaiseCanExecuteChanged();
+        }
     }
 
     public string SummaryText
@@ -138,14 +149,18 @@ public sealed class NetworkViewModel : ObservableObject, IModule
         }
     }
 
+    private bool CanRepair => !IsBusy && _canMutate();
+
     private async Task RunRepairAsync(string title, string fileName, params string[] args)
     {
-        if (IsBusy) return;
+        if (!CanRepair) return;
         IsBusy = true;
-        _status($"正在执行：{title}…");
 
         try
         {
+            _setBusy?.Invoke(true);
+            SetError(null);
+            _status($"正在执行：{title}…");
             var (ok, message) = await _service.RunAsync(fileName, args);
             _status(ok ? $"{title} 完成" : $"{title} 失败：{message}");
             if (!ok) SetError(message);
@@ -157,12 +172,14 @@ public sealed class NetworkViewModel : ObservableObject, IModule
         }
         finally
         {
-            IsBusy = false;
+            try { _setBusy?.Invoke(false); }
+            finally { IsBusy = false; }
         }
     }
 
     private void ResetWinsock()
     {
+        if (!CanRepair) return;
         var confirm = MessageBox.Show(
             "将执行 netsh winsock reset 重置 Winsock 目录。\n\n" +
             "这会移除第三方 LSP（部分 VPN/杀毒的网络组件），需要重启电脑才完全生效。确定继续吗？",
@@ -175,6 +192,7 @@ public sealed class NetworkViewModel : ObservableObject, IModule
 
     private void ResetTcp()
     {
+        if (!CanRepair) return;
         var confirm = MessageBox.Show(
             "将执行 netsh int ip reset 重置 TCP/IP 协议栈。\n\n" +
             "需要重启电脑才完全生效。确定继续吗？",

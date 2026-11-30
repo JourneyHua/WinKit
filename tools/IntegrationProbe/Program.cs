@@ -97,6 +97,13 @@ internal static class Program
         {
             VerifySettingsFixture();
             VerifyStartupCommand();
+            OverviewUxFixture.Verify(Check);
+            WorkflowUxFixture.Verify(Check);
+            MutationSetterFixture.Verify(Check);
+            var resultFixtureRoot = Path.Combine(Path.GetTempPath(), "WinKit-IntegrationProbe", Guid.NewGuid().ToString("N"));
+            FixtureDirectories.Add(resultFixtureRoot);
+            SystemResultUxFixture.Verify(Check, resultFixtureRoot);
+            CleanupMutationGuardFixture.Verify(Check, resultFixtureRoot);
             BuildWindowAndInspectBindings();
             VerifyDeferredWindowClose();
             Check(_startupGuardIntercepted, "App real Startup was intercepted before production startup side effects");
@@ -219,6 +226,7 @@ internal static class Program
         Check(_vm.NavItems.Single(i => i.Key == "overview").WarmedUp, "pre-warmed fixture avoids live system overview refresh");
 
         VerifySnapshotShareAndProcessIdentity();
+        BusyUxFixture.Verify(_vm, Check);
         VerifyBusyAndNavigation();
         PopulateOverviewFixtures(overview: (OverviewViewModel)_vm.CurrentViewModel!);
 
@@ -312,9 +320,9 @@ internal static class Program
         var actionRun = typeof(SecurityActionsViewModel).GetMethod("RunAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var writeTask = (Task)actionRun.Invoke(actionVm, [new Func<CancellationToken, Task>(_ => pendingWrite.Task), true])!;
         PumpUntil(() => actionVm.IsBusy && _vm.IsGlobalBusy, TimeSpan.FromSeconds(4), "security write marks local and global busy");
-        Check(!_vm.IsMainContentEnabled, "global write busy disables page for non-owner");
+        Check(_vm.IsMainContentEnabled, "global write keeps non-owner page available for safe reads");
         Navigate("devtools");
-        Check(_vm.SelectedNav == devToolsNav && !_vm.IsMainContentEnabled && actionsNav.Instance == actionVm, "navigation allowed during write; non-owner remains disabled");
+        Check(_vm.SelectedNav == devToolsNav && _vm.IsMainContentEnabled && actionsNav.Instance == actionVm, "navigation and other page reads remain available during background write");
         Navigate("overview");
         Check(_vm.IsMainContentEnabled, "read-only overview remains interactive during global write");
         Navigate("securityactions");
@@ -358,7 +366,7 @@ internal static class Program
         var actionVm = (SecurityActionsViewModel)_vm.NavItems.Single(x => x.Key == "securityactions").ViewModel;
         var closePending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var closeTask = (Task)typeof(SecurityActionsViewModel).GetMethod("RunAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(actionVm, [new Func<CancellationToken, Task>(_ => closePending.Task), true])!;
-        Check(actionVm.IsBusy && _vm.IsGlobalBusy && !_vm.IsMainContentEnabled, "module-bound write retains security owner when started from process page");
+        Check(actionVm.IsBusy && _vm.IsGlobalBusy && _vm.IsMainContentEnabled, "module-bound write retains security owner and keeps process browsing available");
         var closeRequested = false; var windowClosed = false;
         _vm.CloseRequested += () => closeRequested = true;
         _window.Closed += (_, _) => windowClosed = true;

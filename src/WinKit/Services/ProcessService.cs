@@ -46,6 +46,7 @@ public sealed class ProcessItem : INotifyPropertyChanged
             : "句柄数与私有提交量可读";
     public string StartTimeText { get; init; } = "";
     public long? StartTimeUtcTicks { get; init; }
+    public ProcessTargetIdentity Identity => new(Pid, StartTimeUtcTicks, ExecutablePath);
 
     public bool WorkingSetReadable { get; init; } = true;
     public bool ThreadCountReadable { get; init; } = true;
@@ -97,16 +98,19 @@ public sealed class ProcessService
                     continue;
                 }
 
+                var identity = ProcessTargetIdentity.Capture(process);
                 var issues = new List<string>();
                 var name = TryReadString(() => process.ProcessName, $"进程 {pid}", "进程名", issues);
                 var description = TryReadString(() => process.MainModule?.FileVersionInfo.FileDescription, "", "描述", issues);
                 var company = TryReadString(() => process.MainModule?.FileVersionInfo.CompanyName, "", "公司", issues);
-                var executablePath = TryReadString(() => process.MainModule?.FileName, "", "映像路径", issues);
+                var executablePath = identity.ExecutablePath;
+                if (string.IsNullOrWhiteSpace(executablePath)) issues.Add("映像路径");
                 var workingSet = TryReadValue(() => process.WorkingSet64, "内存", issues);
                 var threadCount = TryReadValue(() => process.Threads.Count, "线程数", issues);
                 var handleCount = TryReadValue(() => process.HandleCount, "句柄数", issues);
                 var commitBytes = TryReadValue(() => process.PrivateMemorySize64, "私有提交量", issues);
-                var startTime = TryReadValue(() => process.StartTime.ToUniversalTime(), "启动时间", issues);
+                var startTime = identity.StartTimeUtcTicks is long ticks ? new DateTime(ticks, DateTimeKind.Utc) : (DateTime?)null;
+                if (!startTime.HasValue) issues.Add("启动时间");
 
                 items.Add(new ProcessItem
                 {
@@ -136,26 +140,29 @@ public sealed class ProcessService
     }
 
     public (bool Ok, string Message) Kill(ProcessItem item, bool wholeTree)
-        => TerminateProcess(item.Pid, item.StartTimeUtcTicks, wholeTree);
+        => TerminateProcess(item.Identity, wholeTree);
 
-    /// <summary>expectedStartTimeUtcTicks 必须来自查询快照，不能在执行结束时临时捕获。</summary>
-    public static (bool Ok, string Message) TerminateProcess(
-        int processId, long? expectedStartTimeUtcTicks, bool wholeTree = false)
+    /// <summary>expected 必须来自查询快照，不能在执行结束时临时捕获。</summary>
+    public static (bool Ok, string Message) TerminateProcess(ProcessTargetIdentity expected, bool wholeTree = false)
+        => TerminateProcess(expected, wholeTree, id => new ProcessTerminationTarget(id));
+
+    internal static (bool Ok, string Message) TerminateProcess(ProcessTargetIdentity expected, bool wholeTree,
+        Func<int, IProcessTerminationTarget> openTarget)
     {
+        var processId = expected.ProcessId;
         if (processId == Environment.ProcessId)
             return (false, "不能结束 WinKit 自己");
         if (processId <= 4)
             return (false, "无效 PID 或系统保留进程，不能结束");
-        if (expectedStartTimeUtcTicks is null or <= 0)
+        if (!expected.IsKnown)
             return (false, "无法确认进程启动身份，请刷新查询后重试");
 
         try
         {
-            using var process = Process.GetProcessById(processId);
-            // 先持有该实例的句柄；身份核对和终止使用同一进程实例，避免 PID 再次复用。
-            _ = process.SafeHandle;
-            if (process.StartTime.ToUniversalTime().Ticks != expectedStartTimeUtcTicks.Value)
-                return (false, $"PID {processId} 的进程身份已变化，已拒绝结束，请刷新查询后重试");
+            // openTarget 必须持有实例句柄，身份核对与终止不重新按 PID 打开。
+            using var process = openTarget(processId);
+            var validation = expected.Validate(process.Identity);
+            if (!validation.Ok) return validation;
             if (process.HasExited)
                 return (false, $"PID {processId} 已退出，请刷新查询");
             process.Kill(wholeTree);

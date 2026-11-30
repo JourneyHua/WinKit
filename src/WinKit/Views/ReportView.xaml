@@ -4,6 +4,17 @@
              FontFamily="Microsoft YaHei UI, Segoe UI">
 
 
+    <UserControl.Resources>
+        <Style x:Key="ReportStatus" TargetType="TextBlock" BasedOn="{StaticResource CellMuted}">
+            <Setter Property="Margin" Value="8,0,12,0" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Level}" Value="ok"><Setter Property="Foreground" Value="{DynamicResource Brush.Success}" /></DataTrigger>
+                <DataTrigger Binding="{Binding Level}" Value="warn"><Setter Property="Foreground" Value="{DynamicResource Brush.Warn}" /></DataTrigger>
+                <DataTrigger Binding="{Binding Level}" Value="bad"><Setter Property="Foreground" Value="{DynamicResource Brush.Danger}" /></DataTrigger>
+            </Style.Triggers>
+        </Style>
+    </UserControl.Resources>
+
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -25,10 +36,13 @@
         </Grid.RowDefinitions>
 
         <Grid Grid.Row="0" Margin="0,0,0,10">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
 
             <Border Grid.Column="0" Style="{StaticResource Card}" Padding="18,10" Margin="0,0,14,0"
@@ -37,7 +51,7 @@
                     <TextBlock Text="{Binding ScoreText}" FontSize="34" FontWeight="SemiBold"
                                Foreground="{DynamicResource Brush.Accent}" VerticalAlignment="Center" />
                     <StackPanel VerticalAlignment="Center" Margin="10,0,0,0">
-                        <TextBlock Text="/ 100" Style="{StaticResource Muted}" />
+                        <TextBlock Text="{Binding ScoreCaption}" Style="{StaticResource Muted}" />
                         <TextBlock Text="{Binding GradeText}" Style="{StaticResource Muted}" />
                     </StackPanel>
                 </StackPanel>
@@ -55,7 +69,7 @@
                            Visibility="{Binding FeedbackText, Converter={StaticResource EmptyToVis}, ConverterParameter=invert}" />
             </StackPanel>
 
-            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+            <WrapPanel Grid.Row="1" Grid.ColumnSpan="2" Margin="0,10,0,0" VerticalAlignment="Center">
                 <Button Content="{Binding GenerateText}" Style="{StaticResource BtnPrimary}" Margin="0,0,8,0"
                         Command="{Binding GenerateCommand}" />
                 <Button Content="保存 Markdown" Style="{StaticResource BtnBase}" Margin="0,0,8,0"
@@ -67,7 +81,7 @@
                 <Button Content="打开报告文件夹" Style="{StaticResource BtnSmall}"
                         Visibility="{Binding HasReportFolder, Converter={StaticResource BoolToVis}}"
                         Command="{Binding OpenReportFolderCommand}" />
-            </StackPanel>
+            </WrapPanel>
         </Grid>
 
         <Border Grid.Row="1" Style="{StaticResource Card}" Padding="14,10" Margin="0,0,0,10">
@@ -92,7 +106,7 @@
                         <Button Content="启用每周维护…" Style="{StaticResource BtnBase}"
                                 Visibility="{Binding ShowEnableTask, Converter={StaticResource BoolToVis}}"
                                 Command="{Binding RegisterTaskCommand}" />
-                        <Button Content="以管理员身份启用维护…" Style="{StaticResource BtnBase}"
+                        <Button Content="以管理员身份重启…" ToolTip="重启不会自动启用维护；请重新打开体检报告确认安排" Style="{StaticResource BtnBase}"
                                 Visibility="{Binding ShowElevateForTask, Converter={StaticResource BoolToVis}}"
                                 Command="{Binding DataContext.ElevateCommand, RelativeSource={RelativeSource AncestorType=Window}}" />
                         <Button Content="立即维护…" Style="{StaticResource BtnBase}" Margin="0,0,8,0"
@@ -126,10 +140,15 @@
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Grid.Column="0" Text="{Binding Title}" Style="{StaticResource H2}" />
                                     <TextBlock Grid.Column="1" Text="{Binding Summary}" Style="{StaticResource Muted}"
-                                               VerticalAlignment="Center" />
+                                               VerticalAlignment="Center" Margin="8,0,10,0" />
+                                    <Button Grid.Column="2" Content="查看详情" Style="{StaticResource BtnSmall}"
+                                            Command="{Binding DataContext.OpenSectionCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                            CommandParameter="{Binding}"
+                                            Visibility="{Binding ModuleKey, Converter={StaticResource EmptyToVis}, ConverterParameter=invert}" />
                                 </Grid>
 
                                 <ItemsControl ItemsSource="{Binding Items}">
@@ -140,15 +159,18 @@
                                                 <Grid>
                                                     <Grid.ColumnDefinitions>
                                                         <ColumnDefinition Width="0.9*" />
+                                                        <ColumnDefinition Width="Auto" />
                                                         <ColumnDefinition Width="1.4*" />
                                                         <ColumnDefinition Width="0.9*" />
                                                     </Grid.ColumnDefinitions>
                                                     <TextBlock Grid.Column="0" Text="{Binding Label}"
                                                                Style="{StaticResource CellMuted}" />
-                                                    <TextBlock Grid.Column="1" Text="{Binding Value}"
+                                                    <TextBlock Grid.Column="1" Text="{Binding StatusText}" Style="{StaticResource ReportStatus}"
+                                                               Visibility="{Binding StatusText, Converter={StaticResource EmptyToVis}, ConverterParameter=invert}" />
+                                                    <TextBlock Grid.Column="2" Text="{Binding Value}"
                                                                Style="{StaticResource CellText}"
                                                                ToolTip="{Binding Value}" />
-                                                    <TextBlock Grid.Column="2" Text="{Binding Detail}"
+                                                    <TextBlock Grid.Column="3" Text="{Binding Detail}"
                                                                Style="{StaticResource CellMuted}"
                                                                ToolTip="{Binding Detail}" />
                                                 </Grid>

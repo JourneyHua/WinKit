@@ -43,10 +43,10 @@ public sealed class BackupViewModel : ObservableObject, IModule
         RefreshCommand = new RelayCommand(Refresh, () => CanInteract);
         RestoreCommand = new RelayCommand(p => Restore(p as BackupRow), CanUseRow);
         ViewDetailCommand = new RelayCommand(p => ViewDetail(p as BackupRow), CanUseRow);
-        DeleteBackupCommand = new RelayCommand(p => DeleteBackup(p as BackupRow), CanUseRow);
+        DeleteBackupCommand = new RelayCommand(p => DeleteBackup(p as BackupRow), CanChangeRow);
         OpenFolderCommand = new RelayCommand(OpenFolder, () => CanInteract);
-        RollbackSessionCommand = new RelayCommand(RollbackSession, () => CanInteract && _journal.CanUndo);
-        ConfirmRestoreCommand = new RelayCommand(ConfirmRestore, () => _preview is not null && CanUseRow(_previewRow));
+        RollbackSessionCommand = new RelayCommand(RollbackSession, () => CanWrite && _journal.CanUndo);
+        ConfirmRestoreCommand = new RelayCommand(ConfirmRestore, () => _preview is not null && CanChangeRow(_previewRow));
         ClosePreviewCommand = new RelayCommand(ClosePreview, () => !_isBusy);
         _journal.Changed += _ => OnUi(() =>
         {
@@ -89,10 +89,13 @@ public sealed class BackupViewModel : ObservableObject, IModule
     }
     public bool HasError => !string.IsNullOrWhiteSpace(ErrorText);
 
-    private bool CanInteract => !_isBusy && !_journal.IsOperationActive && !_isGlobalBusy();
+    private bool CanInteract => !_isBusy && !_journal.IsOperationActive;
+    private bool CanWrite => CanInteract && !_isGlobalBusy() && MutationGuard.CanWrite(this);
 
     private bool CanUseRow(object? parameter)
         => CanInteract && parameter is BackupRow row && File.Exists(row.FilePath);
+
+    private bool CanChangeRow(object? parameter) => CanWrite && CanUseRow(parameter);
 
     private static void OnUi(Action action)
     {
@@ -247,16 +250,18 @@ public sealed class BackupViewModel : ObservableObject, IModule
 
     private void DeleteBackup(BackupRow? row)
     {
-        if (row is null || !CanUseRow(row)) return;
+        if (row is null || !CanChangeRow(row)) return;
 
         var confirm = MessageBox.Show(
             $"确定删除快照「{row.Title}」（{row.TimeText}）吗？\n\n删除后将无法再通过该快照文件还原对应改动。",
             "删除快照记录", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
 
-        if (confirm != MessageBoxResult.OK || !CanUseRow(row)) return;
+        if (confirm != MessageBoxResult.OK || !CanChangeRow(row)) return;
 
+        SetBusy(true);
         try
         {
+            _setBusy?.Invoke(true);
             ErrorText = "";
             File.Delete(row.FilePath);
             if (string.Equals(_previewRow?.FilePath, row.FilePath, StringComparison.OrdinalIgnoreCase)) ClosePreview();
@@ -268,19 +273,25 @@ public sealed class BackupViewModel : ObservableObject, IModule
         {
             ReportError($"删除快照失败：{ex.Message}");
         }
+        finally
+        {
+            try { _setBusy?.Invoke(false); }
+            finally { SetBusy(false); }
+        }
     }
 
     private void Restore(BackupRow? row) => ViewDetail(row);
 
     private async void ConfirmRestore()
     {
-        if (_previewRow is not { } row || _preview is not { } preview || !CanUseRow(row)) return;
+        if (_previewRow is not { } row || _preview is not { } preview || !CanChangeRow(row)) return;
         if (preview.RequiresElevation && Native.RequireAdmin("恢复系统备份") is { } adminNeeded)
         {
             ReportError(adminNeeded);
             return;
         }
 
+        if (!CanChangeRow(row)) return;
         SetBusy(true);
         ErrorText = "";
         try
@@ -309,7 +320,7 @@ public sealed class BackupViewModel : ObservableObject, IModule
             MessageBoxImage.Warning,
             MessageBoxResult.Cancel);
 
-        if (result != MessageBoxResult.OK || !RollbackSessionCommand.CanExecute(null)) return;
+        if (result != MessageBoxResult.OK || !RollbackSessionCommand.CanExecute(null) || !MutationGuard.CanWrite(this)) return;
 
         SetBusy(true);
         ErrorText = "";

@@ -315,7 +315,7 @@ public sealed class NpmViewModel : ObservableObject, IModule
 
     private async Task RunMutationAsync(string progress, Func<Task<NpmOperationResult>> operation)
     {
-        if (IsLoading || IsMutating) return;
+        if (IsLoading || IsMutating || !MutationGuard.CanWrite(this)) return;
         IsMutating = true;
         var notifyBusy = true;
         try
