@@ -835,7 +835,7 @@ public partial class App : Application
         Require(navigationButton is not null && navigationButton.IsEnabled, "写入期间导航不应被锁定");
         var other = vm.NavItems.First(item => item != previous && item.Key is not ("overview" or "diagnostics"));
         vm.SelectedNav = other;
-        Require(vm.SelectedNav == other && !vm.IsMainContentEnabled, "写入期间导航应可用，但非所有者页面内容应锁定");
+        Require(vm.SelectedNav == other && vm.IsMainContentEnabled, "写入期间导航和其他页面浏览应可用，冲突写入由命令与即时开关保护");
         vm.SelectedNav = previous;
         vm.UndoCommand.Execute(null);
         Require(vm.SelectedNav == previous && File.ReadAllText(file) == "pending", "忙碌时执行了冲突动作");

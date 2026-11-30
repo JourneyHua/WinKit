@@ -143,7 +143,16 @@ public sealed class StartupServiceManager
 
     public StartupServiceManager(ChangeJournal journal) => _journal = journal;
 
-    public List<StartupEntryItem> LoadStartupEntries()
+    public List<StartupEntryItem> LoadStartupEntries() => LoadStartupEntriesCore(null);
+
+    /// <summary>严格覆盖读取：保留已读条目，并报告不可读来源；正常缺失来源不算错误。</summary>
+    public List<StartupEntryItem> LoadStartupEntries(out List<string> errors)
+    {
+        errors = new List<string>();
+        return LoadStartupEntriesCore(errors);
+    }
+
+    private static List<StartupEntryItem> LoadStartupEntriesCore(List<string>? errors)
     {
         var list = new List<StartupEntryItem>();
 
@@ -162,16 +171,19 @@ public sealed class StartupServiceManager
         foreach (var (hive, subKey, approvedSubKey, title) in regSources)
         {
             var path = RegPath.Of(hive, subKey);
-            foreach (var name in Reg.ValueNames(path))
+            var values = errors is null
+                ? Reg.ValueNames(path).Select(name => (Name: name, Command: Reg.GetString(path, name))).ToList()
+                : ReadStartupSource(title, () => ReadStartupRegistryValues(hive, subKey, errors), errors);
+            foreach (var (name, command) in values)
             {
                 if (string.IsNullOrWhiteSpace(name)) continue;
-                var cmd = (Reg.GetString(path, name) ?? "").Trim();
+                var cmd = (command ?? "").Trim();
                 if (string.IsNullOrWhiteSpace(cmd)) continue;
 
                 var exe = ContextMenuService.ExtractExecutable(Environment.ExpandEnvironmentVariables(cmd)) ?? "";
                 var exists = !string.IsNullOrWhiteSpace(exe) && File.Exists(exe);
                 var (publisher, isMs) = InspectBinaryPublisher(exe);
-                var enabled = ReadStartupApprovedState(hive, approvedSubKey, name);
+                var enabled = ReadStartupApprovedState(hive, approvedSubKey, name, errors);
 
                 list.Add(new StartupEntryItem
                 {
@@ -206,14 +218,14 @@ public sealed class StartupServiceManager
             try
             {
                 var dir = Environment.GetFolderPath(special);
-                if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) continue;
+                if (string.IsNullOrWhiteSpace(dir) || (errors is null && !Directory.Exists(dir))) continue;
 
-                foreach (var file in Directory.GetFiles(dir))
+                foreach (var file in ReadStartupSource(title, () => Directory.EnumerateFiles(dir), errors, missingIsNormal: true))
                 {
                     var fileName = Path.GetFileName(file);
                     if (fileName.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase)) continue;
 
-                    var enabled = ReadStartupApprovedState(hive, approvedSubKey, fileName);
+                    var enabled = ReadStartupApprovedState(hive, approvedSubKey, fileName, errors);
                     var (publisher, isMs) = InspectBinaryPublisher(file);
 
                     list.Add(new StartupEntryItem
@@ -236,7 +248,8 @@ public sealed class StartupServiceManager
                     });
                 }
             }
-            catch (Exception) { }
+            catch (DirectoryNotFoundException) { }
+            catch (Exception ex) { errors?.Add($"{title}：{ex.Message}"); }
         }
 
         return list
@@ -246,19 +259,60 @@ public sealed class StartupServiceManager
             .ToList();
     }
 
-    private static bool ReadStartupApprovedState(HiveKind hive, string approvedSubKey, string valueName)
+    private static List<T> ReadStartupSource<T>(string title, Func<IEnumerable<T>> read, List<string>? errors, bool missingIsNormal = false)
+    {
+        var result = new List<T>();
+        try
+        {
+            foreach (var item in read()) result.Add(item);
+        }
+        catch (DirectoryNotFoundException) when (missingIsNormal) { }
+        catch (FileNotFoundException) when (missingIsNormal) { }
+        catch (Exception ex) { errors?.Add($"{title}：{ex.Message}"); }
+        return result;
+    }
+
+    private static IEnumerable<(string Name, string? Command)> ReadStartupRegistryValues(
+        HiveKind hive, string subKey, List<string> errors)
+    {
+        using var root = RegistryKey.OpenBaseKey(hive == HiveKind.LocalMachine ? RegistryHive.LocalMachine : RegistryHive.CurrentUser, RegistryView.Default);
+        using var key = root.OpenSubKey(subKey, false);
+        if (key is null) yield break; // 不存在的 Run 来源是正常状态。
+        foreach (var name in key.GetValueNames())
+        {
+            string? command;
+            try
+            {
+                var value = key.GetValue(name);
+                if (value is not null && value is not string)
+                    throw new InvalidDataException("启动命令不是字符串，无法可靠读取");
+                command = value as string;
+            }
+            catch (Exception ex)
+            {
+                errors.Add($"{hive}\\{subKey}\\{name}：{ex.Message}");
+                continue;
+            }
+            yield return (name, command);
+        }
+    }
+
+    private static bool ReadStartupApprovedState(HiveKind hive, string approvedSubKey, string valueName, List<string>? errors = null)
     {
         try
         {
             using var root = hive == HiveKind.LocalMachine ? Registry.LocalMachine : Registry.CurrentUser;
             using var key = root.OpenSubKey(approvedSubKey, false);
-            if (key?.GetValue(valueName) is byte[] bytes && bytes.Length >= 4)
+            var value = key?.GetValue(valueName);
+            if (value is byte[] bytes && bytes.Length >= 4)
             {
                 // Windows Task Manager 规范：首字节偶数(0x02/0x06)表示启用，奇数(0x03/0x01)表示禁用
                 return (bytes[0] & 1) == 0;
             }
+            if (value is not null)
+                errors?.Add($"{hive}\\{approvedSubKey}\\{valueName} 启用状态格式无效");
         }
-        catch (Exception) { }
+        catch (Exception ex) { errors?.Add($"{hive}\\{approvedSubKey}\\{valueName} 启用状态：{ex.Message}"); }
         return true;
     }
 
@@ -486,50 +540,59 @@ public sealed class StartupServiceManager
             .ToList();
     }
 
-    public async Task<(bool Success, string Message)> SetTaskEnabledAsync(ScheduledTaskItem task, bool enable)
+    public Task<(bool Success, string Message)> SetTaskEnabledAsync(ScheduledTaskItem task, bool enable)
     {
         var flag = enable ? "/ENABLE" : "/DISABLE";
+        return SetTaskEnabledCoreAsync(task, enable, ResolveTaskDefinitionFile(task.FullPath),
+            () => AppManagerService.RunProcessAsync(
+                "schtasks.exe", $"/Change /TN \"{task.FullPath}\" {flag}", TimeSpan.FromSeconds(15)));
+    }
 
-        // 计划任务的定义文件在 C:\Windows\System32\Tasks\<任务路径>，schtasks 改的就是它。
-        // 不把它纳入快照，用户点“撤销上一步”时任务状态不会回滚，与界面承诺不符。
-        var taskFile = ResolveTaskDefinitionFile(task.FullPath);
+    private async Task<(bool Success, string Message)> SetTaskEnabledCoreAsync(
+        ScheduledTaskItem task, bool enable, string? taskFile,
+        Func<Task<(int Code, string Output, string? Error)>> changeTask)
+    {
+        if (taskFile is null)
+            return (false, "已拒绝更改计划任务：无法读取任务定义文件，不能创建可用的撤销备份。请检查权限后刷新；任务未更改。");
+
         var title = $"{(enable ? "启用" : "禁用")}计划任务：{task.TaskName}";
-
+        var changeStarted = false;
         try
         {
-            if (taskFile is not null)
+            // 保持只读句柄直至 RecordAsync 已完成捕获和持久化，防止文件在快照前消失。
+            // 进入写操作回调后再释放句柄，避免挡住 schtasks 本身的写入。
+            using var definition = new FileStream(taskFile, FileMode.Open, FileAccess.Read, FileShare.Read);
+            using (var reader = System.Xml.XmlReader.Create(definition, new System.Xml.XmlReaderSettings
             {
-                await _journal.RecordAsync(
-                    title,
-                    Array.Empty<(HiveKind, string)>(),
-                    async () =>
-                    {
-                        var (code, output, err) = await AppManagerService.RunProcessAsync(
-                            "schtasks.exe", $"/Change /TN \"{task.FullPath}\" {flag}", TimeSpan.FromSeconds(15));
-
-                        if (code != 0)
-                            throw new InvalidOperationException(string.IsNullOrWhiteSpace(err) ? output.Trim() : err.Trim());
-                    },
-                    new[] { taskFile });
+                DtdProcessing = System.Xml.DtdProcessing.Prohibit,
+                XmlResolver = null,
+                CloseInput = false
+            }))
+            {
+                var document = System.Xml.Linq.XDocument.Load(reader);
+                if (document.Root?.Name.LocalName != "Task")
+                    throw new InvalidDataException("任务定义内容无效，不能作为撤销备份");
             }
-            else
-            {
-                // 读不到定义文件（受保护任务/权限不足）时仍然执行，但要如实说明不可撤销
-                var (code, output, err) = await AppManagerService.RunProcessAsync(
-                    "schtasks.exe", $"/Change /TN \"{task.FullPath}\" {flag}", TimeSpan.FromSeconds(15));
 
+            await _journal.RecordAsync(title, Array.Empty<(HiveKind, string)>(), async () =>
+            {
+                definition.Dispose();
+                changeStarted = true;
+                var (code, output, err) = await changeTask();
                 if (code != 0)
-                    return (false, string.IsNullOrWhiteSpace(err) ? output.Trim() : err.Trim());
-            }
+                    throw new InvalidOperationException(string.IsNullOrWhiteSpace(err)
+                        ? (string.IsNullOrWhiteSpace(output) ? $"schtasks.exe 退出码 {code}" : output.Trim())
+                        : err.Trim());
+            }, new[] { taskFile });
 
             task.IsEnabled = enable;
             task.StateText = enable ? "已启用" : "已禁用";
-            return (true, $"已{(enable ? "启用" : "禁用")}计划任务：{task.TaskName}"
-                          + (taskFile is null ? "（读不到任务定义文件，此项无法撤销）" : ""));
+            return (true, $"已{(enable ? "启用" : "禁用")}计划任务：{task.TaskName}（已保存撤销备份）");
         }
         catch (Exception ex)
         {
-            return (false, ex.Message);
+            return (false, changeStarted ? ex.Message
+                : $"已拒绝更改计划任务：未能安全保存可用备份，任务未更改。{ex.Message}");
         }
     }
 

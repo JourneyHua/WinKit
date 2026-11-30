@@ -130,10 +130,12 @@ public sealed class EnvironmentManagerViewModel : ObservableObject, IModule, IMo
         if (SelectedTarget is not { } target) return;
         await RunAsync(ct => CollectAsync(target, deep, ct));
     }
-    private async Task CollectAsync(EnvironmentTarget target, bool deep, CancellationToken ct)
+    private async Task CollectAsync(EnvironmentTarget target, bool deep, CancellationToken ct, bool preserveOnUnknown = false)
     {
         ClearPlan(); var inventory = await _tools.DetectAsync(target, ct, deep); ct.ThrowIfCancellationRequested();
         if (SelectedTarget?.Id != target.Id) return;
+        if (preserveOnUnknown && (inventory.Target.State != EnvironmentState.Ready || inventory.Tools.All(tool => tool.Presence == ToolPresence.Unknown)))
+            throw new InvalidOperationException(inventory.Message);
         var index = Targets.IndexOf(SelectedTarget); if (index >= 0) Targets[index] = inventory.Target;
         _selectedTarget = inventory.Target; OnPropertyChanged(nameof(SelectedTarget)); OnPropertyChanged(nameof(TargetMessage));
         _inventory = inventory; Tools.Clear(); foreach (var tool in inventory.Tools) Tools.Add(tool);
@@ -158,8 +160,7 @@ public sealed class EnvironmentManagerViewModel : ObservableObject, IModule, IMo
         {
             var result = await _tools.ExecuteAsync(plan, true, ct); SummaryText = result.Message; ClearPlan();
             if (!result.Success) ErrorText = result.Message;
-            // Do not claim installation based solely on an exit code or automatically connect again.
-            InvalidateInventory(); SummaryText = result.Message + " 请主动深度检测核验实际状态。";
+            await RefreshAfterMutationAsync(plan.Target, result.Message, ct);
         }, writing: true);
     }
     private async Task QueryVersionsAsync()
@@ -188,7 +189,7 @@ public sealed class EnvironmentManagerViewModel : ObservableObject, IModule, IMo
     {
         if (SelectedTarget is not { } target || SelectedTool is not { } tool) return;
         var entry = new RegisteredToolPath(target.Id, tool.Definition.Id, RegisteredPath.Trim());
-        await RunAsync(async ct => { DevelopmentPathRegistry.Validate(entry); await Task.Run(() => _paths.Save(_paths.Load().Where(p => p.TargetId != entry.TargetId || p.ToolId != entry.ToolId).Append(entry)), ct); InvalidateInventory(); SummaryText = "已保存选中工具的显式路径；请重新检测。venv 只检查所填根目录及 .venv/venv 子目录的 pyvenv.cfg。"; }, writing: true);
+        await RunAsync(async ct => { DevelopmentPathRegistry.Validate(entry); await Task.Run(() => _paths.Save(_paths.Load().Where(p => p.TargetId != entry.TargetId || p.ToolId != entry.ToolId).Append(entry)), ct); await RefreshAfterMutationAsync(target, "已保存选中工具的显式路径。venv 只检查所填根目录及 .venv/venv 子目录的 pyvenv.cfg。", ct); }, writing: true);
     }
     private async Task BackupAsync()
     {
@@ -201,24 +202,50 @@ public sealed class EnvironmentManagerViewModel : ObservableObject, IModule, IMo
     {
         var dialog = new OpenFileDialog { Filter = "WinKit 脱敏配置 (*.json)|*.json", CheckFileExists = true };
         if (dialog.ShowDialog() != true) return;
-        await RunAsync(async ct =>
-        {
-            var preview = await _configs.DescribeBackupAsync(dialog.FileName, ct);
-            if (!Confirm(preview, "确认恢复配置")) return;
-            SummaryText = await _configs.RestoreAsync(dialog.FileName, true, ct);
-        }, writing: true);
+        string? preview = null;
+        await RunAsync(async ct => preview = await _configs.DescribeBackupAsync(dialog.FileName, ct));
+        if (preview is null || !Confirm(preview, "确认恢复配置")) return;
+        await RunAsync(async ct => SummaryText = await _configs.RestoreAsync(dialog.FileName, true, ct), writing: true);
     }
     private static bool IsJsonConfig(AgentConfigItem row) => !AgentConfigService.Specs.Any(s => s.Id == row.AgentId && s.Credential) && (row.Path.EndsWith(".json", StringComparison.OrdinalIgnoreCase) || row.Path.EndsWith(".jsonc", StringComparison.OrdinalIgnoreCase));
     private static bool Confirm(string message, string title) => MessageBox.Show(message, title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
     private async Task RunAsync(Func<CancellationToken, Task> action, bool writing = false)
     {
-        if (!CanEdit) return;
+        if (!CanEdit || (writing && !MutationGuard.CanWrite(this))) return;
         using var operation = new CancellationTokenSource(); _operation = operation; IsWorking = true; ErrorText = "";
         if (writing) _setBusy?.Invoke(true);
         try { await action(operation.Token); if (!_disposed) _status(SummaryText); }
         catch (OperationCanceledException) { SummaryText = "操作已取消；未把不完整结果当作未安装。若已执行变更，请重新检测实际状态。"; }
         catch (Exception ex) { ErrorText = ex is UnauthorizedAccessException ? "权限不足；未推断未安装或覆盖配置。" : ex.Message; }
         finally { if (writing) _setBusy?.Invoke(false); _operation = null; IsWorking = false; }
+    }
+    private async Task RefreshAfterMutationAsync(EnvironmentTarget target, string operationMessage, CancellationToken ct)
+    {
+        if (SelectedTarget?.Id != target.Id) return;
+        // 旧结果留在列表供核对，但在新检测完成前不得再用它创建写入计划。
+        _inventory = null;
+        ClearPlan();
+        if (target.Channel != EnvironmentChannel.Local)
+        {
+            SummaryText = operationMessage + " 列表保留上次检测结果；请主动检测核验，未自动重连目标。";
+            return;
+        }
+        try
+        {
+            await CollectAsync(target, false, ct, preserveOnUnknown: true);
+            if (SelectedTarget?.Id == target.Id)
+                SummaryText = operationMessage + " 已自动刷新本机路径初检；版本与包来源需深度检测核验。 " + SummaryText;
+        }
+        catch (OperationCanceledException)
+        {
+            SummaryText = operationMessage + " 操作后的本机初检已取消；列表保留上次检测结果，请刷新核验。";
+        }
+        catch (Exception ex)
+        {
+            var message = "操作后的本机初检失败：" + ex.Message + "。列表保留上次检测结果，请刷新核验。";
+            ErrorText = ErrorText.Length == 0 ? message : ErrorText + Environment.NewLine + message;
+            SummaryText = operationMessage + " " + message;
+        }
     }
     private void ClearPlan() { _plan = null; PlanText = "选择产品并预览计划后，才能确认执行。"; Notify(); }
     private void InvalidateInventory() { _inventory = null; Tools.Clear(); SelectedTool = null; ClearPlan(); }

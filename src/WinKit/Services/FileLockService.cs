@@ -14,6 +14,7 @@ public sealed class FileLocker
     public string AppTypeText { get; init; } = "";
     public string StartTimeText { get; init; } = "";
     public long? StartTimeUtcTicks { get; init; }
+    public ProcessTargetIdentity Identity => new(ProcessId, StartTimeUtcTicks, ExecutablePath);
     public bool CanKill { get; init; } = true;
     public string Note { get; init; } = "";
 }
@@ -81,7 +82,8 @@ public sealed class FileLockService
             {
                 if (process.Id is 0 or 4) continue;
 
-                var startTime = SafeStartTime(process);
+                var identity = ProcessTargetIdentity.Capture(process);
+                var startTime = identity.StartTimeUtcTicks is long ticks ? new DateTime(ticks, DateTimeKind.Utc) : (DateTime?)null;
                 ProcessModuleCollection modules;
                 try
                 {
@@ -105,8 +107,7 @@ public sealed class FileLockService
 
                 if (!hit) continue;
 
-                var exePath = "";
-                try { exePath = process.MainModule?.FileName ?? ""; } catch (Exception) { }
+                var exePath = identity.ExecutablePath;
 
                 results.Add(new FileLocker
                 {
@@ -132,12 +133,6 @@ public sealed class FileLockService
         }
 
         return results.OrderBy(l => l.ProcessName, StringComparer.CurrentCulture).ToList();
-    }
-
-    private static DateTime? SafeStartTime(Process process)
-    {
-        try { return process.StartTime.ToUniversalTime(); }
-        catch (Exception) { return null; }
     }
 
     private (List<FileLocker> Lockers, string? Error) QueryRestartManager(string path)
@@ -204,9 +199,10 @@ public sealed class FileLockService
                 try
                 {
                     using var process = Process.GetProcessById(pid);
+                    var identity = ProcessTargetIdentity.Capture(process);
                     if (string.IsNullOrWhiteSpace(name)) name = process.ProcessName;
-                    try { exePath = process.MainModule?.FileName ?? ""; } catch (Exception) { }
-                    var startTime = SafeStartTime(process);
+                    exePath = identity.ExecutablePath;
+                    var startTime = identity.StartTimeUtcTicks is long ticks ? new DateTime(ticks, DateTimeKind.Utc) : (DateTime?)null;
                     var rmFileTime = ((long)info.Process.ProcessStartTime.dwHighDateTime << 32)
                         | (uint)info.Process.ProcessStartTime.dwLowDateTime;
                     if (startTime.HasValue && rmFileTime > 0
@@ -267,7 +263,7 @@ public sealed class FileLockService
     {
         if (!locker.CanKill)
             return (false, string.IsNullOrWhiteSpace(locker.Note) ? "该进程不能结束，请刷新查询" : locker.Note);
-        return ProcessService.TerminateProcess(locker.ProcessId, locker.StartTimeUtcTicks);
+        return ProcessService.TerminateProcess(locker.Identity);
     }
 
     private enum RM_APP_TYPE

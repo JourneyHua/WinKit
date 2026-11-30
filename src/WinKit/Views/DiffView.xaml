@@ -39,7 +39,7 @@
             <CheckBox Content="比对内容哈希（慢，但能识别大小与时间都相同的改动）"
                       IsChecked="{Binding CompareHash, Mode=TwoWay}" IsEnabled="{Binding CanEditInputs}"
                       VerticalAlignment="Center" Margin="0,0,14,0" />
-            <CheckBox Content="只看差异" IsChecked="{Binding OnlyDifferences, Mode=TwoWay}"
+            <CheckBox Content="隐藏相同项" IsChecked="{Binding OnlyDifferences, Mode=TwoWay}"
                       VerticalAlignment="Center" Margin="0,0,14,0" />
 
             <Button Content="交换左右" Style="{StaticResource BtnSmall}" Margin="0,0,8,0"
@@ -55,10 +55,14 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <TextBlock Grid.Column="0" Text="{Binding SummaryText}" Style="{StaticResource Muted}"
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <TextBlock Grid.Column="0" Grid.ColumnSpan="2" TextWrapping="Wrap" Text="{Binding SummaryText}" Style="{StaticResource Muted}"
                        ToolTip="{Binding ResultScopeText}"
                        VerticalAlignment="Center" />
-            <TextBlock Grid.Column="1" Text="{Binding ErrorText}" Style="{StaticResource Muted}"
+            <TextBlock Grid.Row="1" Grid.ColumnSpan="2" TextWrapping="Wrap" Text="{Binding ErrorText}" Style="{StaticResource Muted}"
                        Foreground="{DynamicResource Brush.Danger}" VerticalAlignment="Center"
                        Visibility="{Binding HasError, Converter={StaticResource BoolToVis}}" />
         </Grid>
@@ -69,7 +73,8 @@
                     <DataGridTemplateColumn Header="差异" Width="90" SortMemberPath="KindText">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
-                                <TextBlock Text="{Binding KindText}" Style="{StaticResource CellText}" />
+                                <TextBlock Text="{Binding KindText}" Style="{StaticResource CellText}"
+                                           ToolTip="{Binding Detail}" />
                             </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>

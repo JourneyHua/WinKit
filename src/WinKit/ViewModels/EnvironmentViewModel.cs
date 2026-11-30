@@ -325,8 +325,11 @@ public sealed class EnvironmentViewModel : ObservableObject, IModule
 
     private void Add()
     {
+        if (IsBusy || !MutationGuard.CanWrite(this)) return;
         var name = EnvironmentVariableDialog.Show(Application.Current.MainWindow, async (variableName, value) =>
         {
+            if (IsBusy || !MutationGuard.CanWrite(this))
+                throw new InvalidOperationException("另一项系统操作正在进行，请稍后再保存。");
             IsBusy = true;
             try
             {
@@ -343,7 +346,7 @@ public sealed class EnvironmentViewModel : ObservableObject, IModule
 
     private void Edit(EnvVarItem? item)
     {
-        if (item is null) return;
+        if (item is null || IsBusy || !MutationGuard.CanWrite(this)) return;
         if (item.IsPath)
         {
             SetPathScope(item.Scope);
@@ -358,7 +361,7 @@ public sealed class EnvironmentViewModel : ObservableObject, IModule
 
         var value = InputDialog.Prompt(Application.Current.MainWindow, "编辑环境变量",
             $"{item.Name}（{item.ScopeText}）的新值", item.Value);
-        if (value is null || value == item.Value) return;
+        if (value is null || value == item.Value || IsBusy || !MutationGuard.CanWrite(this)) return;
 
         try
         {
@@ -376,7 +379,7 @@ public sealed class EnvironmentViewModel : ObservableObject, IModule
 
     private void Delete(EnvVarItem? item)
     {
-        if (item is null || item.IsPath) return;
+        if (item is null || item.IsPath || IsBusy || !MutationGuard.CanWrite(this)) return;
         if (item.Scope == EnvScope.Machine && Native.RequireAdmin("删除系统环境变量") is { } adminNeeded)
         {
             SetError(adminNeeded);
@@ -387,7 +390,7 @@ public sealed class EnvironmentViewModel : ObservableObject, IModule
             $"确定删除环境变量「{item.Name}」（{item.ScopeText}）吗？\n\n删除前会存快照，可用「撤销上一步」恢复。",
             "删除环境变量", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
 
-        if (confirm != MessageBoxResult.OK) return;
+        if (confirm != MessageBoxResult.OK || IsBusy || !MutationGuard.CanWrite(this)) return;
 
         try
         {
@@ -461,7 +464,7 @@ public sealed class EnvironmentViewModel : ObservableObject, IModule
 
     private void ApplyPath()
     {
-        if (!CanApplyPath) return;
+        if (!CanApplyPath || !MutationGuard.CanWrite(this)) return;
         if (_pathScope != EnvScope.User && Native.RequireAdmin("应用系统 PATH") is { } adminNeeded)
         {
             SetError(adminNeeded);
@@ -486,7 +489,7 @@ public sealed class EnvironmentViewModel : ObservableObject, IModule
             if (confirm != MessageBoxResult.OK) return;
 
             // 确认框停留期间，安装器或其它工具也可能更新 PATH，写入前再次核实基线。
-            if (!ValidatePathBaseline()) return;
+            if (!ValidatePathBaseline() || !MutationGuard.CanWrite(this)) return;
             _setBusy?.Invoke(true);
             try { _service.SetPath(scope, entries); }
             finally { _setBusy?.Invoke(false); }

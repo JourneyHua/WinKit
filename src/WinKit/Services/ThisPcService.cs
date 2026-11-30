@@ -23,6 +23,7 @@ public sealed class ThisPcItem : ObservableObject
         {
             if (value == _isVisible) return;
             _isVisible = value;
+            OnPropertyChanged();
             OnPropertyChanged(nameof(StatusText));
             VisibilityRequested?.Invoke(this, value);
         }

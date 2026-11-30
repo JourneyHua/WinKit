@@ -1,4 +1,6 @@
 using System.IO;
+using System.Text.Json;
+using Microsoft.Win32;
 using WinKit.Core;
 
 namespace WinKit.Services;
@@ -32,7 +34,11 @@ public sealed class RegistryItem : ObservableObject
     public string? EntryText { get; init; }
     public RiskLevel Risk { get; init; } = RiskLevel.Caution;
     public bool IsInvalid { get; init; }
-    public bool CanRemove { get; init; }
+    public bool CanRemove { get; internal set; }
+    public bool IsUncertain { get; internal set; }
+    internal string? RemovalFingerprint { get; set; }
+    internal string? RemovalSource { get; init; }
+    internal string? RemovalValueName { get; init; }
 
     public string RiskText => Risk switch
     {
@@ -41,7 +47,7 @@ public sealed class RegistryItem : ObservableObject
         _ => "危险"
     };
 
-    public string StatusText => IsInvalid ? "可疑" : "正常";
+    public string StatusText => IsUncertain ? "未确认" : IsInvalid ? "可疑" : "正常";
 
     public string CopyablePath => string.IsNullOrWhiteSpace(SubKey)
         ? KeyPath
@@ -66,37 +72,34 @@ public sealed class RegistryAuditService
     private const int MaxClsidScan = 15000;
 
     private readonly ChangeJournal _journal;
+    private static readonly RegistryCleanupSafety CleanupSafety = new();
 
     public RegistryAuditService(ChangeJournal journal) => _journal = journal;
 
-    public RegistryAuditResult Load(RegistryCategory category) => category switch
+    public RegistryAuditResult Load(RegistryCategory category)
     {
-        RegistryCategory.Startup => LoadStartup(),
-        RegistryCategory.ContextMenu => LoadContextMenuSummary(),
-        RegistryCategory.FileAssoc => LoadFileAssoc(),
-        RegistryCategory.UninstallInfo => LoadUninstall(),
-        RegistryCategory.InvalidClsid => LoadInvalidClsid(),
-        RegistryCategory.Policies => LoadPolicies(),
-        RegistryCategory.PathEnv => LoadPath(),
-        _ => new RegistryAuditResult()
-    };
-
-    private static string Expand(string? raw) =>
-        string.IsNullOrWhiteSpace(raw) ? "" : Environment.ExpandEnvironmentVariables(raw.Trim().Trim('"'));
-
-    private static bool FileMissing(string? path)
-    {
-        var expanded = Expand(path);
-        if (string.IsNullOrWhiteSpace(expanded)) return true;
-        if (expanded.Contains(',')) expanded = expanded.Split(',')[0].Trim(); // 处理 "@dll,-123" 之类
-        try
+        var result = category switch
         {
-            return !File.Exists(expanded) && !Directory.Exists(expanded);
-        }
-        catch (Exception)
+            RegistryCategory.Startup => LoadStartup(),
+            RegistryCategory.ContextMenu => LoadContextMenuSummary(),
+            RegistryCategory.FileAssoc => LoadFileAssoc(),
+            RegistryCategory.UninstallInfo => LoadUninstall(),
+            RegistryCategory.InvalidClsid => LoadInvalidClsid(),
+            RegistryCategory.Policies => LoadPolicies(),
+            RegistryCategory.PathEnv => LoadPath(),
+            _ => new RegistryAuditResult()
+        };
+        foreach (var group in result.Items.Where(i => i.CanRemove).GroupBy(i => (i.Hive, i.SubKey)))
         {
-            return false;
+            var fingerprint = CaptureKeyFingerprint(group.Key.Hive, group.Key.SubKey);
+            foreach (var item in group)
+            {
+                item.RemovalFingerprint = fingerprint;
+                item.CanRemove = fingerprint is not null;
+                if (fingerprint is null) item.IsUncertain = true;
+            }
         }
+        return result;
     }
 
     // ---------- 1. 启动项 ----------
@@ -126,9 +129,9 @@ public sealed class RegistryAuditService
             {
                 scanned++;
                 if (string.IsNullOrWhiteSpace(name)) continue;
-                var command = key.GetValue(name)?.ToString() ?? "";
-                var exe = ContextMenuService.ExtractExecutable(command);
-                var missing = string.IsNullOrWhiteSpace(exe) || FileMissing(exe);
+                var command = key.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string ?? "";
+                var check = CleanupSafety.InspectCommand(command);
+                var missing = check.State == CleanupPathState.Missing;
 
                 items.Add(new RegistryItem
                 {
@@ -138,6 +141,9 @@ public sealed class RegistryAuditService
                     Hive = hive,
                     SubKey = path,
                     ValueName = name,
+                    RemovalSource = command,
+                    RemovalValueName = name,
+                    IsUncertain = check.State == CleanupPathState.Unknown,
                     Risk = RiskLevel.Caution,
                     IsInvalid = missing,
                     CanRemove = missing
@@ -236,8 +242,9 @@ public sealed class RegistryAuditService
 
                 if (string.IsNullOrWhiteSpace(command)) continue;
 
-                var exe = ContextMenuService.ExtractExecutable(command);
-                var missing = FileMissing(exe);
+                var check = CleanupSafety.InspectCommand(command);
+                var exe = check.Path;
+                var missing = check.State == CleanupPathState.Missing;
 
                 items.Add(new RegistryItem
                 {
@@ -248,6 +255,7 @@ public sealed class RegistryAuditService
                     SubKey = $@"Software\Classes\{ext}",
                     ValueName = null,
                     Risk = RiskLevel.Caution,
+                    IsUncertain = check.State == CleanupPathState.Unknown,
                     IsInvalid = missing,
                     CanRemove = false // 删关联风险高，只报告
                 });
@@ -267,12 +275,11 @@ public sealed class RegistryAuditService
 
         foreach (var entry in entries)
         {
-            var exe = ContextMenuService.ExtractExecutable(entry.UninstallString);
-            var uninstallMissing = !string.IsNullOrWhiteSpace(exe) && FileMissing(exe);
-            var locationMissing = !string.IsNullOrWhiteSpace(entry.InstallLocation) && FileMissing(entry.InstallLocation);
-            var invalid = uninstallMissing;
-
             var (hive, subKey) = ContextMenuService.ParseHivePath(entry.RegistryPath);
+            var command = Reg.GetString(RegPath.Of(hive, subKey), "UninstallString", expand: false);
+            var check = CleanupSafety.InspectCommand(command);
+            var locationMissing = CleanupSafety.InspectDirectory(entry.InstallLocation).State == CleanupPathState.Missing;
+            var invalid = check.State == CleanupPathState.Missing;
 
             items.Add(new RegistryItem
             {
@@ -284,7 +291,10 @@ public sealed class RegistryAuditService
                 Hive = hive,
                 SubKey = subKey,
                 ValueName = null,
-                Risk = RiskLevel.Safe,
+                Risk = RiskLevel.Caution,
+                RemovalSource = command,
+                RemovalValueName = "UninstallString",
+                IsUncertain = check.State == CleanupPathState.Unknown,
                 IsInvalid = invalid,
                 CanRemove = invalid
             });
@@ -311,29 +321,24 @@ public sealed class RegistryAuditService
                 foreach (var server in new[] { "InprocServer32", "LocalServer32" })
                 {
                     var path = $@"Software\Classes\CLSID\{clsid}\{server}";
-                    var module = Reg.GetString(RegPath.Of(hive, path));
+                    var module = Reg.GetString(RegPath.Of(hive, path), "", expand: false);
                     if (string.IsNullOrWhiteSpace(module)) continue;
 
-                    var expanded = Expand(module);
-                    if (expanded.Contains(',')) expanded = expanded.Split(',')[0].Trim();
-                    if (string.IsNullOrWhiteSpace(expanded)) continue;
-                    if (expanded.StartsWith("mscoree", StringComparison.OrdinalIgnoreCase)) continue;
-
-                    bool missing;
-                    try { missing = !File.Exists(expanded); }
-                    catch (Exception) { missing = false; }
-                    if (!missing) continue;
+                    var check = CleanupSafety.InspectCommand(module, isModule: server == "InprocServer32");
+                    if (check.State != CleanupPathState.Missing) continue;
 
                     var name = ContextMenuService.ResolveClsidName(clsid);
                     items.Add(new RegistryItem
                     {
                         Name = string.IsNullOrWhiteSpace(name) ? clsid : $"{name}（{clsid}）",
-                        Detail = $"{server} 指向的文件不存在：{expanded}",
-                        KeyPath = RegPath.Of(hive, $@"Software\Classes\CLSID\{clsid}").FullPath,
+                        Detail = $"{server} 指向的文件不存在：{check.Path}（仅清理此服务器登记）",
+                        KeyPath = RegPath.Of(hive, path).FullPath,
                         Hive = hive,
-                        SubKey = $@"Software\Classes\CLSID\{clsid}",
+                        SubKey = path,
                         ValueName = null,
-                        Risk = RiskLevel.Safe,
+                        RemovalSource = module,
+                        RemovalValueName = "",
+                        Risk = RiskLevel.Caution,
                         IsInvalid = true,
                         CanRemove = true
                     });
@@ -424,8 +429,9 @@ public sealed class RegistryAuditService
                 if (string.IsNullOrWhiteSpace(entry)) continue;
 
                 scanned++;
-                var expanded = Expand(entry);
-                var missing = !Directory.Exists(expanded);
+                var check = CleanupSafety.InspectDirectory(entry);
+                var expanded = check.Path;
+                var missing = check.State == CleanupPathState.Missing;
 
                 items.Add(new RegistryItem
                 {
@@ -436,6 +442,9 @@ public sealed class RegistryAuditService
                     SubKey = path,
                     ValueName = "Path",
                     EntryText = entry,
+                    RemovalSource = raw,
+                    RemovalValueName = "Path",
+                    IsUncertain = check.State == CleanupPathState.Unknown,
                     Risk = RiskLevel.Safe,
                     IsInvalid = missing,
                     CanRemove = missing
@@ -455,12 +464,10 @@ public sealed class RegistryAuditService
 
     public void Remove(RegistryItem item)
     {
-        if (!item.CanRemove) return;
+        EnsureStillRemovable(item);
 
-        _journal.Record($"清理注册表项：{item.Name}", new[] { (item.Hive, item.SubKey) }, () =>
-        {
-            ApplyRemove(item);
-        });
+        _journal.Record($"清理注册表项：{item.Name}", new[] { (item.Hive, item.SubKey) },
+            () => ApplyRemove(item), validateBeforeWrite: () => EnsureStillRemovable(item));
 
         Native.NotifyAssociationsChanged();
     }
@@ -470,15 +477,44 @@ public sealed class RegistryAuditService
         var removable = items.Where(i => i.CanRemove).ToList();
         if (removable.Count == 0) return 0;
 
+        foreach (var item in removable) EnsureStillRemovable(item);
         var tracked = removable.Select(i => (i.Hive, i.SubKey)).Distinct().ToArray();
         _journal.Record($"批量清理{categoryTitle}（{removable.Count} 项）", tracked, () =>
         {
-            foreach (var item in removable)
-                ApplyRemove(item);
+            foreach (var item in removable) ApplyRemove(item);
+        }, validateBeforeWrite: () =>
+        {
+            // Validate the complete batch before its first write, outside mutation-failure rollback.
+            foreach (var item in removable) EnsureStillRemovable(item);
         });
 
         Native.NotifyAssociationsChanged();
         return removable.Count;
+    }
+
+    private static string? CaptureKeyFingerprint(HiveKind hive, string subKey)
+    {
+        try
+        {
+            var snapshot = SnapshotEngine.Capture(hive, subKey, budget: 256);
+            if (!snapshot.Existed) return null;
+            SnapshotEngine.Validate(snapshot);
+            return JsonSerializer.Serialize(snapshot);
+        }
+        catch { return null; }
+    }
+
+    private static void EnsureStillRemovable(RegistryItem item)
+    {
+        if (!item.CanRemove || item.RemovalSource is null || item.RemovalValueName is null)
+            throw new InvalidOperationException("没有可确认的失效证据，已停止清理。请重新扫描后再试。");
+        var current = Reg.GetString(RegPath.Of(item.Hive, item.SubKey), item.RemovalValueName, expand: false);
+        var state = item.EntryText is not null
+            ? CleanupSafety.InspectDirectory(item.EntryText).State
+            : CleanupSafety.InspectCommand(current, isModule: item.SubKey.EndsWith("\\InprocServer32", StringComparison.OrdinalIgnoreCase)).State;
+        if (!string.Equals(item.RemovalSource, current, StringComparison.Ordinal)
+            || !RegistryCleanupSafety.EvidenceStillMatches(item.RemovalFingerprint, CaptureKeyFingerprint(item.Hive, item.SubKey), state))
+            throw new InvalidOperationException("扫描后登记或文件状态已变化，已停止清理。请重新扫描后再试。");
     }
 
     private static void ApplyRemove(RegistryItem item)
@@ -489,22 +525,25 @@ public sealed class RegistryAuditService
             var regPath = RegPath.Of(item.Hive, item.SubKey);
             var raw = Reg.GetString(regPath, item.ValueName, expand: false) ?? "";
             var kept = raw.Split(';')
-                .Where(s => !s.Trim().Equals(item.EntryText, StringComparison.OrdinalIgnoreCase))
-                .Where(s => !string.IsNullOrWhiteSpace(s));
+                .Where(s => !s.Trim().Equals(item.EntryText, StringComparison.OrdinalIgnoreCase));
             var next = string.Join(";", kept);
 
-            if (string.IsNullOrWhiteSpace(next)) Reg.DeleteValue(regPath, item.ValueName);
-            else Reg.SetExpandString(regPath, item.ValueName, next);
+            using var key = Reg.Open(regPath, true) ?? throw new IOException("无法写入 PATH，已停止清理。");
+            var kind = key.GetValueKind(item.ValueName);
+            if (next.Length == 0) key.DeleteValue(item.ValueName, true);
+            else key.SetValue(item.ValueName, next, kind);
             return;
         }
 
         if (item.ValueName is null)
         {
-            Reg.DeleteTree(RegPath.Of(item.Hive, item.SubKey));
+            Reg.DeleteTreeOrThrow(RegPath.Of(item.Hive, item.SubKey));
         }
         else
         {
-            Reg.DeleteValue(RegPath.Of(item.Hive, item.SubKey), item.ValueName);
+            using var key = Reg.Open(RegPath.Of(item.Hive, item.SubKey), true)
+                ?? throw new IOException("无法写入注册表，已停止清理。");
+            key.DeleteValue(item.ValueName, true);
         }
     }
 }

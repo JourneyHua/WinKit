@@ -13,30 +13,40 @@ namespace WinKit.ViewModels;
 public sealed class SystemRestoreViewModel : ObservableObject, IModule
 {
     private readonly SystemRestoreService _service = new();
+    private readonly Func<(List<RestorePointItem> Points, bool ProtectionEnabled, int FrequencyMinutes, string? Error)> _load;
     private readonly Action<string> _status;
     private readonly Action<bool>? _setBusy;
 
     private bool _isBusy;
-    private string _summary = "";
+    private string _summary = "尚未读取还原点，请点击刷新";
     private string _errorText = "";
     private string _newDescription = "";
     private bool _protectionEnabled;
+    private bool _protectionStateKnown;
+    private bool _pointsStateKnown;
     private int _frequencyMinutes = -1;
     private RestorePointItem? _selectedPoint;
 
     public SystemRestoreViewModel(Action<string> status, Action<bool>? setBusy = null)
+        : this(status, setBusy, null) { }
+
+    private SystemRestoreViewModel(Action<string> status, Action<bool>? setBusy,
+        Func<(List<RestorePointItem> Points, bool ProtectionEnabled, int FrequencyMinutes, string? Error)>? load)
     {
+        _load = load ?? _service.Load;
         _status = status;
         _setBusy = setBusy;
 
         Points = new ObservableCollection<RestorePointItem>();
 
-        RefreshCommand = new RelayCommand(() => _ = RefreshAsync());
-        CreateCommand = new RelayCommand(() => _ = CreateAsync());
-        DeleteCommand = new RelayCommand(p => _ = DeleteAsync(p as RestorePointItem));
-        RestoreToCommand = new RelayCommand(p => _ = RestoreToAsync(p as RestorePointItem));
-        EnableProtectionCommand = new RelayCommand(() => _ = SetProtectionAsync(true));
-        DisableProtectionCommand = new RelayCommand(() => _ = SetProtectionAsync(false));
+        RefreshCommand = new RelayCommand(() => _ = RefreshAsync(), () => !IsBusy);
+        CreateCommand = new RelayCommand(() => _ = CreateAsync(), () => CanCreatePoint);
+        DeleteCommand = new RelayCommand(p => _ = DeleteAsync(p as RestorePointItem), p => CanUsePoint(p as RestorePointItem));
+        RestoreToCommand = new RelayCommand(p => _ = RestoreToAsync(p as RestorePointItem), p => CanUsePoint(p as RestorePointItem));
+        EnableProtectionCommand = new RelayCommand(() => _ = SetProtectionAsync(true),
+            () => !IsBusy && ProtectionStateKnown && !_protectionEnabled);
+        DisableProtectionCommand = new RelayCommand(() => _ = SetProtectionAsync(false),
+            () => !IsBusy && ProtectionStateKnown && _protectionEnabled);
         OpenSystemPropertiesCommand = new RelayCommand(OpenSystemProperties);
         CopyCommand = new RelayCommand(p => Copy(p as RestorePointItem));
     }
@@ -59,11 +69,20 @@ public sealed class SystemRestoreViewModel : ObservableObject, IModule
         {
             if (!Set(ref _isBusy, value)) return;
             OnPropertyChanged(nameof(ShowEmptyState));
+            OnPropertyChanged(nameof(CanCreatePoint));
+            RefreshCommand.RaiseCanExecuteChanged();
+            CreateCommand.RaiseCanExecuteChanged();
+            DeleteCommand.RaiseCanExecuteChanged();
+            RestoreToCommand.RaiseCanExecuteChanged();
+            EnableProtectionCommand.RaiseCanExecuteChanged();
+            DisableProtectionCommand.RaiseCanExecuteChanged();
         }
     }
 
     private async Task<T> RunGlobalWriteAsync<T>(Func<Task<T>> action)
     {
+        if (!MutationGuard.CanWrite(this))
+            throw new InvalidOperationException("其他系统操作正在进行，请等待完成后重试");
         _setBusy?.Invoke(true);
         try { return await action(); }
         finally { _setBusy?.Invoke(false); }
@@ -75,11 +94,13 @@ public sealed class SystemRestoreViewModel : ObservableObject, IModule
         private set => Set(ref _summary, value);
     }
 
-    public string ProtectionText => _protectionEnabled
-        ? "系统保护：已开启（可以创建还原点）"
-        : "系统保护：未开启——没有它就没有还原点可列，先点「开启系统保护」";
+    public string ProtectionText => !ProtectionStateKnown
+        ? "系统保护：状态未知，请刷新或打开系统保护设置确认"
+        : _protectionEnabled
+            ? "系统保护：已开启（可以创建还原点）"
+            : "系统保护：未开启，创建还原点前请先开启";
 
-    public string FrequencyText => _frequencyMinutes switch
+    public string FrequencyText => !ProtectionStateKnown ? "创建频率：未知" : _frequencyMinutes switch
     {
         < 0 => "创建频率：系统默认（24 小时一次）",
         0 => "创建频率：不限制",
@@ -92,9 +113,18 @@ public sealed class SystemRestoreViewModel : ObservableObject, IModule
     /// 系统保护是否开启。界面上是通过 ProtectionText 显示的，这个布尔值给自动化断言用：
     /// 「没有还原点」和「系统保护没开所以本来就没有还原点」是两件事，得能分清。
     /// </summary>
-    public bool ProtectionEnabled => _protectionEnabled;
+    public bool ProtectionEnabled => ProtectionStateKnown && _protectionEnabled;
 
-    public bool ShowEmptyState => !IsBusy && Points.Count == 0;
+    public bool ProtectionStateKnown => _protectionStateKnown;
+
+    public bool PointsStateKnown => _pointsStateKnown;
+
+    public bool CanCreatePoint => !IsBusy && ProtectionStateKnown && _protectionEnabled;
+
+    private bool CanUsePoint(RestorePointItem? point)
+        => !IsBusy && PointsStateKnown && point is not null && Points.Contains(point);
+
+    public bool ShowEmptyState => !IsBusy && PointsStateKnown && Points.Count == 0;
 
     /// <summary>新建还原点的说明文字，默认带时间戳，方便事后认出来。</summary>
     public string NewDescription
@@ -124,53 +154,84 @@ public sealed class SystemRestoreViewModel : ObservableObject, IModule
 
     public void Refresh() => _ = RefreshAsync();
 
-    private async Task RefreshAsync()
+    private Task RefreshAsync() => RefreshAsync(preserveError: false);
+
+    private async Task RefreshAsync(bool preserveError)
     {
         if (IsBusy) return;
+        var operationError = preserveError ? ErrorText : "";
         IsBusy = true;
 
         try
         {
             _status("正在读取系统还原点…");
-            var (points, enabled, frequency, error) = await Task.Run(() => _service.Load());
+            var (points, enabled, frequency, error) = await Task.Run(_load);
+            var stateKnown = string.IsNullOrWhiteSpace(error);
+            _protectionStateKnown = stateKnown;
+            _pointsStateKnown = stateKnown;
 
-            Points.Clear();
-            foreach (var point in points) Points.Add(point);
+            if (stateKnown)
+            {
+                Points.Clear();
+                foreach (var point in points) Points.Add(point);
+                _protectionEnabled = enabled;
+                _frequencyMinutes = frequency;
+                SelectedPoint = null;
+            }
 
-            _protectionEnabled = enabled;
-            _frequencyMinutes = frequency;
+            ErrorText = MergeErrors(operationError, error);
+            if (!stateKnown)
+            {
+                SummaryText = Points.Count > 0
+                    ? $"无法读取当前状态；下方保留上次读取的 {Points.Count} 个还原点，请刷新后再操作"
+                    : "未能读取还原点与系统保护状态；请刷新或打开系统保护设置查看";
+            }
+            else
+            {
+                var latest = Points.FirstOrDefault();
+                SummaryText = Points.Count > 0
+                    ? $"共 {Points.Count} 个还原点，最近一个：{latest?.CreatedAt} {latest?.Description}"
+                    : _protectionEnabled
+                        ? "已确认没有还原点；系统保护已开启，可以创建还原点"
+                        : "已确认没有还原点；创建前请先开启系统保护";
+            }
 
-            OnPropertyChanged(nameof(ProtectionText));
-            OnPropertyChanged(nameof(FrequencyText));
-            OnPropertyChanged(nameof(HasPoints));
-            OnPropertyChanged(nameof(ShowEmptyState));
-
-            ErrorText = error ?? "";
-
-            var latest = Points.FirstOrDefault();
-            // 空列表不能只写「没有还原点」：用户看不出是自己机器上真没有、还是程序没读到。
-            // 按系统保护状态把原因和下一步说清楚，这也是界面自检要求的「要么有数据、要么说清原因」。
-            SummaryText = Points.Count > 0
-                ? $"共 {Points.Count} 个还原点，最近一个：{latest?.CreatedAt} {latest?.Description}"
-                : _protectionEnabled
-                    ? "系统保护已开启，但这台机器上还没有任何还原点——点「创建还原点」可以立刻建一个"
-                    : "系统保护没有开启，所以没有任何还原点——先点「开启系统保护」";
-
-            _status($"系统还原：{Points.Count} 个还原点");
+            _status(HasError ? ErrorText : $"系统还原：{Points.Count} 个还原点");
         }
         catch (Exception ex)
         {
-            SetError($"读取还原点失败：{ex.Message}");
-            _status("读取还原点失败");
+            _protectionStateKnown = false;
+            _pointsStateKnown = false;
+            ErrorText = MergeErrors(operationError, $"读取还原点失败：{ex.Message}");
+            SummaryText = Points.Count > 0
+                ? $"无法读取当前状态；下方保留上次读取的 {Points.Count} 个还原点，请刷新后再操作"
+                : "未能读取还原点与系统保护状态；请刷新或打开系统保护设置查看";
+            _status(ErrorText);
         }
         finally
         {
+            OnPropertyChanged(nameof(ProtectionText));
+            OnPropertyChanged(nameof(ProtectionEnabled));
+            OnPropertyChanged(nameof(ProtectionStateKnown));
+            OnPropertyChanged(nameof(PointsStateKnown));
+            OnPropertyChanged(nameof(FrequencyText));
+            OnPropertyChanged(nameof(HasPoints));
             IsBusy = false;
         }
     }
 
+    private static string MergeErrors(string? operationError, string? refreshError)
+        => string.Join("\n", new[] { operationError, refreshError }
+            .Where(text => !string.IsNullOrWhiteSpace(text)).Distinct(StringComparer.Ordinal));
+
     private async Task CreateAsync()
     {
+        if (IsBusy) return;
+        if (!ProtectionStateKnown)
+        {
+            SetError("系统保护状态未知，请刷新或打开系统保护设置确认后再创建");
+            return;
+        }
         if (Native.RequireAdmin("创建还原点") is { } adminNeeded)
         {
             SetError(adminNeeded);
@@ -181,7 +242,7 @@ public sealed class SystemRestoreViewModel : ObservableObject, IModule
 
         if (!_protectionEnabled)
         {
-            SetError("系统保护没开：先点「开启系统保护」，否则创建出来的还原点不会生效");
+            SetError("系统保护未开启：请先点「开启系统保护」再创建还原点");
             return;
         }
 
@@ -207,17 +268,22 @@ public sealed class SystemRestoreViewModel : ObservableObject, IModule
                 _status("创建还原点失败");
             }
         }
+        catch (Exception ex)
+        {
+            SetError($"创建还原点失败：{ex.Message}");
+            _status(ErrorText);
+        }
         finally
         {
             IsBusy = false;
         }
 
-        await RefreshAsync();
+        await RefreshAsync(preserveError: true);
     }
 
     private async Task DeleteAsync(RestorePointItem? point)
     {
-        if (point is null || IsBusy) return;
+        if (point is null || !CanUsePoint(point)) return;
         if (Native.RequireAdmin("删除还原点") is { } adminNeeded)
         {
             SetError(adminNeeded);
@@ -249,17 +315,22 @@ public sealed class SystemRestoreViewModel : ObservableObject, IModule
                 _status("删除还原点失败");
             }
         }
+        catch (Exception ex)
+        {
+            SetError($"删除还原点失败：{ex.Message}");
+            _status(ErrorText);
+        }
         finally
         {
             IsBusy = false;
         }
 
-        await RefreshAsync();
+        await RefreshAsync(preserveError: true);
     }
 
     private async Task RestoreToAsync(RestorePointItem? point)
     {
-        if (point is null || IsBusy) return;
+        if (point is null || !CanUsePoint(point)) return;
         if (Native.RequireAdmin("恢复系统到还原点") is { } adminNeeded)
         {
             SetError(adminNeeded);
@@ -295,6 +366,11 @@ public sealed class SystemRestoreViewModel : ObservableObject, IModule
                 _status("发起系统还原失败");
             }
         }
+        catch (Exception ex)
+        {
+            SetError($"发起系统还原失败：{ex.Message}");
+            _status(ErrorText);
+        }
         finally
         {
             IsBusy = false;
@@ -303,6 +379,13 @@ public sealed class SystemRestoreViewModel : ObservableObject, IModule
 
     private async Task SetProtectionAsync(bool enable)
     {
+        if (IsBusy) return;
+        if (!ProtectionStateKnown)
+        {
+            SetError("系统保护状态未知，请刷新或打开系统保护设置确认后再更改");
+            return;
+        }
+        if (_protectionEnabled == enable) return;
         if (Native.RequireAdmin(enable ? "开启系统保护" : "关闭系统保护") is { } adminNeeded)
         {
             SetError(adminNeeded);
@@ -338,12 +421,17 @@ public sealed class SystemRestoreViewModel : ObservableObject, IModule
                 _status(enable ? "开启系统保护失败" : "关闭系统保护失败");
             }
         }
+        catch (Exception ex)
+        {
+            SetError($"更改系统保护失败：{ex.Message}");
+            _status(ErrorText);
+        }
         finally
         {
             IsBusy = false;
         }
 
-        await RefreshAsync();
+        await RefreshAsync(preserveError: true);
     }
 
     private void OpenSystemProperties()

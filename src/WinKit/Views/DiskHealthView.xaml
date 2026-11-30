@@ -18,9 +18,13 @@
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
 
-            <TextBlock Grid.Column="0" Text="{Binding SummaryText}" Style="{StaticResource Muted}"
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <TextBlock Grid.Column="0" Grid.ColumnSpan="2" TextWrapping="Wrap" Text="{Binding SummaryText}" Style="{StaticResource Muted}"
                        VerticalAlignment="Center" />
-            <TextBlock Grid.Column="1" Text="{Binding ErrorText}" Style="{StaticResource Muted}"
+            <TextBlock Grid.Row="1" Grid.ColumnSpan="2" TextWrapping="Wrap" Text="{Binding ErrorText}" Style="{StaticResource Muted}"
                        Foreground="{DynamicResource Brush.Danger}" VerticalAlignment="Center"
                        Visibility="{Binding HasError, Converter={StaticResource BoolToVis}}" />
         </Grid>
@@ -61,10 +65,11 @@
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
-                        <DataGridTemplateColumn Header="SMART" Width="110" SortMemberPath="SmartText">
+                        <DataGridTemplateColumn Header="SMART" Width="120" SortMemberPath="SmartText">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
-                                    <TextBlock Text="{Binding SmartText}" Style="{StaticResource CellMuted}" />
+                                    <TextBlock Text="{Binding SmartText}" Style="{StaticResource CellMuted}"
+                                               ToolTip="{Binding EvidenceText}" />
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
@@ -76,10 +81,11 @@
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
-                        <DataGridTemplateColumn Header="结论" Width="70" SortMemberPath="LevelText">
+                        <DataGridTemplateColumn Header="结论" Width="90" SortMemberPath="LevelText">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
-                                    <TextBlock Text="{Binding LevelText}" Style="{StaticResource CellText}" />
+                                    <TextBlock Text="{Binding LevelText}" Style="{StaticResource CellText}"
+                                               ToolTip="{Binding EvidenceText}" />
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>

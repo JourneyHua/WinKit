@@ -6,8 +6,17 @@ namespace WinKit.Core
 {
     public sealed class ChangeJournal
     {
-        public void Record(string description, (HiveKind Hive, string SubKey)[] tracked, Action change)
+        public void Record(string description, IEnumerable<(HiveKind Hive, string SubKey)> tracked, Action change,
+            IEnumerable<string>? trackedFiles = null, Action? validateBeforeWrite = null)
             => throw new InvalidOperationException("Registry mutation is forbidden in AppDataProbe.");
+    }
+    public static class SnapshotEngine
+    {
+        public sealed record FixtureSnapshot(bool Existed);
+        public static FixtureSnapshot Capture(HiveKind hive, string subKey, int budget)
+            => throw new InvalidOperationException("Registry snapshot reads are forbidden in AppDataProbe.");
+        public static void Validate(object snapshot)
+            => throw new InvalidOperationException("Registry snapshot validation is forbidden in AppDataProbe.");
     }
     public static class Native
     {

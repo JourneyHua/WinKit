@@ -41,7 +41,7 @@ public sealed class NavPaneViewModel : ObservableObject, IModule, IModuleActivat
         PinnedFolders = new ObservableCollection<PinnedFolderItem>();
         StubbornGroups = new ObservableCollection<StubbornGroup>();
         Toggles = new ObservableCollection<NavToggleItem>();
-        Taskbar = new TaskbarViewModel(journal, status);
+        Taskbar = new TaskbarViewModel(journal, status, setBusy);
 
         ShowNavPaneCommand = new RelayCommand(() => SubView = "navpane", () => !IsLoading);
         ShowTaskbarCommand = new RelayCommand(() => SubView = "taskbar", () => !IsLoading);
@@ -56,7 +56,8 @@ public sealed class NavPaneViewModel : ObservableObject, IModule, IModuleActivat
         ApplyOrderCommand = new RelayCommand(() => _ = ApplyOrderAsync(), () => CanManagePins && HasOrderDraft);
         DiscardOrderCommand = new RelayCommand(DiscardOrder, () => CanManagePins && HasOrderDraft);
         PurgeStubbornCommand = new RelayCommand(p => PurgeStubborn(p as StubbornGroup));
-        StopRebuilderCommand = new RelayCommand(p => StopRebuilder(p as StubbornGroup));
+        StopRebuilderCommand = new RelayCommand(p => _ = StopRebuilderAsync(p as StubbornGroup),
+            p => !IsLoading && p is StubbornGroup group && StubbornGroups.Contains(group));
         CopyPinnedPathCommand = new RelayCommand(p => CopyPinnedPath(p as PinnedFolderItem));
         OpenPinnedRegeditCommand = new RelayCommand(p => OpenPinnedRegedit(p as PinnedFolderItem));
     }
@@ -298,6 +299,13 @@ public sealed class NavPaneViewModel : ObservableObject, IModule, IModuleActivat
 
     private void OnPinnedFolderToggled(PinnedFolderItem item, bool visible)
     {
+        if (IsLoading || !MutationGuard.CanWrite(this))
+        {
+            item.ToggleRequested = null;
+            item.IsVisible = !visible;
+            item.ToggleRequested = OnPinnedFolderToggled;
+            return;
+        }
         try
         {
             _pinnedService.SetVisible(item, visible);
@@ -316,6 +324,13 @@ public sealed class NavPaneViewModel : ObservableObject, IModule, IModuleActivat
 
     private void OnToggleChanged(NavToggleItem item, bool value)
     {
+        if (IsLoading || !MutationGuard.CanWrite(this))
+        {
+            item.ToggleRequested = null;
+            item.IsOn = !value;
+            item.ToggleRequested = OnToggleChanged;
+            return;
+        }
         if (Native.RequireAdmin("修改导航栏项") is { } adminNeeded)
         {
             item.ToggleRequested = null;
@@ -493,9 +508,9 @@ public sealed class NavPaneViewModel : ObservableObject, IModule, IModuleActivat
         }
     }
 
-    private void StopRebuilder(StubbornGroup? group)
+    private async Task StopRebuilderAsync(StubbornGroup? group)
     {
-        if (group is null) return;
+        if (!MutationGuard.CanWrite(this) || IsLoading || group is null || !StubbornGroups.Contains(group)) return;
 
         if (group.Processes.Count == 0)
         {
@@ -512,13 +527,33 @@ public sealed class NavPaneViewModel : ObservableObject, IModule, IModuleActivat
 
         if (picked is null) return;
 
-        var confirm = MessageBox.Show($"确定结束「{picked}」吗？", "确认",
+        var confirm = MessageBox.Show(
+            $"确定结束「{picked}」吗？\n\n仅结束该进程，不包含子进程。\n" +
+            "未保存的数据可能丢失，应用或服务可能中断。此操作不可撤销。", "结束重建进程",
             MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
-        if (confirm != MessageBoxResult.OK) return;
+        if (confirm != MessageBoxResult.OK || !MutationGuard.CanWrite(this) || IsLoading || !StubbornGroups.Contains(group)) return;
 
-        var ok = _stubbornService.StopProcess(picked);
-        _status(ok ? $"已结束：{picked}" : $"结束失败：{picked}");
-        Refresh();
+        IsLoading = true;
+        _setBusy?.Invoke(true);
+        var succeeded = false;
+        try
+        {
+            var result = await Task.Run(() => _stubbornService.StopProcess(group, picked));
+            succeeded = result.Ok;
+            _status(result.Message);
+            if (!result.Ok) LoadError = result.Message;
+        }
+        catch (Exception ex)
+        {
+            LoadError = $"结束进程失败：{ex.Message}";
+            _status(LoadError);
+        }
+        finally
+        {
+            IsLoading = false;
+            _setBusy?.Invoke(false);
+        }
+        if (succeeded) Refresh();
     }
 
 }

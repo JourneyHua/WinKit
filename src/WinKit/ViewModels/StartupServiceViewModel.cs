@@ -270,9 +270,18 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
         }
     }
 
+    private static bool RequiresStartupElevation(StartupEntryItem item) => item.Hive != HiveKind.CurrentUser;
+
     private void OnStartupToggled(StartupEntryItem item, bool enabled)
     {
-        if (Native.RequireAdmin("修改开机启动项") is { } adminNeeded)
+        if (!MutationGuard.CanWrite(this) || IsBusy)
+        {
+            item.ToggleRequested = null;
+            item.IsEnabled = !enabled;
+            item.ToggleRequested = OnStartupToggled;
+            return;
+        }
+        if (RequiresStartupElevation(item) && Native.RequireAdmin("修改系统开机启动项") is { } adminNeeded)
         {
             item.ToggleRequested = null;
             item.IsEnabled = !enabled;
@@ -328,8 +337,8 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
 
     private void DeleteStartup(StartupEntryItem? item)
     {
-        if (item is null) return;
-        if (Native.RequireAdmin("删除开机启动项") is { } adminNeeded)
+        if (item is null || IsBusy || !MutationGuard.CanWrite(this)) return;
+        if (RequiresStartupElevation(item) && Native.RequireAdmin("删除系统开机启动项") is { } adminNeeded)
         {
             SetError(adminNeeded);
             return;
@@ -339,7 +348,7 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
             $"确定删除启动项「{item.Name}」吗？\n\n位置：{item.LocationTitle}\n命令：{item.Command}\n\n删除前会自动保存快照，随时可通过顶部「撤销上一步」恢复。",
             "删除启动项", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
 
-        if (confirm != MessageBoxResult.OK) return;
+        if (confirm != MessageBoxResult.OK || IsBusy || !MutationGuard.CanWrite(this)) return;
 
         try
         {
@@ -357,7 +366,7 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
 
     private async Task ToggleServiceRunAsync(WinServiceItem? item)
     {
-        if (item is null || IsBusy) return;
+        if (item is null || IsBusy || !MutationGuard.CanWrite(this)) return;
         if (Native.RequireAdmin("启动或停止服务") is { } adminNeeded)
         {
             SetError(adminNeeded);
@@ -373,6 +382,7 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
             if (confirm != MessageBoxResult.OK) return;
         }
 
+        if (!MutationGuard.CanWrite(this)) return;
         IsBusy = true;
         try
         {
@@ -392,7 +402,7 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
 
     private void ChangeServiceStartType(WinServiceItem? item)
     {
-        if (item is null) return;
+        if (item is null || IsBusy || !MutationGuard.CanWrite(this)) return;
         if (Native.RequireAdmin("修改服务启动类型") is { } adminNeeded)
         {
             SetError(adminNeeded);
@@ -415,7 +425,7 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
         if (picked is null) return;
 
         var newType = picked.StartsWith("自动") ? 2 : picked.StartsWith("手动") ? 3 : 4;
-        if (newType == item.StartType) return;
+        if (newType == item.StartType || IsBusy || !MutationGuard.CanWrite(this)) return;
 
         try
         {
@@ -439,7 +449,7 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
 
     private async Task ToggleTaskAsync(ScheduledTaskItem? item)
     {
-        if (item is null || IsBusy) return;
+        if (item is null || IsBusy || !MutationGuard.CanWrite(this)) return;
         if (Native.RequireAdmin("启用或禁用计划任务") is { } adminNeeded)
         {
             SetError(adminNeeded);
@@ -463,7 +473,7 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
 
     private async Task RunTaskNowAsync(ScheduledTaskItem? item)
     {
-        if (item is null || IsBusy) return;
+        if (item is null || IsBusy || !MutationGuard.CanWrite(this)) return;
         IsBusy = true;
 
         try

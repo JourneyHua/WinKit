@@ -19,6 +19,7 @@ public sealed class TaskbarViewModel : ObservableObject, IModuleActivation
 {
     private readonly TaskbarService _service;
     private readonly Action<string> _status;
+    private readonly Action<bool>? _setMutationBusy;
 
     private readonly List<TrayIconItem> _allTray = new();
 
@@ -33,10 +34,11 @@ public sealed class TaskbarViewModel : ObservableObject, IModuleActivation
     private List<TaskbarPinnedItem>? _pendingPinned;
     private List<TrayIconItem>? _pendingTray;
 
-    public TaskbarViewModel(ChangeJournal journal, Action<string> status)
+    public TaskbarViewModel(ChangeJournal journal, Action<string> status, Action<bool>? setMutationBusy = null)
     {
         _service = new TaskbarService(journal);
         _status = status;
+        _setMutationBusy = setMutationBusy;
 
         Pinned = new ObservableCollection<TaskbarPinnedItem>();
         TrayIcons = new ObservableCollection<TrayIconItem>();
@@ -256,25 +258,17 @@ public sealed class TaskbarViewModel : ObservableObject, IModuleActivation
     private void OnTrayToggleRequested(TrayIconItem item, bool requested)
     {
         var previous = !requested;
-        if (IsLoading)
+        if (!MutationGuard.CanWrite(this) || IsLoading)
         {
             item.ToggleRequested = null;
             item.IsPromoted = previous;
             item.ToggleRequested = OnTrayToggleRequested;
-            return;
-        }
-
-        if (Native.RequireAdmin("显示或隐藏托盘图标") is { } adminNeeded)
-        {
-            item.ToggleRequested = null;
-            item.IsPromoted = previous;
-            item.ToggleRequested = OnTrayToggleRequested;
-            Error = adminNeeded;
             return;
         }
 
         try
         {
+            _setMutationBusy?.Invoke(true);
             _service.SetPromoted(item, requested);
             UpdateTraySummary();
             _status($"{(requested ? "已显示" : "已折叠")}托盘图标：{item.DisplayName}");
@@ -287,22 +281,19 @@ public sealed class TaskbarViewModel : ObservableObject, IModuleActivation
 
             Warn($"修改托盘图标设置失败：{ex.Message}");
         }
+        finally { _setMutationBusy?.Invoke(false); }
     }
 
     // ---------- 固定项动作 ----------
 
     private async void Unpin(TaskbarPinnedItem? item)
     {
-        if (item is null || IsLoading) return;
-        if (Native.RequireAdmin("取消固定") is { } adminNeeded)
-        {
-            Error = adminNeeded;
-            return;
-        }
+        if (item is null || IsLoading || !MutationGuard.CanWrite(this)) return;
 
         try
         {
             // Shell verb 与等待通知都不占用 UI；COM 在同一 STA 内释放。
+            _setMutationBusy?.Invoke(true);
             IsLoading = true;
             await ShellReadWorker.RunAsync(() => { _service.Unpin(item); return true; });
             _status($"已取消固定：{item.Name}");
@@ -323,14 +314,22 @@ public sealed class TaskbarViewModel : ObservableObject, IModuleActivation
             Warn($"取消固定失败：{ex.Message}\n\n" +
                  "如果该固定项来自系统内置入口，需要在任务栏上右键取消。");
         }
-        finally { IsLoading = false; }
+        finally
+        {
+            IsLoading = false;
+            _setMutationBusy?.Invoke(false);
+        }
     }
 
     private void OpenPinnedFolder()
     {
         try
         {
-            Directory.CreateDirectory(TaskbarService.PinnedFolder);
+            if (!Directory.Exists(TaskbarService.PinnedFolder))
+            {
+                _status("当前用户的任务栏固定项文件夹尚不存在。");
+                return;
+            }
             Native.OpenPath(TaskbarService.PinnedFolder);
         }
         catch (Exception ex)
@@ -371,8 +370,10 @@ public sealed class TaskbarViewModel : ObservableObject, IModuleActivation
 
     private void CollapseMissing()
     {
+        if (IsLoading || !MutationGuard.CanWrite(this)) return;
         try
         {
+            _setMutationBusy?.Invoke(true);
             var count = _service.CollapseMissing(_allTray);
 
             if (count == 0)
@@ -388,27 +389,26 @@ public sealed class TaskbarViewModel : ObservableObject, IModuleActivation
         {
             Warn($"折叠失效记录失败：{ex.Message}");
         }
+        finally { _setMutationBusy?.Invoke(false); }
     }
 
     private void DeleteMissingRecords()
     {
-        if (Native.RequireAdmin("删除失效托盘记录") is { } adminNeeded)
-        {
-            Error = adminNeeded;
-            return;
-        }
+        if (IsLoading || !MutationGuard.CanWrite(this)) return;
 
         var missing = _allTray.Where(i => i.IsMissingFile).ToList();
         if (missing.Count == 0) return;
 
         if (MessageBox.Show(Application.Current.MainWindow,
                 $"将删除 {missing.Count} 条指向已不存在文件的托盘图标记录。\n\n" +
-                "删除是整键删除（含图标缓存），已写入注册表快照，可以在「备份与快照」里撤销。",
+                "删除是整键删除（含图标缓存），删除前会保存注册表快照，可以在「备份与快照」里撤销。",
                 "WinKit", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel) != MessageBoxResult.OK)
             return;
 
+        if (IsLoading || !MutationGuard.CanWrite(this)) return;
         try
         {
+            _setMutationBusy?.Invoke(true);
             var count = _service.DeleteMissingRecords(missing);
             RefreshTray();
             _status($"已删除 {count} 条失效托盘图标记录");
@@ -417,6 +417,7 @@ public sealed class TaskbarViewModel : ObservableObject, IModuleActivation
         {
             Warn($"删除失效记录失败：{ex.Message}");
         }
+        finally { _setMutationBusy?.Invoke(false); }
     }
 
     private void OpenTrayLocation(TrayIconItem? item)

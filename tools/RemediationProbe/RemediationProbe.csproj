@@ -11,5 +11,6 @@
     <Compile Include="../../src/WinKit/Services/Remediation*.cs" Link="Remediation/%(Filename)%(Extension)" />
     <Compile Include="../../src/WinKit/ViewModels/SecurityActionsViewModel.cs" Link="SecurityActionsViewModel.cs" />
     <Compile Include="../../src/WinKit/Core/Mvvm.cs" Link="Mvvm.cs" />
+    <Compile Include="../../src/WinKit/Core/MutationGuard.cs" Link="Core/MutationGuard.cs" />
   </ItemGroup>
 </Project>

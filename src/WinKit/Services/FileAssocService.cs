@@ -163,50 +163,78 @@ public sealed class FileAssocService
     /// 清理失效的程序关联：ProgID 的打开命令指向的文件已不存在。
     /// 只删「当前用户」下指向该 ProgID 的登记，不动 HKLM，且带快照。
     /// </summary>
-    public int CleanInvalid(Action<string>? progress = null)
+    public static IReadOnlyList<FileAssocItem> GetInvalidTargets(IEnumerable<FileAssocItem> visibleItems, Func<string, bool?>? isMissing = null)
     {
-        var removed = 0;
-        var tracked = new List<(HiveKind Hive, string SubKey)>();
+        isMissing ??= IsExecutableMissing;
+        return Array.AsReadOnly(visibleItems
+            .Where(item => item.Hive == HiveKind.CurrentUser && !item.IsUserChoice && !item.IsSystemDefault
+                && item.Extension.StartsWith('.') && item.Extension.IndexOfAny(['\\', '/']) < 0
+                && !string.IsNullOrWhiteSpace(item.ProgId) && !string.IsNullOrWhiteSpace(item.Command)
+                && isMissing(ContextMenuService.ExtractExecutable(item.Command)) == true)
+            .DistinctBy(item => item.Extension, StringComparer.OrdinalIgnoreCase).ToArray());
+    }
 
-        var targets = new List<(string Ext, string ProgId)>();
-
-        foreach (var ext in Reg.SubKeyNames(RegPath.Hkcu(ClassesRoot)))
+    private static bool? IsExecutableMissing(string executable)
+    {
+        try
         {
-            if (!ext.StartsWith('.')) continue;
-
-            var (progId, isUserChoice, hive) = ResolveProgId(ext);
-            if (string.IsNullOrWhiteSpace(progId) || isUserChoice) continue;
-
-            var command = Reg.GetString(RegPath.Of(hive, $@"{ClassesRoot}\{progId}\shell\open\command"), "");
-            if (string.IsNullOrWhiteSpace(command)) continue;
-
-            var exe = ContextMenuService.ExtractExecutable(command);
-            if (string.IsNullOrWhiteSpace(exe)) continue;
-
-            if (!File.Exists(Environment.ExpandEnvironmentVariables(exe)))
-                targets.Add((ext, progId));
+            var path = Environment.ExpandEnvironmentVariables(executable);
+            // 裸命令、网络位置和不可访问路径都不能证明文件已不存在。
+            if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\") || path.Contains('%')) return null;
+            var root = Path.GetPathRoot(path);
+            if (string.IsNullOrEmpty(root) || !Directory.Exists(root) || new DriveInfo(root).DriveType == DriveType.Network) return null;
+            try { _ = File.GetAttributes(path); return false; }
+            catch (FileNotFoundException) { return true; }
+            catch (DirectoryNotFoundException) { return true; }
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return null; }
+    }
 
-        if (targets.Count == 0)
+    public int CleanInvalid(IReadOnlyList<FileAssocItem> confirmedTargets, Action<string>? progress = null)
+    {
+        // 空快照绝不回退到重新枚举全量。写入前只允许缩小已确认范围。
+        var targets = GetInvalidTargets(confirmedTargets).Where(IsStillInvalid).ToArray();
+        if (targets.Length == 0)
         {
-            progress?.Invoke("没有发现失效的默认打开方式");
+            progress?.Invoke("当前确认范围内没有可清理的失效关联");
             return 0;
         }
-
-        foreach (var (ext, _) in targets)
-            tracked.Add((HiveKind.CurrentUser, $@"{ClassesRoot}\{ext}"));
-
-        _journal.Record($"清理 {targets.Count} 个失效的默认打开方式", tracked, () =>
+        var removed = 0;
+        var tracked = targets.Select(item => (HiveKind.CurrentUser, $@"{ClassesRoot}\{item.Extension}")).ToList();
+        _journal.Record($"清理 {targets.Length} 个失效的默认打开方式", tracked, () =>
         {
-            foreach (var (ext, _) in targets)
+            foreach (var item in targets)
             {
-                Reg.DeleteValue(RegPath.Hkcu($@"{ClassesRoot}\{ext}"), "");
+                if (!IsStillInvalid(item)) continue;
+                using var key = Registry.CurrentUser.OpenSubKey($@"{ClassesRoot}\{item.Extension}", writable: true);
+                if (key?.GetValue("") is not string current || !string.Equals(current, item.ProgId, StringComparison.Ordinal)) continue;
+                key.DeleteValue("", throwOnMissingValue: true);
+                removed++;
             }
         });
-
-        removed = targets.Count;
         progress?.Invoke($"已清理 {removed} 个失效关联");
         return removed;
+    }
+
+    private static bool IsStillInvalid(FileAssocItem item)
+    {
+        var (choiceKey, choiceStatus) = Reg.TryOpen(RegPath.Hkcu($@"{UserChoiceRoot}\{item.Extension}\UserChoice"), false);
+        using var choiceHandle = choiceKey;
+        if (choiceStatus == Reg.OpenStatus.Denied) return false;
+        var (extensionKey, extensionStatus) = Reg.TryOpen(RegPath.Hkcu($@"{ClassesRoot}\{item.Extension}"), false);
+        using var extensionHandle = extensionKey;
+        var (commandKey, commandStatus) = Reg.TryOpen(RegPath.Hkcu($@"{ClassesRoot}\{item.ProgId}\shell\open\command"), false);
+        using var commandHandle = commandKey;
+        if (extensionStatus != Reg.OpenStatus.Ok || commandStatus != Reg.OpenStatus.Ok) return false;
+        try
+        {
+            var choice = choiceHandle?.GetValue("ProgId");
+            if (choice is not null && (choice is not string choiceId || !string.IsNullOrWhiteSpace(choiceId))) return false;
+            return extensionHandle?.GetValue("") is string current && string.Equals(current, item.ProgId, StringComparison.Ordinal)
+                && commandHandle?.GetValue("") is string command && string.Equals(command, item.Command, StringComparison.Ordinal)
+                && IsExecutableMissing(ContextMenuService.ExtractExecutable(command)) == true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException) { return false; }
     }
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]

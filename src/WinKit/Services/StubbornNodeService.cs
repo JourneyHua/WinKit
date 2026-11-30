@@ -11,6 +11,8 @@ public sealed class StubbornGroup
     public List<string> Guids { get; init; } = new();
     public string OwnerFolder { get; init; } = "";
     public List<string> Processes { get; set; } = new();
+    public IReadOnlyDictionary<string, ProcessTargetIdentity> ProcessIdentities { get; internal set; }
+        = new Dictionary<string, ProcessTargetIdentity>(StringComparer.OrdinalIgnoreCase);
 
     public int GuidCount => Guids.Count;
     public string GuidListText => string.Join("、", Guids);
@@ -107,8 +109,13 @@ public sealed class StubbornNodeService
         var processes = result.Any(g => !string.IsNullOrWhiteSpace(g.OwnerFolder))
             ? ReadProcessSnapshot()
             : [];
+        var labels = processes.Select(p => (p.Path, p.Label)).ToList();
         foreach (var group in result)
-            group.Processes = FindProcesses(group.OwnerFolder, processes);
+        {
+            group.Processes = FindProcesses(group.OwnerFolder, labels);
+            group.ProcessIdentities = processes.Where(p => group.Processes.Contains(p.Label, StringComparer.OrdinalIgnoreCase))
+                .ToDictionary(p => p.Label, p => p.Identity, StringComparer.OrdinalIgnoreCase);
+        }
 
         return result.OrderByDescending(g => g.GuidCount).ToList();
     }
@@ -137,16 +144,16 @@ public sealed class StubbornNodeService
         return "";
     }
 
-    private static List<(string Path, string Label)> ReadProcessSnapshot()
+    private static List<(string Path, string Label, ProcessTargetIdentity Identity)> ReadProcessSnapshot()
     {
-        var result = new List<(string, string)>();
+        var result = new List<(string, string, ProcessTargetIdentity)>();
         foreach (var process in Process.GetProcesses())
         {
             try
             {
-                var file = process.MainModule?.FileName;
-                if (!string.IsNullOrWhiteSpace(file))
-                    result.Add((file, $"{process.ProcessName}.exe ({process.Id})"));
+                var identity = ProcessTargetIdentity.Capture(process);
+                if (identity.IsKnown && !string.IsNullOrWhiteSpace(identity.ExecutablePath))
+                    result.Add((identity.ExecutablePath, $"{process.ProcessName}.exe ({process.Id})", identity));
             }
             catch (Exception)
             {
@@ -171,35 +178,15 @@ public sealed class StubbornNodeService
     }
 
 
-    /// <summary>按 "name.exe (1234)" 结束单个进程；返回是否成功。</summary>
-    public bool StopProcess(string label)
+    /// <summary>只结束本次查询快照中选中的实例，不解析显示标签中的 PID。</summary>
+    public (bool Ok, string Message) StopProcess(StubbornGroup group, string label)
     {
-        var start = label.LastIndexOf('(');
-        var end = label.LastIndexOf(')');
-        if (start < 0 || end <= start) return false;
-        if (!int.TryParse(label[(start + 1)..end], out var pid)) return false;
-
-        var expectedName = label[..start].Trim();
-
-        try
-        {
-            using var process = Process.GetProcessById(pid);
-
-            // PID 会被系统复用：结束前必须确认还是同一个进程，否则可能杀掉用户正在用的程序
-            if (!string.IsNullOrWhiteSpace(expectedName) &&
-                !string.Equals(process.ProcessName + ".exe", expectedName, StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(process.ProcessName, expectedName, StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-
-            process.Kill();
-            return true;
-        }
-        catch (Exception)
-        {
-            return false;
-        }
+        if (!group.Processes.Contains(label, StringComparer.OrdinalIgnoreCase)
+            || !group.ProcessIdentities.TryGetValue(label, out var identity)
+            || string.IsNullOrWhiteSpace(group.OwnerFolder)
+            || !identity.ExecutablePath.StartsWith(group.OwnerFolder.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase))
+            return (false, "无法确认该进程的查询身份，请刷新查询后重试");
+        return ProcessService.TerminateProcess(identity);
     }
 
     /// <summary>把这个名字下所有 GUID 的注册项一次清掉。</summary>
@@ -218,34 +205,7 @@ public sealed class StubbornNodeService
         Native.NotifyAssociationsChanged();
     }
 
-    /// <summary>结束正在重建该节点的进程，返回结束的数量。</summary>
+    /// <summary>只结束扫描时已记录的实例；执行时不扩展到同目录中新出现的进程。</summary>
     public int StopProcesses(StubbornGroup group)
-    {
-        if (string.IsNullOrWhiteSpace(group.OwnerFolder)) return 0;
-
-        var root = group.OwnerFolder.TrimEnd('\\');
-        var killed = 0;
-        foreach (var process in Process.GetProcesses())
-        {
-            try
-            {
-                var file = process.MainModule?.FileName;
-                if (string.IsNullOrWhiteSpace(file)) continue;
-                if (!file.StartsWith(root, StringComparison.OrdinalIgnoreCase)) continue;
-
-                process.Kill();
-                killed++;
-            }
-            catch (Exception)
-            {
-                // 结束失败就跳过，不重试
-            }
-            finally
-            {
-                process.Dispose();
-            }
-        }
-
-        return killed;
-    }
+        => group.Processes.Distinct(StringComparer.OrdinalIgnoreCase).Count(label => StopProcess(group, label).Ok);
 }

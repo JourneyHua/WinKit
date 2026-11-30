@@ -184,8 +184,18 @@ public sealed class DriverManagerViewModel : ObservableObject, IModule
         }
     }
 
+    private bool EnsureCanMutate()
+    {
+        if (MutationGuard.CanWrite(this)) return true;
+        SetError("正在执行其他系统操作，请稍候再修改驱动。");
+        return false;
+    }
+
     private async Task<T> RunGlobalWriteAsync<T>(Func<Task<T>> action)
     {
+        // Read-only prechecks and modal dialogs can yield to another writer. Acquire only after rechecking.
+        if (!MutationGuard.CanWrite(this))
+            throw new InvalidOperationException("正在执行其他系统操作，请稍候再修改驱动。");
         _setBusy?.Invoke(true);
         try { return await action(); }
         finally { _setBusy?.Invoke(false); }
@@ -322,6 +332,7 @@ public sealed class DriverManagerViewModel : ObservableObject, IModule
 
     private async Task UninstallDriverAsync(DriverPackageItem driver)
     {
+        if (!EnsureCanMutate()) return;
         if (Native.RequireAdmin("卸载驱动") is { } adminNeeded) { SetError(adminNeeded); return; }
 
         var riskWarning = driver.IsCritical
@@ -333,6 +344,7 @@ public sealed class DriverManagerViewModel : ObservableObject, IModule
             driver.IsCritical ? "确认卸载核心驱动" : "确认卸载驱动包",
             MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel) != MessageBoxResult.OK) return;
 
+        if (!EnsureCanMutate()) return;
         Report($"正在备份驱动包：{driver.DisplayTitle}…");
         var (backupOk, _, backupError) = await _service.BackupDriverAsync(driver);
         if (!backupOk)
@@ -342,6 +354,7 @@ public sealed class DriverManagerViewModel : ObservableObject, IModule
             return;
         }
 
+        if (!EnsureCanMutate()) return;
         Report($"备份已保存，正在卸载 {driver.DisplayTitle}…");
         var (ok, inUse, message) = await RunGlobalWriteAsync(() => _service.UninstallDriverAsync(driver));
         await LoadAsync();
@@ -399,6 +412,7 @@ public sealed class DriverManagerViewModel : ObservableObject, IModule
 
     private async Task InstallWindowsUpdatesAsync(IReadOnlyList<WindowsDriverUpdateItem> items)
     {
+        if (!EnsureCanMutate()) return;
         if (Native.RequireAdmin("安装驱动更新") is { } adminNeeded) { SetError(adminNeeded); return; }
         var names = string.Join("\n• ", items.Take(8).Select(i => i.Title));
         if (items.Count > 8) names += $"\n…共 {items.Count} 个驱动更新";
@@ -435,6 +449,7 @@ public sealed class DriverManagerViewModel : ObservableObject, IModule
 
     private async Task InstallLocalInfAsync()
     {
+        if (!EnsureCanMutate()) return;
         if (Native.RequireAdmin("安装本地驱动包") is { } adminNeeded) { SetError(adminNeeded); return; }
         var dialog = new Microsoft.Win32.OpenFileDialog
         {
@@ -442,7 +457,7 @@ public sealed class DriverManagerViewModel : ObservableObject, IModule
             Filter = "驱动程序信息文件 (*.inf)|*.inf",
             Multiselect = false
         };
-        if (dialog.ShowDialog() != true) return;
+        if (dialog.ShowDialog() != true || !EnsureCanMutate()) return;
 
         if (MessageBox.Show(
             $"将从此文件安装驱动：\n\n{dialog.FileName}\n\n请确认驱动来自你信任的发布者。安装期间设备可能暂时中断。继续吗？",
@@ -452,8 +467,10 @@ public sealed class DriverManagerViewModel : ObservableObject, IModule
 
     private async Task RestoreFromBackupAsync()
     {
+        if (!EnsureCanMutate()) return;
         if (Native.RequireAdmin("从备份重装驱动") is { } adminNeeded) { SetError(adminNeeded); return; }
         var backups = await Task.Run(_service.ListBackups);
+        if (!EnsureCanMutate()) return;
         BackupCount = backups.Count;
         ApplyFilter();
         if (!HasBackups) { Report("没有可用的驱动备份。"); return; }
@@ -468,6 +485,7 @@ public sealed class DriverManagerViewModel : ObservableObject, IModule
 
     private async Task InstallDriverPackageAsync(string path, string title)
     {
+        if (!EnsureCanMutate()) return;
         Report($"正在安装驱动包：{title}…");
         var (ok, message) = await RunGlobalWriteAsync(() => _service.InstallInfAsync(path));
         await LoadAsync();
@@ -481,6 +499,7 @@ public sealed class DriverManagerViewModel : ObservableObject, IModule
 
     private async Task ScanHardwareAsync()
     {
+        if (!EnsureCanMutate()) return;
         if (Native.RequireAdmin("扫描硬件改动") is { } adminNeeded) { SetError(adminNeeded); return; }
         Report("正在扫描硬件改动…");
         var (ok, message) = await RunGlobalWriteAsync(() => _service.ScanHardwareChangesAsync());

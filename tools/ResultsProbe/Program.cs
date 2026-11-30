@@ -1,5 +1,7 @@
 using WinKit.Services;
 
+RegistrySafetyFixtures.Run();
+
 var service = new SystemCleanService();
 var root = Path.Combine(AppContext.BaseDirectory, $"WinKit.ResultsProbe.{Guid.NewGuid():N}");
 Directory.CreateDirectory(root);

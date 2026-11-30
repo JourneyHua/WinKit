@@ -360,6 +360,8 @@ public sealed record BackupPreview(
 
 public sealed class ChangeJournal
 {
+    private const string PendingSnapshotSuffix = ".pending";
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = false,
@@ -438,11 +440,12 @@ public sealed class ChangeJournal
         string title,
         IEnumerable<(HiveKind Hive, string SubKey)> tracked,
         Action action,
-        IEnumerable<string>? trackedFiles = null)
+        IEnumerable<string>? trackedFiles = null,
+        Action? validateBeforeWrite = null)
     {
         using var operation = EnterOperation();
         var snapshot = CaptureSnapshot(title, tracked, trackedFiles);
-        return ExecuteSnapshot(snapshot, action);
+        return ExecuteSnapshot(snapshot, action, validateBeforeWrite: validateBeforeWrite);
     }
 
     /// <summary>
@@ -453,11 +456,12 @@ public sealed class ChangeJournal
         string title,
         IEnumerable<(HiveKind Hive, string SubKey)> tracked,
         Func<Task> action,
-        IEnumerable<string>? trackedFiles = null)
+        IEnumerable<string>? trackedFiles = null,
+        Action? validateBeforeWrite = null)
     {
         using var operation = EnterOperation();
         var snapshot = CaptureSnapshot(title, tracked, trackedFiles);
-        Save(snapshot); // 必须先持久化；保存失败时不执行任何改动。
+        PrepareSnapshot(snapshot, validateBeforeWrite); // 保存与只读预检失败时均不进入自动回滚。
 
         try
         {
@@ -501,9 +505,10 @@ public sealed class ChangeJournal
         foreach (var file in snapshot.Files) SnapshotEngine.Validate(file);
     }
 
-    private OperationSnapshot ExecuteSnapshot(OperationSnapshot snapshot, Action action, string? preservedBackup = null)
+    private OperationSnapshot ExecuteSnapshot(OperationSnapshot snapshot, Action action, string? preservedBackup = null,
+        Action? validateBeforeWrite = null)
     {
-        Save(snapshot);
+        PrepareSnapshot(snapshot, validateBeforeWrite);
         try
         {
             action();
@@ -516,6 +521,32 @@ public sealed class ChangeJournal
 
         Commit(snapshot, preservedBackup);
         return snapshot;
+    }
+
+    // validateBeforeWrite 必须只读。它拒绝的是尚未开始的操作，不能触发恢复旧值。
+    private void PrepareSnapshot(OperationSnapshot snapshot, Action? validateBeforeWrite)
+    {
+        if (validateBeforeWrite is null)
+        {
+            Save(snapshot);
+            return;
+        }
+
+        // 验证完成前不可成为可还原备份；即使清理遇到文件占用，遗留文件也不显示在备份列表。
+        Save(snapshot, pending: true);
+        try
+        {
+            validateBeforeWrite();
+            var pendingPath = snapshot.SavedFilePath!;
+            var readyPath = pendingPath[..^PendingSnapshotSuffix.Length];
+            File.Move(pendingPath, readyPath);
+            snapshot.SavedFilePath = readyPath;
+        }
+        catch
+        {
+            TryDeleteFile(snapshot);
+            throw;
+        }
     }
 
     private void HandleActionFailure(OperationSnapshot snapshot, Exception actionError)
@@ -646,7 +677,7 @@ public sealed class ChangeJournal
         return ReportResult(new(true, true, success, RestoredCount: restored));
     }
 
-    private void Save(OperationSnapshot snapshot)
+    private void Save(OperationSnapshot snapshot, bool pending = false)
     {
         string? temporaryPath = null;
         try
@@ -656,7 +687,7 @@ public sealed class ChangeJournal
             if (safeTitle.Length > 40) safeTitle = safeTitle[..40];
             var shortId = snapshot.Id.Length >= 8 ? snapshot.Id[..8] : snapshot.Id;
             var name = $"{snapshot.TimestampUtc.ToLocalTime():yyyyMMdd_HHmmss_fff}_{shortId}_{safeTitle}.json";
-            var path = Path.Combine(StorageDirectory, name);
+            var path = Path.Combine(StorageDirectory, name + (pending ? PendingSnapshotSuffix : ""));
             temporaryPath = path + ".tmp";
             using (var stream = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {

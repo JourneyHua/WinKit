@@ -56,6 +56,8 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
 
     private void RunGlobalWrite(Action action)
     {
+        if (!MutationGuard.CanWrite(this))
+            throw new InvalidOperationException("其他系统操作正在进行，请等待完成后重试");
         _setBusy?.Invoke(true);
         try { action(); }
         finally { _setBusy?.Invoke(false); }
@@ -63,6 +65,8 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
 
     private async Task<T> RunGlobalWriteAsync<T>(Func<Task<T>> action)
     {
+        if (!MutationGuard.CanWrite(this))
+            throw new InvalidOperationException("其他系统操作正在进行，请等待完成后重试");
         _setBusy?.Invoke(true);
         try { return await action(); }
         finally { _setBusy?.Invoke(false); }
@@ -98,7 +102,8 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
             var parts = new List<string>
             {
                 state.PausedText,
-                $"服务 {state.ServiceStateText}" + (state.ServiceRunning ? "（运行中）" : "（未运行）"),
+                $"服务 {state.ServiceStateText}" + (!state.ServiceStateKnown ? "（运行状态未知）"
+                    : state.ServiceRunning ? "（运行中）" : "（未运行）"),
                 $"下载缓存 {state.UpdateCacheText}"
             };
 
@@ -106,7 +111,7 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
             StateText = string.Join(" · ", parts);
 
             var note = _service.PolicyNote();
-            NoteText = note ?? state.Note;
+            NoteText = string.Join("；", new[] { note, state.Note }.Where(text => !string.IsNullOrWhiteSpace(text)));
             OnPropertyChanged(nameof(HasNote));
 
             _status("更新状态已刷新");
@@ -190,7 +195,8 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
 
         var confirm = MessageBox.Show(
             "将清空 Windows 更新的下载缓存（C:\\Windows\\SoftwareDistribution\\Download）。\n\n" +
-            "过程中会临时停止再启动 wuauserv 服务；已安装的补丁不受影响，正在下载的更新需要重新下载。确定继续吗？",
+            "若 wuauserv 原本运行，将临时停止并在结束后恢复；原本停止的服务保持停止。\n" +
+            "已安装的补丁不受影响，正在下载的更新需要重新下载。确定继续吗？",
             "清理更新下载缓存", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
 
         if (confirm != MessageBoxResult.OK) return;
@@ -203,12 +209,15 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
 
             if (error is not null)
             {
-                _status($"清理完成（有提示）：{error}");
-                MessageBox.Show($"清理了 {count} 个文件，释放 {freedText}。\n\n提示：{error}",
-                    "清理结果", MessageBoxButton.OK, MessageBoxImage.Information);
+                var outcome = count > 0 ? "更新缓存清理部分完成" : "更新缓存清理未完成";
+                SetError($"{outcome}：{error}");
+                _status($"{outcome}：已删除 {count} 个文件，释放 {freedText}；{error}");
+                MessageBox.Show($"{outcome}。\n已删除 {count} 个文件，释放 {freedText}。\n\n{error}",
+                    "清理未全部完成", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
             else
             {
+                SetError("");
                 _status($"更新缓存清理完成：{count} 个文件，释放 {freedText}");
                 MessageBox.Show($"清理完成！\n\n删除文件：{count} 个\n释放空间：{freedText}",
                     "清理完成", MessageBoxButton.OK, MessageBoxImage.Information);

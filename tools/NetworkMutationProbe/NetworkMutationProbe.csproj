@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Real VM and command sources; all OS/service boundaries are deterministic fakes. -->
+    <Compile Include="../../src/WinKit/ViewModels/NetworkViewModel.cs" Link="NetworkViewModel.cs" />
+    <Compile Include="../../src/WinKit/Core/Mvvm.cs" Link="Mvvm.cs" />
+  </ItemGroup>
+</Project>

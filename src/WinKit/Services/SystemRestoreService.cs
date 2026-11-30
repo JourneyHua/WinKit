@@ -40,76 +40,85 @@ public sealed class SystemRestoreService
     private static extern int SRRemoveRestorePoint(int dwRPNum);
 
     private const string ListScript = """
-        $ErrorActionPreference = 'SilentlyContinue'
-        $pts = @(Get-CimInstance -Namespace root/default -ClassName SystemRestore |
-            ForEach-Object {
-                [pscustomobject]@{
-                    seq = [long]$_.SequenceNumber
-                    desc = [string]$_.Description
-                    time = if ($_.CreationTime) { ([datetime]$_.CreationTime).ToString('yyyy-MM-dd HH:mm:ss') } else { '' }
-                    type = [int]$_.RestorePointType
-                }
-            })
-        $cfg = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore'
-        [pscustomobject]@{
-            points = $pts
-            disabled = $(if ($null -eq $cfg.DisableSR) { 0 } else { [int]$cfg.DisableSR })
-            frequency = $(if ($null -eq $cfg.SystemRestorePointCreationFrequency) { -1 } else { [int]$cfg.SystemRestorePointCreationFrequency })
-        } | ConvertTo-Json -Depth 4 -Compress
+        $ErrorActionPreference = 'Stop'
+        try {
+            $pts = @(Get-CimInstance -Namespace root/default -ClassName SystemRestore -ErrorAction Stop |
+                ForEach-Object {
+                    [pscustomobject]@{
+                        seq = [long]$_.SequenceNumber
+                        desc = [string]$_.Description
+                        time = if ($_.CreationTime) { ([datetime]$_.CreationTime).ToString('yyyy-MM-dd HH:mm:ss') } else { '' }
+                        type = [int]$_.RestorePointType
+                    }
+                })
+            $cfg = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore' -ErrorAction Stop
+            if ($null -eq $cfg.PSObject.Properties['DisableSR']) {
+                throw '未读到系统保护状态（DisableSR），请在系统保护设置中确认'
+            }
+            [pscustomobject]@{
+                points = $pts
+                disabled = [int]$cfg.DisableSR
+                frequency = $(if ($null -eq $cfg.PSObject.Properties['SystemRestorePointCreationFrequency']) { -1 } else { [int]$cfg.SystemRestorePointCreationFrequency })
+            } | ConvertTo-Json -Depth 4 -Compress
+        } catch {
+            [Console]::Error.WriteLine($_.Exception.Message)
+            exit 1
+        }
         """;
 
     public (List<RestorePointItem> Points, bool ProtectionEnabled, int FrequencyMinutes, string? Error) Load()
+        => LoadCore(Run);
+
+    // 将执行器注入读取边界，fixture 只需提供输出即可验证失败，不启动 PowerShell。
+    private static (List<RestorePointItem> Points, bool ProtectionEnabled, int FrequencyMinutes, string? Error) LoadCore(
+        Func<string, TimeSpan, (int Code, string Output, string? Error)> run)
     {
-        var points = new List<RestorePointItem>();
-        var enabled = false;
-        var frequency = -1;
-
-        var (code, output, err) = Run(ListScript, TimeSpan.FromSeconds(40));
-
-        if (string.IsNullOrWhiteSpace(output))
-        {
-            var message = string.IsNullOrWhiteSpace(err) ? "读取还原点失败（PowerShell 无输出）" : err.Trim();
-            if (message.Contains("Access denied", StringComparison.OrdinalIgnoreCase) ||
-                message.Contains("拒绝访问", StringComparison.Ordinal))
-            {
-                message = "读取还原点需要管理员权限：请以管理员身份运行 WinKit";
-            }
-
-            return (points, enabled, frequency, message);
-        }
-
         try
         {
-            using var doc = JsonDocument.Parse(output);
-            var root = doc.RootElement;
-
-            if (root.TryGetProperty("points", out var list) && list.ValueKind == JsonValueKind.Array)
+            var (code, output, err) = run(ListScript, TimeSpan.FromSeconds(40));
+            if (code != 0 || !string.IsNullOrWhiteSpace(err) || string.IsNullOrWhiteSpace(output))
             {
-                foreach (var p in list.EnumerateArray())
-                {
-                    points.Add(new RestorePointItem
-                    {
-                        SequenceNumber = p.TryGetProperty("seq", out var seq) ? seq.GetInt64() : 0,
-                        Description = p.TryGetProperty("desc", out var desc) ? desc.GetString() ?? "" : "",
-                        CreatedAt = p.TryGetProperty("time", out var time) ? time.GetString() ?? "" : "",
-                        TypeCode = p.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.Number ? type.GetInt32() : -1
-                    });
-                }
+                var message = !string.IsNullOrWhiteSpace(err) ? err.Trim()
+                    : code != 0 ? $"PowerShell 退出码 {code}"
+                    : "PowerShell 无输出";
+                if (message.Contains("Access denied", StringComparison.OrdinalIgnoreCase) ||
+                    message.Contains("拒绝访问", StringComparison.Ordinal))
+                    message = "读取还原点需要管理员权限：请以管理员身份运行 WinKit";
+                return (new(), false, -1, $"读取还原点与系统保护状态失败：{message}");
             }
 
-            // DisableSR = 1 表示被显式关掉；没有这个值说明没关
-            var disabled = root.TryGetProperty("disabled", out var d) && d.ValueKind == JsonValueKind.Number && d.GetInt32() == 1;
-            enabled = !disabled;
+            using var doc = JsonDocument.Parse(output);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("points", out var list) || list.ValueKind != JsonValueKind.Array ||
+                !root.TryGetProperty("disabled", out var disabled) || !disabled.TryGetInt32(out var disabledValue) ||
+                disabledValue is not (0 or 1) ||
+                !root.TryGetProperty("frequency", out var frequency) || !frequency.TryGetInt32(out var frequencyValue) || frequencyValue < -1)
+                return (new(), false, -1, "读取结果不完整，无法确认还原点与系统保护状态；请刷新或打开系统保护设置确认");
 
-            if (root.TryGetProperty("frequency", out var f) && f.ValueKind == JsonValueKind.Number)
-                frequency = f.GetInt32();
+            var points = new List<RestorePointItem>();
+            foreach (var point in list.EnumerateArray())
+            {
+                if (point.ValueKind != JsonValueKind.Object ||
+                    !point.TryGetProperty("seq", out var seq) || !seq.TryGetInt64(out var sequence) || sequence <= 0 ||
+                    !point.TryGetProperty("desc", out var desc) || desc.ValueKind != JsonValueKind.String ||
+                    !point.TryGetProperty("time", out var time) || time.ValueKind != JsonValueKind.String ||
+                    !point.TryGetProperty("type", out var type) || !type.TryGetInt32(out var typeCode))
+                    return (new(), false, -1, "还原点列表内容不完整，未加载可能不准确的项目；请刷新后重试");
+                points.Add(new RestorePointItem
+                {
+                    SequenceNumber = sequence,
+                    Description = desc.GetString() ?? "",
+                    CreatedAt = time.GetString() ?? "",
+                    TypeCode = typeCode
+                });
+            }
+            return (points.OrderByDescending(point => point.SequenceNumber).ToList(), disabledValue == 0, frequencyValue, null);
         }
         catch (Exception ex)
         {
-            return (points, enabled, frequency, $"解析还原点列表失败：{ex.Message}");
+            return (new(), false, -1, $"读取还原点与系统保护状态失败：{ex.Message}");
         }
-
-        return (points.OrderByDescending(p => p.SequenceNumber).ToList(), enabled, frequency, null);
     }
 
     /// <summary>

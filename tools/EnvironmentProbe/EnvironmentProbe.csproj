@@ -14,6 +14,7 @@
     <Compile Include="Program.cs" />
     <Compile Include="ModuleContracts.cs" />
     <Compile Include="../../src/WinKit/Core/Mvvm.cs" Link="Core/Mvvm.cs" />
+    <Compile Include="../../src/WinKit/Core/MutationGuard.cs" Link="Core/MutationGuard.cs" />
     <Compile Include="../../src/WinKit/Core/Motion.cs" Link="Core/Motion.cs" />
     <Compile Include="../../src/WinKit/Core/Converters.cs" Link="Core/Converters.cs" />
     <Page Include="../../src/WinKit/Themes/Colors.xaml" Link="Themes/Colors.xaml" />

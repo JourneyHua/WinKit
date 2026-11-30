@@ -157,6 +157,8 @@ public sealed class RegistryAuditViewModel : ObservableObject, IModule
 
     private async Task<T> RunGlobalWriteAsync<T>(Func<Task<T>> action)
     {
+        if (!MutationGuard.CanWrite(this))
+            throw new InvalidOperationException("当前有其他系统操作正在进行，未执行清理。请稍后重试。");
         _setBusy?.Invoke(true);
         try { return await action(); }
         finally { _setBusy?.Invoke(false); }
@@ -164,6 +166,8 @@ public sealed class RegistryAuditViewModel : ObservableObject, IModule
 
     private async Task RunGlobalWriteAsync(Func<Task> action)
     {
+        if (!MutationGuard.CanWrite(this))
+            throw new InvalidOperationException("当前有其他系统操作正在进行，未执行清理。请稍后重试。");
         _setBusy?.Invoke(true);
         try { await action(); }
         finally { _setBusy?.Invoke(false); }

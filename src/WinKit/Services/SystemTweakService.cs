@@ -49,9 +49,11 @@ public sealed class PortProcessItem : ObservableObject
     public int Pid { get; init; }
     public string ProcessName { get; init; } = "";
     public string ExecutablePath { get; init; } = "";
+    public long? StartTimeUtcTicks { get; init; }
+    public ProcessTargetIdentity Identity => new(Pid, StartTimeUtcTicks, ExecutablePath);
 
     public bool HasExecutable => !string.IsNullOrWhiteSpace(ExecutablePath) && File.Exists(ExecutablePath);
-    public bool CanKill => Pid > 4;
+    public bool CanKill => Pid > 4 && Pid != Environment.ProcessId && Identity.IsKnown;
 
     public string SearchBlob => $"{Protocol} {LocalAddress} {LocalPort} {RemoteAddress} {State} {Pid} {ProcessName} {ExecutablePath}".ToLowerInvariant();
 }
@@ -295,25 +297,23 @@ public sealed class SystemTweakService
 
     public async Task<List<PortProcessItem>> LoadPortTableAsync()
     {
+        // 身份先于端口快照：查询期间新出现或复用 PID 的进程不能借用旧端口记录被结束。
+        var identities = await Task.Run(ReadPortProcessSnapshot);
         var (_, stdout, _) = await AppManagerService.RunProcessAsync("netstat.exe", "-ano", TimeSpan.FromSeconds(15));
-        return await Task.Run(() => ParseNetstatOutput(stdout));
+        return await Task.Run(() => ParseNetstatOutput(stdout, identities));
     }
 
-    public static List<PortProcessItem> ParseNetstatOutput(string rawOutput)
+    private static Dictionary<int, (string Name, ProcessTargetIdentity Identity)> ReadPortProcessSnapshot()
     {
-        var result = new List<PortProcessItem>();
-        if (string.IsNullOrWhiteSpace(rawOutput)) return result;
-
-        var procMap = new Dictionary<int, (string Name, string Exe)>();
+        var procMap = new Dictionary<int, (string Name, ProcessTargetIdentity Identity)>();
         try
         {
             foreach (var p in Process.GetProcesses())
             {
                 try
                 {
-                    var exe = "";
-                    try { exe = p.MainModule?.FileName ?? ""; } catch (Exception) { }
-                    procMap[p.Id] = (p.ProcessName, exe);
+                    var identity = ProcessTargetIdentity.Capture(p);
+                    procMap[p.Id] = (p.ProcessName, identity);
                 }
                 catch (Exception) { }
                 finally
@@ -323,7 +323,14 @@ public sealed class SystemTweakService
             }
         }
         catch (Exception) { }
+        return procMap;
+    }
 
+    public static List<PortProcessItem> ParseNetstatOutput(string rawOutput,
+        IReadOnlyDictionary<int, (string Name, ProcessTargetIdentity Identity)>? procMap = null)
+    {
+        var result = new List<PortProcessItem>();
+        if (string.IsNullOrWhiteSpace(rawOutput)) return result;
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var rawLine in rawOutput.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
@@ -368,11 +375,11 @@ public sealed class SystemTweakService
             if (!seen.Add(dedupKey)) continue;
 
             var procName = pid == 0 ? "Idle" : pid == 4 ? "System" : $"PID:{pid}";
-            var exePath = "";
-            if (procMap.TryGetValue(pid, out var pInfo))
+            var identity = new ProcessTargetIdentity(pid, null);
+            if (procMap is not null && procMap.TryGetValue(pid, out var pInfo) && pInfo.Identity.ProcessId == pid)
             {
                 procName = pInfo.Name;
-                exePath = pInfo.Exe;
+                identity = pInfo.Identity;
             }
 
             result.Add(new PortProcessItem
@@ -384,7 +391,8 @@ public sealed class SystemTweakService
                 State = state,
                 Pid = pid,
                 ProcessName = procName,
-                ExecutablePath = exePath
+                ExecutablePath = identity.ExecutablePath,
+                StartTimeUtcTicks = identity.StartTimeUtcTicks
             });
         }
 

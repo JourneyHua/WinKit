@@ -24,7 +24,7 @@ public sealed class MaintenanceStatus
 /// <summary>
 /// 定期维护：注册一个可见、可删除的 Windows 计划任务（每周日 03:00），
 /// 以 <c>WinKit.exe --maintain</c> 运行「安全清理 + 生成体检报告」，结果写日志。
-/// 不装服务、不常驻；删除前会导出任务 XML 备份。
+/// 不装服务、不常驻；关闭时先导出 XML 备份，再停用任务，保留原安排。
 /// </summary>
 public sealed class MaintenanceService
 {
@@ -129,17 +129,23 @@ public sealed class MaintenanceService
             : (false, "Windows 已接受创建请求，但暂未确认维护已启用。请刷新维护状态。");
     }
 
-    public (bool Ok, string Message) Delete() => RunExistingTaskAction((folderObject, taskObject) =>
+    // 关闭只暂停原任务；再次启用仍沿用用户在 Windows 中调整过的时间与设置。
+    public (bool Ok, string Message) Delete() => Disable();
+
+    public (bool Ok, string Message) Disable() => RunExistingTaskAction((_, taskObject) =>
     {
-        dynamic folder = folderObject;
         dynamic task = taskObject;
         int state = task.State;
         if (state is TaskQueued or TaskRunning) return (false, "维护正在运行，等完成后再关闭每周维护。");
 
-        return BackupThenDelete(() => (string)task.Xml, TaskBackupDirectory, () => folder.DeleteTask(TaskName, 0));
+        return BackupThenDisable(() => (string)task.Xml, TaskBackupDirectory, () =>
+        {
+            task.Enabled = false;
+            if ((bool)task.Enabled) throw new InvalidOperationException("Windows 尚未确认任务已停用。");
+        });
     });
 
-    internal static (bool Ok, string Message) BackupThenDelete(Func<string> readXml, string directory, Action delete)
+    internal static (bool Ok, string Message) BackupThenDisable(Func<string> readXml, string directory, Action disable)
     {
         try
         {
@@ -161,8 +167,8 @@ public sealed class MaintenanceService
             return (false, $"未能保存任务备份，维护安排未更改。{ex.Message}");
         }
 
-        delete();
-        return (true, "已关闭每周维护，原安排已备份。");
+        disable();
+        return (true, "已关闭每周维护。原时间安排已保留，再次启用即可恢复。");
     }
 
     public (bool Ok, string Message) Enable() => RunExistingTaskAction((_, taskObject) =>
@@ -171,7 +177,9 @@ public sealed class MaintenanceService
         if (!TargetsCurrentWinKit((string)task.Xml))
             return (false, "已有安排未指向当前 WinKit。请在 Windows 任务计划程序中确认原安排；未启用任务。");
         task.Enabled = true;
-        return (true, "已恢复 Windows 中的维护安排。");
+        return (bool)task.Enabled
+            ? (true, "已恢复 Windows 中的维护安排。")
+            : (false, "Windows 尚未确认维护已启用；原时间安排未更改，请刷新状态。");
     });
 
     public (bool Ok, string Message) RunNow() => RunExistingTaskAction((_, taskObject) =>
@@ -290,7 +298,9 @@ public sealed class MaintenanceService
             File.WriteAllText(baseName + ".md", HealthReportService.ToMarkdown(report), new UTF8Encoding(true));
             File.WriteAllText(baseName + ".json", HealthReportService.ToJson(report), new UTF8Encoding(true));
 
-            log.AppendLine($"  体检：{report.Score}/100（{report.Grade} 级），{report.SummaryText}");
+            log.AppendLine(report.IsComplete
+                ? $"  体检：{report.Score}/100（{report.Grade} 级），{report.SummaryText}"
+                : $"  体检：暂不评分，{report.SummaryText}");
             log.AppendLine($"  报告：{baseName}.md");
 
             if (report.BadCount > 0) failures++;

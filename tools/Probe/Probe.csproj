@@ -33,6 +33,7 @@
     <Compile Include="..\..\src\WinKit\Services\TaskbarService.cs" Link="Services\TaskbarService.cs" />
     <Compile Include="..\..\src\WinKit\Services\InstalledSoftwareSnapshot.cs" Link="Services\InstalledSoftwareSnapshot.cs" />
     <Compile Include="..\..\src\WinKit\Services\AppManagerService.cs" Link="Services\AppManagerService.cs" />
+    <Compile Include="..\..\src\WinKit\Services\RegistryCleanupSafety.cs" Link="Services\RegistryCleanupSafety.cs" />
     <Compile Include="..\..\src\WinKit\Services\ScoopService.cs" Link="Services\ScoopService.cs" />
     <Compile Include="..\..\src\WinKit\Services\FileAssocService.cs" Link="Services\FileAssocService.cs" />
     <Compile Include="..\..\src\WinKit\Services\DiffService.cs" Link="Services\DiffService.cs" />
@@ -53,6 +54,7 @@
     <Compile Include="..\..\src\WinKit\Services\WindowsUpdateService.cs" Link="Services\WindowsUpdateService.cs" />
     <Compile Include="..\..\src\WinKit\Services\NetworkDiagnosticService.cs" Link="Services\NetworkDiagnosticService.cs" />
     <Compile Include="..\..\src\WinKit\Services\ProcessService.cs" Link="Services\ProcessService.cs" />
+    <Compile Include="..\..\src\WinKit\Services\ProcessTargetIdentity.cs" Link="Services\ProcessTargetIdentity.cs" />
     <Compile Include="..\..\src\WinKit\Services\SmartAttributeService.cs" Link="Services\SmartAttributeService.cs" />
     <Compile Include="..\..\src\WinKit\Services\SystemRestoreService.cs" Link="Services\SystemRestoreService.cs" />
   </ItemGroup>

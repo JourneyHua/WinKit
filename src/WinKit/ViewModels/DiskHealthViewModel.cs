@@ -19,7 +19,7 @@ public sealed class DiskHealthViewModel : ObservableObject, IModule
         Disks = new ObservableCollection<DiskHealthItem>();
         Volumes = new ObservableCollection<VolumeHealthItem>();
 
-        RefreshCommand = new RelayCommand(() => _ = RefreshAsync());
+        RefreshCommand = new RelayCommand(() => _ = RefreshAsync(), () => !IsBusy);
         CopyCommand = new RelayCommand(p => Copy(p as DiskHealthItem));
     }
 
@@ -34,7 +34,7 @@ public sealed class DiskHealthViewModel : ObservableObject, IModule
         get => _isBusy;
         private set
         {
-            Set(ref _isBusy, value);
+            if (Set(ref _isBusy, value)) RefreshCommand.RaiseCanExecuteChanged();
         }
     }
 
@@ -61,6 +61,8 @@ public sealed class DiskHealthViewModel : ObservableObject, IModule
     {
         if (IsBusy) return;
         IsBusy = true;
+        ErrorText = "";
+        SummaryText = "正在读取磁盘健康信息…";
 
         try
         {
@@ -75,11 +77,12 @@ public sealed class DiskHealthViewModel : ObservableObject, IModule
 
             ErrorText = error ?? "";
             SummaryText = DiskHealthService.Summarize(disks, volumes);
-            _status($"磁盘健康：{disks.Count} 块物理磁盘，{volumes.Count} 个卷");
+            _status($"磁盘健康：{SummaryText}");
         }
         catch (Exception ex)
         {
             ErrorText = ex.Message;
+            SummaryText = "本次读取失败；现有列表为上次结果，请刷新重试";
             _status($"读取磁盘健康失败：{ex.Message}");
         }
         finally
@@ -97,7 +100,9 @@ public sealed class DiskHealthViewModel : ObservableObject, IModule
             类型：{item.MediaType} · 容量：{item.SizeText} · 健康：{item.HealthText}
             SMART：{item.SmartText} · 磨损：{item.WearText} · 温度：{item.TemperatureText}
             通电：{item.HoursText} · 读写错误：{item.ErrorText}
+            结论：{item.LevelText} · {item.EvidenceText}
             序列号：{item.Serial}
+            设备身份：{item.DeviceIdentity}
             """;
 
         try

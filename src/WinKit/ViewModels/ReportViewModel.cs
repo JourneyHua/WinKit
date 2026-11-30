@@ -15,6 +15,7 @@ public sealed class ReportViewModel : ObservableObject, IModule
     private readonly Func<MaintenanceStatus> _loadMaintenanceStatus;
     private readonly Action<string> _status;
     private readonly Action<bool>? _setBusy;
+    private readonly Action<string>? _navigate;
     private HealthReport? _report;
     private MaintenanceStatus? _maintenanceStatus;
     private bool _generating;
@@ -28,16 +29,21 @@ public sealed class ReportViewModel : ObservableObject, IModule
     private string _errorText = "";
     private bool _hasReportFolder;
 
-    public ReportViewModel(Action<string> status, Action<bool>? setBusy = null)
-        : this(status, setBusy, null, null)
+    public ReportViewModel(Action<string> status, Action<bool>? setBusy = null, Action<string>? navigate = null)
+        : this(status, setBusy, null, null, navigate)
     {
     }
 
     internal ReportViewModel(Action<string> status, Action<bool>? setBusy,
-        Func<Action<string>, HealthReport>? buildReport, Func<MaintenanceStatus>? loadMaintenanceStatus)
+        Func<Action<string>, HealthReport>? buildReport, Func<MaintenanceStatus>? loadMaintenanceStatus, Action<string>? navigate = null)
     {
         _status = status;
         _setBusy = setBusy;
+        _navigate = navigate;
+        OpenSectionCommand = new RelayCommand(p =>
+        {
+            if (p is ReportSection section) _navigate?.Invoke(section.ModuleKey);
+        }, p => _navigate is not null && p is ReportSection { ModuleKey.Length: > 0 });
         _buildReport = buildReport ?? (progress => _service.Build(progress));
         _loadMaintenanceStatus = loadMaintenanceStatus ?? _maintenance.LoadStatus;
         GenerateCommand = new RelayCommand(Regenerate, () => !_generating && !_saving);
@@ -59,6 +65,7 @@ public sealed class ReportViewModel : ObservableObject, IModule
     public RelayCommand DeleteTaskCommand { get; }
     public RelayCommand RunTaskNowCommand { get; }
     public RelayCommand RefreshTaskCommand { get; }
+    public RelayCommand OpenSectionCommand { get; }
 
     public bool IsBusy => _generating || _saving || _readingTask || _changingTask;
     private bool TaskBusy => _readingTask || _changingTask || _waitingForRun;
@@ -72,8 +79,9 @@ public sealed class ReportViewModel : ObservableObject, IModule
         }
     }
     public string GenerateText => HasReport ? "重新体检" : "开始体检";
-    public string ScoreText => _report is null ? "—" : $"{_report.Score}";
-    public string GradeText => _report is null ? "" : $"{_report.Grade} 级";
+    public string ScoreText => _report?.Score is int score ? $"{score}" : "—";
+    public string ScoreCaption => _report is { IsComplete: false } ? "暂不评分" : "/ 100";
+    public string GradeText => _report is null ? "" : _report.IsComplete ? $"{_report.Grade} 级" : "检查不完整";
     public string SummaryText => _report?.SummaryText ?? "还没有生成报告";
     public string GeneratedText => _report is null ? "" : $"生成于 {_report.GeneratedAt:yyyy-MM-dd HH:mm:ss}";
 
@@ -155,7 +163,7 @@ public sealed class ReportViewModel : ObservableObject, IModule
             _report = report;
             Sections.Clear();
             foreach (var section in report.Sections) Sections.Add(section);
-            foreach (var property in new[] { nameof(HasReport), nameof(GenerateText), nameof(ScoreText), nameof(GradeText), nameof(SummaryText), nameof(GeneratedText) })
+            foreach (var property in new[] { nameof(HasReport), nameof(GenerateText), nameof(ScoreText), nameof(ScoreCaption), nameof(GradeText), nameof(SummaryText), nameof(GeneratedText) })
                 OnPropertyChanged(property);
         }
         catch (Exception ex)
@@ -259,9 +267,9 @@ public sealed class ReportViewModel : ObservableObject, IModule
     private async Task DeleteTaskAsync()
     {
         if (!ShowDisableTask || TaskBusy) return;
-        var confirm = MessageBox.Show("WinKit 会先备份当前安排，再取消后续的每周维护。已生成的报告不会删除。",
+        var confirm = MessageBox.Show("WinKit 会先备份并停用当前安排。原时间设置和报告都会保留，再次启用即可恢复。",
             "关闭每周维护？", MessageBoxButton.OKCancel, MessageBoxImage.Question, MessageBoxResult.Cancel);
-        if (confirm == MessageBoxResult.OK) await RunTaskActionAsync("正在备份并关闭每周维护…", _maintenance.Delete);
+        if (confirm == MessageBoxResult.OK) await RunTaskActionAsync("正在关闭每周维护…", _maintenance.Disable);
     }
 
     private async Task RunTaskNowAsync()
@@ -277,7 +285,8 @@ public sealed class ReportViewModel : ObservableObject, IModule
 
     private async Task<bool> RunTaskActionAsync(string progress, Func<(bool Ok, string Message)> action)
     {
-        if (TaskBusy) return false;
+        // 确认框与预检期间其他模块可能开始写入，写操作取得全局忙态前再检查。
+        if (TaskBusy || !MutationGuard.CanWrite(this)) return false;
         _changingTask = true;
         _setBusy?.Invoke(true);
         MaintenanceProgress = progress;

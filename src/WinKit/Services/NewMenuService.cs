@@ -85,7 +85,8 @@ public sealed class NewMenuItem : ObservableObject
         set
         {
             if (value == IsBlocked) return;
-            ToggleRequested?.Invoke(this, value);
+            try { ToggleRequested?.Invoke(this, value); }
+            finally { OnPropertyChanged(); }
         }
     }
 

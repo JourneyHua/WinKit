@@ -10,11 +10,13 @@ public sealed class ReportItem
     public string Value { get; init; } = "";
     public string Detail { get; init; } = "";
     public string Level { get; init; } = "";
+    public string StatusText => Level switch { "bad" => "异常", "warn" => "注意", "ok" => "正常", "unknown" => "未能确认", _ => "" };
 }
 
 public sealed class ReportSection
 {
     public string Title { get; init; } = "";
+    public string ModuleKey { get; init; } = "";
     public string Summary { get; init; } = "";
     public string Level { get; init; } = "ok";
     public List<ReportItem> Items { get; init; } = new();
@@ -25,16 +27,27 @@ public sealed class HealthReport
     public DateTime GeneratedAt { get; init; } = DateTime.Now;
     public string Machine { get; init; } = Environment.MachineName;
     public string User { get; init; } = Environment.UserName;
-    public int Score { get; init; } = 100;
-    public string Grade { get; init; } = "A";
+    private readonly int _score = 100;
+    private readonly string _grade = "A";
+    // 未完成的检查不输出数字或等级；JSON 也不能把缺失证据包装成 100 分。
+    public int? Score { get => IsComplete ? _score : null; init => _score = value ?? 100; }
+    public string Grade { get => IsComplete ? _grade : "未完成"; init => _grade = value; }
     public List<ReportSection> Sections { get; init; } = new();
 
     public int WarnCount => Sections.SelectMany(s => s.Items).Count(i => i.Level == "warn");
     public int BadCount => Sections.SelectMany(s => s.Items).Count(i => i.Level == "bad");
 
-    public string SummaryText => BadCount == 0 && WarnCount == 0
-        ? "全部检查项正常"
-        : $"{BadCount} 项异常 · {WarnCount} 项注意";
+    public int UnknownCount => Sections.Count == 0 ? 1 : Sections.Sum(s =>
+        s.Items.Count(i => i.Level == "unknown") + (s.Level == "unknown" && !s.Items.Any(i => i.Level == "unknown") ? 1 : 0));
+    public bool IsComplete => Sections.Count > 0 && UnknownCount == 0;
+
+    public string SummaryText => !IsComplete
+        ? BadCount == 0 && WarnCount == 0
+            ? $"检查不完整 · {UnknownCount} 项未能确认"
+            : $"{BadCount} 项异常 · {WarnCount} 项注意 · {UnknownCount} 项未能确认"
+        : BadCount == 0 && WarnCount == 0
+            ? "已完成的快速检查未发现异常"
+            : $"{BadCount} 项异常 · {WarnCount} 项注意";
 }
 
 /// <summary>
@@ -56,23 +69,23 @@ public sealed class HealthReportService
 
         progress?.Invoke("检查系统与硬件…");
         token.ThrowIfCancellationRequested();
-        sections.Add(BuildOverview());
+        sections.Add(ReadSection(BuildOverview, "系统概览", "overview"));
 
         progress?.Invoke("检查磁盘健康…");
         token.ThrowIfCancellationRequested();
-        sections.Add(BuildDisks());
+        sections.Add(ReadSection(BuildDisks, "磁盘健康", "diskhealth"));
 
         progress?.Invoke("检查事件日志…");
         token.ThrowIfCancellationRequested();
-        sections.Add(BuildEvents());
+        sections.Add(ReadSection(BuildEvents, "事件日志（近 7 天）", "events"));
 
         progress?.Invoke("检查 Windows 更新…");
         token.ThrowIfCancellationRequested();
-        sections.Add(BuildUpdates());
+        sections.Add(ReadSection(BuildUpdates, "Windows 更新", "wupdate"));
 
         progress?.Invoke("检查启动项与服务…");
         token.ThrowIfCancellationRequested();
-        sections.Add(BuildStartup());
+        sections.Add(ReadSection(BuildStartup, "启动项", "startup"));
 
         var bad = sections.SelectMany(s => s.Items).Count(i => i.Level == "bad");
         var warn = sections.SelectMany(s => s.Items).Count(i => i.Level == "warn");
@@ -86,6 +99,20 @@ public sealed class HealthReportService
             Score = score,
             Grade = score >= 90 ? "A" : score >= 75 ? "B" : score >= 60 ? "C" : "D"
         };
+    }
+
+    private static ReportSection ReadSection(Func<ReportSection> read, string title, string moduleKey)
+    {
+        try { return read(); }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            return new ReportSection
+            {
+                Title = title, ModuleKey = moduleKey, Level = "unknown", Summary = "未能完成检查",
+                Items = [new ReportItem { Label = title, Value = "未能确认", Detail = ex.Message, Level = "unknown" }]
+            };
+        }
     }
 
     private static ReportSection BuildOverview()
@@ -107,9 +134,13 @@ public sealed class HealthReportService
             }
         }
 
+        if (items.Count == 0)
+            items.Add(new ReportItem { Label = "系统概览", Value = "未能读取", Level = "unknown" });
+
         return new ReportSection
         {
             Title = "系统概览",
+            ModuleKey = "overview",
             Summary = $"{cards.Count} 组 / {items.Count} 项",
             Level = Worst(items),
             Items = items
@@ -119,6 +150,12 @@ public sealed class HealthReportService
     private static ReportSection BuildDisks()
     {
         var (disks, volumes, error) = new DiskHealthService().Load();
+        return BuildDiskSection(disks, volumes, error);
+    }
+
+    private static ReportSection BuildDiskSection(IReadOnlyList<DiskHealthItem> disks,
+        IReadOnlyList<VolumeHealthItem> volumes, string? error)
+    {
         var items = new List<ReportItem>();
 
         foreach (var disk in disks)
@@ -130,16 +167,23 @@ public sealed class HealthReportService
                 Detail = $"通电 {disk.HoursText} · 读写错误 {disk.ErrorText}",
                 Level = NormalizeLevel(disk.Level)
             });
+            // 已确认的风险与采集完整度分别保留，不能让高温或磨损掩盖缺失的 SMART 证据。
+            if (disk.PredictFailure is null && (disk.Level is "warn" or "bad"))
+                items.Add(new ReportItem
+                {
+                    Label = $"SMART · {disk.Name}", Value = "未能确认",
+                    Detail = disk.EvidenceText, Level = "unknown"
+                });
         }
 
-        if (disks.Count == 0 && error is not null)
+        if (disks.Count == 0 || error is not null)
         {
             items.Add(new ReportItem
             {
                 Label = "磁盘 · SMART",
                 Value = "不可用",
-                Detail = error,
-                Level = ""
+                Detail = error ?? "系统未提供可确认的物理磁盘健康数据。",
+                Level = "unknown"
             });
         }
 
@@ -156,6 +200,7 @@ public sealed class HealthReportService
         return new ReportSection
         {
             Title = "磁盘健康",
+            ModuleKey = "diskhealth",
             Summary = DiskHealthService.Summarize(disks, volumes),
             Level = Worst(items),
             Items = items
@@ -182,9 +227,11 @@ public sealed class HealthReportService
             });
         }
 
+        if (result.SuccessfulLogs == 0 && result.Error is null)
+            items.Add(new ReportItem { Label = "读取范围", Value = "未能读取事件日志", Level = "unknown" });
         if (result.Error is { } error)
         {
-            items.Add(new ReportItem { Label = "读取范围", Value = "未能读取全部日志", Detail = error, Level = "warn" });
+            items.Add(new ReportItem { Label = "读取范围", Value = "未能读取全部日志", Detail = error, Level = "unknown" });
         }
         if (result.LimitedLogs > 0)
         {
@@ -194,6 +241,7 @@ public sealed class HealthReportService
         return new ReportSection
         {
             Title = "事件日志（近 7 天）",
+            ModuleKey = "events",
             Summary = result.SuccessfulLogs == 0 ? "未能读取事件日志"
                 : groups.Count == 0 ? "已读取的日志中未发现错误或严重事件"
                 : $"已读取 {groups.Sum(g => g.Count)} 条错误或严重事件，归并为 {groups.Count} 组",
@@ -212,20 +260,21 @@ public sealed class HealthReportService
         {
             Label = "更新暂停",
             Value = state.PausedText,
-            Level = state.PausedUntil is not null ? "warn" : "ok"
+            Level = !state.PauseStateKnown ? "unknown" : state.PausedUntil is not null ? "warn" : "ok"
         });
 
         items.Add(new ReportItem
         {
             Label = "更新服务",
-            Value = $"{state.ServiceStateText}{(state.ServiceRunning ? "（运行中）" : "（未运行）")}",
-            Level = state.ServiceRunning ? "ok" : ""
+            Value = state.ServiceStateText,
+            Level = !state.ServiceStateKnown ? "unknown" : state.ServiceRunning ? "ok" : ""
         });
 
         items.Add(new ReportItem
         {
             Label = "下载缓存",
-            Value = state.UpdateCacheText
+            Value = state.UpdateCacheText,
+            Level = state.CacheSizeKnown ? "" : "unknown"
         });
 
         items.Add(new ReportItem
@@ -242,7 +291,8 @@ public sealed class HealthReportService
         return new ReportSection
         {
             Title = "Windows 更新",
-            Summary = state.PausedUntil is null ? "未暂停" : state.PausedText,
+            ModuleKey = "wupdate",
+            Summary = state.PausedText,
             Level = Worst(items),
             Items = items
         };
@@ -256,8 +306,11 @@ public sealed class HealthReportService
 
         try
         {
-            var startup = manager.LoadStartupEntries();
-            var missing = startup.Count(i => !string.IsNullOrWhiteSpace(i.Command) && !CommandExists(i.Command));
+            var startup = manager.LoadStartupEntries(out var sourceErrors);
+            var resolver = new RegistryCleanupSafety();
+            var states = startup.Select(i => resolver.InspectCommand(i.Command).State).ToArray();
+            var missing = states.Count(state => state == CleanupPathState.Missing);
+            var unknown = states.Count(state => state == CleanupPathState.Unknown);
 
             items.Add(new ReportItem
             {
@@ -266,45 +319,37 @@ public sealed class HealthReportService
                 Detail = missing == 0 ? "" : $"{missing} 项指向的命令已不存在",
                 Level = missing == 0 ? "ok" : "warn"
             });
+            if (unknown > 0)
+                items.Add(new ReportItem { Label = "启动命令", Value = $"{unknown} 项未能确认",
+                    Detail = "启动环境或权限不足以确认目标；不会标成失效项。", Level = "unknown" });
+            if (sourceErrors.Count > 0)
+                items.Add(new ReportItem { Label = "启动来源覆盖", Value = "部分来源未能读取",
+                    Detail = "已保留可读取结果。" + string.Join("；", sourceErrors), Level = "unknown" });
         }
         catch (Exception ex)
         {
-            items.Add(new ReportItem { Label = "开机启动项", Value = "读取失败", Detail = ex.Message });
+            items.Add(new ReportItem { Label = "开机启动项", Value = "读取失败", Detail = ex.Message, Level = "unknown" });
         }
 
         return new ReportSection
         {
             Title = "启动项",
+            ModuleKey = "startup",
             Summary = items.FirstOrDefault()?.Value ?? "",
             Level = Worst(items),
             Items = items
         };
     }
 
-    private static bool CommandExists(string command)
-    {
-        try
-        {
-            var exe = ContextMenuService.ExtractExecutable(command);
-            if (string.IsNullOrWhiteSpace(exe)) return true;
-            if (exe.EndsWith("msiexec.exe", StringComparison.OrdinalIgnoreCase)) return true;
-
-            return System.IO.File.Exists(Environment.ExpandEnvironmentVariables(exe));
-        }
-        catch (Exception)
-        {
-            return true;
-        }
-    }
-
     private static string NormalizeLevel(string level) =>
-        level is "ok" or "warn" or "bad" ? level : "";
+        level is "ok" or "warn" or "bad" or "unknown" ? level : "";
 
     private static string Worst(IEnumerable<ReportItem> items)
     {
         var list = items.ToList();
         if (list.Any(i => i.Level == "bad")) return "bad";
         if (list.Any(i => i.Level == "warn")) return "warn";
+        if (list.Any(i => i.Level == "unknown")) return "unknown";
         return "ok";
     }
 
@@ -316,13 +361,15 @@ public sealed class HealthReportService
         sb.AppendLine();
         sb.AppendLine($"- 生成时间：{report.GeneratedAt:yyyy-MM-dd HH:mm:ss}");
         sb.AppendLine($"- 计算机：{report.Machine}（{report.User}）");
-        sb.AppendLine($"- 评分：**{report.Score} / 100（{report.Grade} 级）**");
+        sb.AppendLine(report.IsComplete
+            ? $"- 评分：**{report.Score} / 100（{report.Grade} 级）**"
+            : "- 评分：**暂不评分（检查不完整）**");
         sb.AppendLine($"- 结论：{report.SummaryText}");
         sb.AppendLine();
 
         foreach (var section in report.Sections)
         {
-            var badge = section.Level switch { "bad" => "❌", "warn" => "⚠️", _ => "✅" };
+            var badge = section.Level switch { "bad" => "❌", "warn" => "⚠️", "ok" => "✅", _ => "❔" };
             sb.AppendLine($"## {badge} {section.Title}");
             sb.AppendLine();
             sb.AppendLine($"> {section.Summary}");
@@ -332,7 +379,7 @@ public sealed class HealthReportService
 
             foreach (var item in section.Items)
             {
-                var level = item.Level switch { "bad" => "❌", "warn" => "⚠️", "ok" => "✅", _ => "" };
+                var level = item.Level switch { "bad" => "❌", "warn" => "⚠️", "ok" => "✅", "unknown" => "❔ 未能确认", _ => "" };
                 var value = item.Value.Replace("|", "\\|");
                 var detail = item.Detail.Replace("|", "\\|");
                 var mark = string.IsNullOrEmpty(level) ? "" : level + " ";

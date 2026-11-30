@@ -396,13 +396,16 @@ public sealed class UninstallCenterViewModel : ObservableObject
 
     private void RunMatched(UninstallEntry? entry)
     {
-        if (entry is null) return;
+        if (entry is null || !MutationGuard.CanWrite(this)) return;
 
         if (!Confirm($"确定要运行「{entry.Name}」的卸载器吗？\n\n{entry.UninstallString}"))
             return;
 
+        if (!CanChangeTarget || !MutationGuard.CanWrite(this)) return;
+        IsBusy = true;
         try
         {
+            _setGlobalBusy?.Invoke(true);
             _uninstall.Launch(entry);
             _status($"已调起卸载器：{entry.Name}。卸载完成后回来点「扫描残留」。");
             NotifySoftwareState(() => UninstallerLaunched?.Invoke(entry));
@@ -411,21 +414,38 @@ public sealed class UninstallCenterViewModel : ObservableObject
         {
             Warn($"启动卸载器失败：{ex.Message}");
         }
+        finally
+        {
+            IsBusy = false;
+            _setGlobalBusy?.Invoke(false);
+        }
     }
 
     private void RunCandidate(CandidateUninstaller candidate)
     {
+        if (!MutationGuard.CanWrite(this)) return;
         var target = CaptureTarget();
         if (!Confirm($"文件名看起来像卸载程序，但 WinKit 无法验证它属于「{target.Name}」。仅在信任来源时运行：\n\n{candidate.FilePath}"))
             return;
 
-        if (Native.OpenPath(candidate.FilePath, workingDirectory: candidate.Folder))
+        if (!CanChangeTarget || !MutationGuard.CanWrite(this)) return;
+        IsBusy = true;
+        try
         {
-            _status($"已打开候选卸载器：{candidate.Name}");
-            NotifySoftwareState(() => UninstallerLaunched?.Invoke(null));
+            _setGlobalBusy?.Invoke(true);
+            if (Native.OpenPath(candidate.FilePath, workingDirectory: candidate.Folder))
+            {
+                _status($"已打开候选卸载器：{candidate.Name}");
+                NotifySoftwareState(() => UninstallerLaunched?.Invoke(null));
+            }
+            else
+                CleanupFeedback = $"无法打开卸载器：{candidate.FilePath}";
         }
-        else
-            CleanupFeedback = $"无法打开卸载器：{candidate.FilePath}";
+        finally
+        {
+            IsBusy = false;
+            _setGlobalBusy?.Invoke(false);
+        }
     }
 
     private void NotifySoftwareState(Action notify)
@@ -562,7 +582,7 @@ public sealed class UninstallCenterViewModel : ObservableObject
 
     private async void CleanSelected()
     {
-        if (!CanChangeTarget) return;
+        if (!CanChangeTarget || !MutationGuard.CanWrite(this)) return;
         var target = CaptureTarget();
         var selected = target.Residuals.Where(IsSelectedForCleanup).ToArray();
         if (selected.Length == 0) return;
@@ -586,7 +606,7 @@ public sealed class UninstallCenterViewModel : ObservableObject
         var failures = new List<string>();
         try
         {
-            if (!Confirm(message.ToString())) return;
+            if (!Confirm(message.ToString()) || !MutationGuard.CanWrite(this)) return;
             confirmed = true;
             _setGlobalBusy?.Invoke(true);
             CleanupFeedback = $"正在处理「{target.Name}」的 {selected.Length} 个所选项目…";
@@ -778,7 +798,7 @@ public sealed class UninstallCenterViewModel : ObservableObject
 
     private async void RecycleTargetFolder()
     {
-        if (!CanChangeTarget || _folderAtSelection is not { } expected) return;
+        if (!CanChangeTarget || !MutationGuard.CanWrite(this) || _folderAtSelection is not { } expected) return;
         var target = CaptureTarget();
         IsBusy = true;
         var confirmed = false;
@@ -802,6 +822,7 @@ public sealed class UninstallCenterViewModel : ObservableObject
                 return;
             }
 
+            if (!MutationGuard.CanWrite(this)) return;
             confirmed = true;
             _setGlobalBusy?.Invoke(true);
             CleanupFeedback = "正在准备将文件夹移入回收站…";

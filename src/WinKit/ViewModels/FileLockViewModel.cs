@@ -196,15 +196,15 @@ public sealed class FileLockViewModel : ObservableObject, IModule
 
     private async Task EndProcessesAsync(IReadOnlyList<FileLocker> targets)
     {
-        if (IsBusy || !HasCurrentResults || targets.Any(t => !Lockers.Contains(t) || !IsKillable(t))) return;
+        if (!MutationGuard.CanWrite(this) || IsBusy || !HasCurrentResults || targets.Any(t => !Lockers.Contains(t) || !IsKillable(t))) return;
         var path = QueriedPath;
         var version = _pathVersion;
         var confirm = MessageBox.Show(
             $"已查询路径：{path}\n\n将结束 {targets.Count} 个占用进程：\n\n• " +
             string.Join("\n• ", targets.Select(t => $"{t.ProcessName} (PID {t.ProcessId})")) +
-            "\n\n这些进程里未保存的数据会丢失，应用或服务可能中断。确定继续吗？",
+            "\n\n仅结束以上进程，不包含子进程。未保存的数据可能丢失，应用或服务可能中断。此操作不可撤销。确定继续吗？",
             "结束占用进程", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
-        if (confirm != MessageBoxResult.OK || IsBusy || version != _pathVersion) return;
+        if (confirm != MessageBoxResult.OK || !MutationGuard.CanWrite(this) || IsBusy || version != _pathVersion) return;
 
         IsBusy = true;
         SetError("");
