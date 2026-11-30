@@ -13,6 +13,7 @@ public sealed class FileAssocItem
     public string Command { get; init; } = "";
     public string IconPath { get; init; } = "";
     public HiveKind Hive { get; init; }
+    public HiveKind DefinitionHive { get; init; }
     public bool IsUserChoice { get; init; }
     public bool IsSystemDefault { get; init; }
     public string SourceText => IsUserChoice ? "用户指定" : Hive == HiveKind.CurrentUser ? "当前用户" : "系统默认";
@@ -45,8 +46,8 @@ public sealed class FileAssocService
         var list = new List<FileAssocItem>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        // 从「设置 → 默认应用」的登记处枚举，覆盖面比遍历 Classes 更贴近用户认知
-        var extSet = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        // Include UserChoice-only extensions as well as Classes registrations.
+        var extSet = new SortedSet<string>(Reg.SubKeyNames(RegPath.Hkcu(UserChoiceRoot)).Where(ext => ext.StartsWith('.')), StringComparer.OrdinalIgnoreCase);
 
         foreach (var hive in new[] { HiveKind.CurrentUser, HiveKind.LocalMachine })
         {
@@ -64,17 +65,14 @@ public sealed class FileAssocService
             var (progId, isUserChoice, hive) = ResolveProgId(ext);
             if (string.IsNullOrWhiteSpace(progId)) continue;
 
-            var progIdPath = RegPath.Of(hive, $@"{ClassesRoot}\{progId}");
-            var friendly = Reg.GetString(progIdPath, "") ?? "";
-            var command = Reg.GetString(RegPath.Of(hive, $@"{ClassesRoot}\{progId}\shell\open\command"), "") ?? "";
-            var icon = Reg.GetString(RegPath.Of(hive, $@"{ClassesRoot}\{progId}\DefaultIcon"), "") ?? "";
+            // UserChoice selects a ProgID; its definition independently follows Classes user/machine precedence.
+            var (friendly, _) = ReadDefinition(progId, "", "");
+            var (command, definitionHive) = ReadDefinition(progId, @"shell\open\command", "");
+            var (icon, _) = ReadDefinition(progId, "DefaultIcon", "");
 
             // 有些系统应用把友好名放在 Application 子键下
             if (string.IsNullOrWhiteSpace(friendly))
-                friendly = Reg.GetString(RegPath.Of(hive, $@"{ClassesRoot}\{progId}\Application"), "ApplicationName") ?? "";
-
-            var exe = ContextMenuService.ExtractExecutable(command);
-            var exeMissing = !string.IsNullOrWhiteSpace(exe) && !File.Exists(Environment.ExpandEnvironmentVariables(exe));
+                (friendly, _) = ReadDefinition(progId, "Application", "ApplicationName");
 
             list.Add(new FileAssocItem
             {
@@ -84,12 +82,27 @@ public sealed class FileAssocService
                 Command = command,
                 IconPath = icon,
                 Hive = hive,
+                DefinitionHive = definitionHive,
                 IsUserChoice = isUserChoice,
                 IsSystemDefault = hive == HiveKind.LocalMachine
             });
         }
 
         return list.OrderBy(i => i.Extension, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    private static (string Value, HiveKind Hive) ReadDefinition(string progId, string suffix, string valueName)
+    {
+        var path = $@"{ClassesRoot}\{progId}" + (suffix.Length == 0 ? "" : "\\" + suffix);
+        foreach (var hive in new[] { HiveKind.CurrentUser, HiveKind.LocalMachine })
+        {
+            var (key, status) = Reg.TryOpen(RegPath.Of(hive, path), false);
+            using var handle = key;
+            // An unreadable user override must not be presented as a machine fallback.
+            if (status == Reg.OpenStatus.Denied) return ("", hive);
+            if (handle?.GetValue(valueName) is string value) return (value, hive);
+        }
+        return ("", HiveKind.CurrentUser);
     }
 
     private static (string ProgId, bool IsUserChoice, HiveKind Hive) ResolveProgId(string ext)
@@ -127,9 +140,9 @@ public sealed class FileAssocService
                 ? "ms-settings:defaultapps"
                 : $"ms-settings:defaultapps?registeredAppUser={Uri.EscapeDataString(extension)}";
 
-            Native.OpenPath(target);
-
-            return (true, "已打开系统默认应用设置");
+            return Native.OpenPath(target)
+                ? (true, "已打开系统默认应用设置")
+                : (false, "无法打开系统默认应用设置，请在 Windows 设置中手动打开“默认应用”。");
         }
         catch (Exception ex)
         {
@@ -223,15 +236,14 @@ public sealed class FileAssocService
         if (choiceStatus == Reg.OpenStatus.Denied) return false;
         var (extensionKey, extensionStatus) = Reg.TryOpen(RegPath.Hkcu($@"{ClassesRoot}\{item.Extension}"), false);
         using var extensionHandle = extensionKey;
-        var (commandKey, commandStatus) = Reg.TryOpen(RegPath.Hkcu($@"{ClassesRoot}\{item.ProgId}\shell\open\command"), false);
-        using var commandHandle = commandKey;
-        if (extensionStatus != Reg.OpenStatus.Ok || commandStatus != Reg.OpenStatus.Ok) return false;
+        if (extensionStatus != Reg.OpenStatus.Ok) return false;
         try
         {
             var choice = choiceHandle?.GetValue("ProgId");
             if (choice is not null && (choice is not string choiceId || !string.IsNullOrWhiteSpace(choiceId))) return false;
+            var (command, definitionHive) = ReadDefinition(item.ProgId, @"shell\open\command", "");
             return extensionHandle?.GetValue("") is string current && string.Equals(current, item.ProgId, StringComparison.Ordinal)
-                && commandHandle?.GetValue("") is string command && string.Equals(command, item.Command, StringComparison.Ordinal)
+                && definitionHive == item.DefinitionHive && string.Equals(command, item.Command, StringComparison.Ordinal)
                 && IsExecutableMissing(ContextMenuService.ExtractExecutable(command)) == true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException) { return false; }

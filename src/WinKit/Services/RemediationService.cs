@@ -32,6 +32,7 @@ public sealed class RemediationService
     }
     public bool IsAdministrator => _isAdministrator();
     public IReadOnlyList<RemediationRecoveryRecord> LoadRecoveries() => _store.Load();
+    public RemediationRecoveryRead LoadRecoveryReport() => _store.LoadWithDiagnostics();
     private static bool IsElevated()
     {
         if (!OperatingSystem.IsWindows()) return false;

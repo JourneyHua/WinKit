@@ -1,857 +1,638 @@
-# WinKit 项目审查
+# WinKit 项目审查完成记录
 
-2026-11-30 · ux-principles-review · e244f84 · v1.15.0
+2026-12-01 · 本地 master · v1.17.0
 
-已完成当前工作区审查，并落实 17 组确定性修复。另列 45 项待审事项：5 项 P1、30 项 P2、10 项 P3。原有未提交修改已保留；没有自动合并其它分支。
+首轮 17 组确定性修复已保留，原待审 R01–R45 现已 **45/45 完成**。基线合并、实现、回归、文档与已核实输出清理均已完成；下文逐项列出处理机制与证据。完成不等于所有真实系统写入或发布路径均已实机验收，边界见文末。
 
-## 阅读范围
+## 交付与基线
 
-当前主工作区全部源码、界面、主题、探针入口和项目文档；不把缓存、生成二进制、其它工作树源码算成当前主程序。
+- 以 origin/master 的 `44e55b7`（v1.17.0）为基线，先用 `c7f4243` 保存原有工作，再以 `c62224f` 合并到本地 master，逐个解决冲突并保留双方安全边界。原有未提交修改未被覆盖；其它工作树未改动。
+- 最终 Release 构建 **0 警告、0 错误**；实际 DLL 的 WPF 集成 **890 项通过、0 失败、0 绑定错误**，15 条布局记录，用户设置哈希前后相同。
+- 已移除 65 个核实后的本地副本/缓存文件，逻辑长度合计 **1,069,643,198 字节（约 1,020.1 MiB）**；保留唯一包、更新夹具、原始失败日志、补丁和其它工作树。
+- R22 采用关闭自动回收的安全收口；R19/R24/R42 对无法可靠判断的数据保留未知，避免以推测替代结果。
 
-| 范围 | 覆盖 |
+## 阅读与处理覆盖
+
+以已合并的 master 为交付基线，保留原有修改及 v1.17.0 安全边界，完成首轮 17 组修复与 R01–R45 全部处理。当前主工作区源码、视图、主题、相关探针、脚本、文档和输出用途均已核对；其它工作树及生成二进制单独保留。
+
+| 范围 | 当前覆盖 |
 | --- | --- |
-| Services | 81 个 C# 文件 |
+| Services | 83 个 C# 文件（含子目录） |
 | ViewModels | 32 个 C# 文件 |
 | Views | 65 个文件：31 组 XAML/behind 与 3 个通用对话框 |
-| Core | 8 个 C# 文件 |
-| 应用入口 | 4 个顶层 C#、App/MainWindow XAML、3 个主题、manifest 与 csproj |
-| 构建与验证 | 16 个 C# Probe 项目、StartupProbe、19 个 PowerShell 脚本、构建脚本、4 个 CI 工作流、根文档及相关探针说明 |
+| Core | 9 个 C# 文件 |
+| 应用入口 | 4 个顶层 C#、App/MainWindow XAML、3 个主题、manifest 与项目配置 |
+| 构建与验证 | 22 个 C# Probe 项目；StartupProbe、WorkspaceCleanupProbe、构建脚本、CI 工作流及对应说明 |
 
-本文的“全部”指当前项目源码、界面、相关脚本、项目配置与文档；生成二进制、构建缓存和其它工作树不作为本分支源码。静态阅读和隔离回归无法证明所有真实机器路径都正确。
+生成二进制、缓存和其它工作树不冒充当前源码；22 个 Probe 项目已核对入口和用途，不表示所有探针均在最终提交上重新运行。
 
-## 已修复
+## R01–R45 完成清单
+
+原优先级保留用于追溯；各条状态均为“已完成”。
+
+### R01 · 确认后续工作的主分支基线
+
+**已完成 · 原 P1 · 基线与交付**
+
+已将 v1.17.0 的 origin/master（44e55b7）作为基线，保留原有修改提交 c7f4243，再以 c62224f 合并到本地 master；逐个解决冲突并保留双方的安全边界。
+
+验证：已核对合并父节点、分支和版本，合并及最终源码均完成 Release 构建。
+
+位置：[README.md](<README.md>)。
+
+### R02 · 体检中的“不存在”证明不足，可能误删有效登记
+
+**已完成 · 原 P1 · 注册表与恢复**
+
+缺失判断保留存在/缺失/未知三态；裸命令和不确定模块保持未知。CLSID 必须核对全部服务器、激活元数据及父级指纹，只删除已确认失效的服务器子键，变化或不可读即拒绝。
+
+验证：RegistryRemainingProbe：21 项覆盖兄弟服务器、元数据、父级指纹变化及跨 hive 上限；全部通过。
+
+位置：[RegistryAuditService.cs](<src/WinKit/Services/RegistryAuditService.cs>)；[RegistryCleanupSafety.cs](<src/WinKit/Services/RegistryCleanupSafety.cs>)。
+
+### R03 · 端口页仅凭旧 PID 结束进程
+
+**已完成 · 原 P1 · 进程与系统**
+
+端口动作沿用同一已核实进程句柄，核对 PID、启动时间、完整映像路径和当前端口归属，拒绝自身及未知身份，并等待已确认目标退出。
+
+验证：ReportProbe 13 项端口身份夹具和 ProcessProbe 的身份/终止保护夹具通过；没有结束真实业务进程。
+
+位置：[ProcessTargetIdentity.cs](<src/WinKit/Services/ProcessTargetIdentity.cs>)；[SystemTweakService.cs](<src/WinKit/Services/SystemTweakService.cs>)；[SystemTweakViewModel.cs](<src/WinKit/ViewModels/SystemTweakViewModel.cs>)。
+
+### R04 · winget 模糊名称匹配可能绑定错误软件
+
+**已完成 · 原 P1 · 应用与卸载**
+
+取消双向名称 Contains 绑定；只有已核实的软件源与准确 winget ID 可以合并身份，无法证明对应关系的条目独立展示。
+
+验证：AppDataProbe 通过 Git/GitHub Desktop 等名称碰撞及来源身份夹具。
+
+位置：[AppManagerService.cs](<src/WinKit/Services/AppManagerService.cs>)。
+
+### R05 · 通用命令执行器的超时不覆盖输出读取
+
+**已完成 · 原 P1 · 外部命令**
+
+总预算同时覆盖进程退出、两路输出读取和收尾；每路最多 256 Ki 字符，溢出或超时返回明确失败，等待与清理均有上限。同步调用链使用 ConfigureAwait(false)。
+
+验证：AppDataProbe 通过双流超限、超时、继承输出管道等夹具；8 秒子进程管道案例在约 1.4 秒返回。
+
+位置：[AppManagerService.cs](<src/WinKit/Services/AppManagerService.cs>)。
+
+### R06 · winget 普通非零退出被当作正常空结果
+
+**已完成 · 原 P2 · 应用与卸载**
+
+非零退出、未知状态和畸形输出保留错误及已有更新信息；只有明确成功的空结果才清空列表。
+
+验证：AppDataProbe 通过未知退出码、失败、畸形输出、明确空结果夹具。
+
+位置：[AppManagerService.cs](<src/WinKit/Services/AppManagerService.cs>)。
+
+### R07 · Scoop 的 cmd 启动契约需要验证
+
+**已完成 · 原 P2 · 应用与卸载**
+
+Scoop 改为定位并调用所选根下的已验证 scoop.ps1，经受控 PowerShell 编码命令执行；限定包名、动作及退出码，不直接用 UseShellExecute=false 启动 cmd。
+
+验证：AppDataProbe 通过命令编码、参数验证、启动失败和退出码夹具；未执行真实安装。
+
+位置：[ScoopService.cs](<src/WinKit/Services/ScoopService.cs>)；[AppManagerService.cs](<src/WinKit/Services/AppManagerService.cs>)。
+
+### R08 · Scoop 安装根与用户/全局范围没有完整进入身份
+
+**已完成 · 原 P2 · 应用与卸载**
+
+Scoop 身份包含根目录、用户/全局范围和包名，发现自定义 SCOOP/SCOOP_GLOBAL，动作显式传入对应范围与环境。
+
+验证：AppDataProbe 通过多根、全局/用户、同名包及范围选择夹具。
+
+位置：[ScoopService.cs](<src/WinKit/Services/ScoopService.cs>)；[AppManagerViewModel.cs](<src/WinKit/ViewModels/AppManagerViewModel.cs>)。
+
+### R09 · 安装/更新失败后的自动降级可能改变用户动作
+
+**已完成 · 原 P2 · 应用与卸载**
+
+软件安装和更新以成功退出码为准；失败不会因为输出中出现成功词就视为完成，也不自动从更新改为安装或启动交互降级。
+
+验证：AppDataProbe 通过非零成功词、升级失败、启动失败和不降级夹具。
+
+位置：[AppManagerService.cs](<src/WinKit/Services/AppManagerService.cs>)；[RuntimeCheckService.cs](<src/WinKit/Services/RuntimeCheckService.cs>)；[SystemToolCatalogService.cs](<src/WinKit/Services/SystemToolCatalogService.cs>)。
+
+### R10 · 动态命令参数和软件源承诺不一致
+
+**已完成 · 原 P2 · 应用与卸载**
+
+动态 winget 调用使用 ArgumentList 独立编码参数，并显式指定 --source winget，使界面来源承诺与执行一致。
+
+验证：AppDataProbe 检查实际 ProcessStartInfo 参数边界、特殊字符及来源参数。
+
+位置：[AppManagerService.cs](<src/WinKit/Services/AppManagerService.cs>)；[RuntimeCheckService.cs](<src/WinKit/Services/RuntimeCheckService.cs>)；[SystemToolCatalogService.cs](<src/WinKit/Services/SystemToolCatalogService.cs>)。
+
+### R11 · 卸载检查把拒绝读取视为登记消失
+
+**已完成 · 原 P2 · 注册表与恢复**
+
+卸载后确认改用三态检查；拒绝访问保留为未知，只有明确不存在才能声称登记已移除。
+
+验证：AppDataProbe 通过存在、缺失、拒绝读取三态及 UI 状态夹具。
+
+位置：[AppManagerService.cs](<src/WinKit/Services/AppManagerService.cs>)；[AppManagerViewModel.cs](<src/WinKit/ViewModels/AppManagerViewModel.cs>)。
+
+### R12 · Windows App Runtime 架构标签可能不准确
+
+**已完成 · 原 P2 · 应用与卸载**
+
+Windows App Runtime 按体系结构和包族识别，x64 结果只由对应架构证据生成。
+
+验证：AppDataProbe 通过 x86/x64/ARM64 与包族混合夹具。
+
+位置：[RuntimeCheckService.cs](<src/WinKit/Services/RuntimeCheckService.cs>)。
+
+### R13 · 打开工具或系统页面失败仍显示成功
+
+**已完成 · 原 P2 · 交互反馈**
+
+工具、文件关联和系统页面使用实际启动结果；返回 false 或抛错会显示失败，只有成功启动才更新成功状态。
+
+验证：AppDataProbe、RegistryRemainingProbe 的启动器成功/失败夹具及 ReportProbe 对应检查通过。
+
+位置：[SystemToolCatalogService.cs](<src/WinKit/Services/SystemToolCatalogService.cs>)；[FileAssocService.cs](<src/WinKit/Services/FileAssocService.cs>)；[SystemTweakViewModel.cs](<src/WinKit/ViewModels/SystemTweakViewModel.cs>)。
+
+### R14 · 磁盘读取失败可能让低空间告警错误解除
+
+**已完成 · 原 P2 · 监测与诊断**
+
+磁盘样本带稳定卷身份和可用状态；缺失、不可读或换卷保持旧告警为证据过期，只有同一卷的新鲜健康样本才能解除。
+
+验证：MonitorProbe 新增六类未知、同卷换挂载点和健康恢复夹具通过；未拔盘或改变真实卷权限。
+
+位置：[MonitoringModels.cs](<src/WinKit/Services/Monitoring/MonitoringModels.cs>)；[MonitoringWindowsCollector.cs](<src/WinKit/Services/Monitoring/MonitoringWindowsCollector.cs>)；[AnomalyRuleEngine.cs](<src/WinKit/Services/Anomaly/AnomalyRuleEngine.cs>)。
+
+### R15 · 单个恢复记录损坏会隐藏其余有效记录
+
+**已完成 · 原 P2 · 监测与诊断**
+
+恢复记录逐文件隔离，校验文件名、内部 ID、枚举、时间和字段；坏记录跳过计数并显示读取摘要，保留原件及其它有效记录。设定记录数和单文件大小上限。
+
+验证：RemediationProbe 用真实读取器和替身加密器验证 2 有效+7 异常记录、排序、摘要和原件保留；未操作用户恢复记录。
+
+位置：[RemediationStorage.cs](<src/WinKit/Services/RemediationStorage.cs>)；[SecurityActionsViewModel.cs](<src/WinKit/ViewModels/SecurityActionsViewModel.cs>)；[SecurityActionsView.xaml](<src/WinKit/Views/SecurityActionsView.xaml>)。
+
+### R16 · 历史告警列表丢失事件状态和事件时间
+
+**已完成 · 原 P2 · 监测与诊断**
+
+历史保留事件时间、Observed/Resolved 状态与告警内容，按事件时间排序；界面独立展示事件时间及状态。
+
+验证：MonitorProbe 通过旧 LastSeen、较晚解除事件的顺序/中文状态夹具；界面流程列入最终 Integration。
+
+位置：[DiagnosticHistoryStore.cs](<src/WinKit/Services/DiagnosticHistory/DiagnosticHistoryStore.cs>)；[DiagnosticsViewModel.cs](<src/WinKit/ViewModels/DiagnosticsViewModel.cs>)；[DiagnosticsView.xaml](<src/WinKit/Views/DiagnosticsView.xaml>)。
+
+### R17 · 历史导出长时间持有监测共享锁
+
+**已完成 · 原 P2 · 性能**
+
+共享锁仅用于获取分段句柄和固定读取长度；解密、脱敏和输出移到锁外。导出设 30 秒、10 万记录、1024 分段、256 MiB 输入等预算，超限明确报告部分结果，失败清理本次部分输出。
+
+验证：MonitorProbe 通过受阻解密期间并发追加/清空、稳定快照、记录/字节/时间上限以及取消和部分文件清理。
+
+位置：[DiagnosticHistoryStore.cs](<src/WinKit/Services/DiagnosticHistory/DiagnosticHistoryStore.cs>)；[DiagnosticsViewModel.cs](<src/WinKit/ViewModels/DiagnosticsViewModel.cs>)。
+
+### R18 · 历史解密后的内部记录仍缺少结构校验
+
+**已完成 · 原 P2 · 监测与诊断**
+
+解密后继续校验内外时间、Alert/State、枚举、字符串、证据和嵌套 Detail 集合；坏行及超大/不可读分段计数跳过并继续读取。读取和导出共享校验。
+
+验证：MonitorProbe 通过 10 类坏 Alert、17 类坏 Detail、超大分段与有效后续记录；输出保留跳过数量。
+
+位置：[DiagnosticHistoryStore.cs](<src/WinKit/Services/DiagnosticHistory/DiagnosticHistoryStore.cs>)。
+
+### R19 · 系统还原启用状态缺少明确证据
+
+**已完成 · 原 P2 · 系统状态**
+
+还原点列表、全局策略、配置和分卷保护状态分开表示；缺少注册表值不再证明已启用，无法取得卷状态或 WMI 结果时显示未知及原因。
+
+验证：ResultsProbe 新文件安全夹具及 Integration 的还原状态 UI 检查覆盖未知、部分失败和已知结果。
+
+位置：[SystemRestoreService.cs](<src/WinKit/Services/SystemRestoreService.cs>)；[SystemRestoreViewModel.cs](<src/WinKit/ViewModels/SystemRestoreViewModel.cs>)。
+
+### R20 · 目录比较缺少扫描覆盖度
+
+**已完成 · 原 P2 · 文件分析**
+
+目录比较返回已扫描/跳过/失败范围与原因；重解析点、系统项和不可访问项不再静默消失，覆盖不完整时明确说明结论范围。
+
+验证：ResultsProbe 覆盖重解析点、不可读/排除项和比较结果；Integration 核对覆盖提示及旧结果清除。
+
+位置：[DiffService.cs](<src/WinKit/Services/DiffService.cs>)；[DiffViewModel.cs](<src/WinKit/ViewModels/DiffViewModel.cs>)。
+
+### R21 · 清理扫描丢失跳过数量
+
+**已完成 · 原 P2 · 文件与系统**
+
+清理扫描结果带跳过、失败计数及原因，界面保留读取问题；未知大小不伪装为成功扫描得到 0 字节。
+
+验证：ResultsProbe 和 Integration 核对部分扫描、错误原因、覆盖提示与失败结果。
+
+位置：[SystemCleanService.cs](<src/WinKit/Services/SystemCleanService.cs>)；[SystemCleanViewModel.cs](<src/WinKit/ViewModels/SystemCleanViewModel.cs>)；[SystemCleanView.xaml](<src/WinKit/Views/SystemCleanView.xaml>)。
+
+### R22 · 重复文件校验与回收之间仍有竞争窗口
+
+**已完成 · 原 P2 · 文件分析**
+
+关闭不能保证文件身份连续性的自动回收：服务入口明确拒绝，重复文件与大文件界面禁用回收并解释原因，保留定位和人工检查能力。
+
+验证：ResultsProbe 验证匹配/变化/锁定/别名等情况下均不回收；Integration 直接调用三个动作入口，在三种宿主状态下核对真实文件、结果、忙碌状态和窗口数均保持。
+
+位置：[DuplicateFinderService.cs](<src/WinKit/Services/DuplicateFinderService.cs>)；[DuplicateViewModel.cs](<src/WinKit/ViewModels/DuplicateViewModel.cs>)；[SystemCleanViewModel.cs](<src/WinKit/ViewModels/SystemCleanViewModel.cs>)；[CleanupMutationGuardFixture.cs](<tools/IntegrationProbe/CleanupMutationGuardFixture.cs>)。
+
+### R23 · 硬链接会夸大可节省空间
+
+**已完成 · 原 P2 · 文件分析**
+
+按卷序列号和完整 128 位 File ID 去除同一物理文件的路径别名；无法证明物理身份时保持保守估计，硬链接不重复计入可节省空间。
+
+验证：ResultsProbe 创建专用真实硬链接和 junction 验证去重、别名排除与估算边界。
+
+位置：[DuplicateFinderService.cs](<src/WinKit/Services/DuplicateFinderService.cs>)。
+
+### R24 · 厂商 SMART 属性的寿命百分比仍有假设
+
+**已完成 · 原 P2 · 磁盘健康**
+
+缺少可靠厂商/型号解释时不把 ATA 厂商归一化值换算成剩余寿命百分比，保留原始属性和未知状态。
+
+验证：ResultsProbe 验证厂商属性未知、标准 NVMe 指标及缺失数据，不依赖主机实际 SMART。
+
+位置：[SmartAttributeService.cs](<src/WinKit/Services/SmartAttributeService.cs>)。
+
+### R25 · 事件先截取前十组可能漏掉低频严重故障
+
+**已完成 · 原 P2 · 系统报告**
+
+评分与严重事件计数使用全部分组，完成汇总后才限制展示前十组，低频严重事件仍影响结果。
+
+验证：ReportProbe 18 项全分组评分夹具通过，包括严重故障位于第十一组以后。
+
+位置：[HealthReportService.cs](<src/WinKit/Services/HealthReportService.cs>)。
+
+### R26 · 健康报告的取消不覆盖单项同步采集
+
+**已完成 · 原 P2 · 性能**
+
+同步采集改由固定来源白名单的独立只读工作进程执行，每项 8 秒并限制输出；取消、超时或溢出终止并等待本次工作进程，不留下无期限等待任务。入口在产品正常启动副作用之前分流。
+
+验证：ReportProbe 27 项工作进程预算夹具、6/6 专用子进程确认退出；ProcessProbe 保护检查通过。
+
+位置：[HealthReportService.cs](<src/WinKit/Services/HealthReportService.cs>)；[App.xaml.cs](<src/WinKit/App.xaml.cs>)；[SystemOverviewService.cs](<src/WinKit/Services/SystemOverviewService.cs>)。
+
+### R27 · COM 历史回退不保证离线或按时返回
+
+**已完成 · 原 P2 · Windows 更新**
+
+COM 搜索回退显式设置并读回 Online=false，历史读取也走有预算的只读工作进程，失败显示原因而不无限等待。
+
+验证：ReportProbe 4 项替身 COM 夹具及工作进程超时/取消夹具通过。
+
+位置：[WindowsUpdateService.cs](<src/WinKit/Services/WindowsUpdateService.cs>)；[WindowsUpdateViewModel.cs](<src/WinKit/ViewModels/WindowsUpdateViewModel.cs>)。
+
+### R28 · 服务页加载中切换任务子页会丢失加载请求
+
+**已完成 · 原 P2 · 交互反馈**
+
+加载时的子页请求排队合并，完成后优先加载当前选择；串行加载，成功空结果与未加载区分并正确缓存。
+
+验证：RegistryRemainingProbe 4 项覆盖忙碌切页、继续排队、合并及缓存复用。
+
+位置：[StartupServiceViewModel.cs](<src/WinKit/ViewModels/StartupServiceViewModel.cs>)。
+
+### R29 · 启动服务管理器仍会把查询失败当已停止
+
+**已完成 · 原 P2 · 系统状态**
+
+服务状态包含 Unknown 和 pending；严格解析字段、唯一服务、数字与状态符号。命令提交后重新查询确认，失败、矛盾或仍 pending 都不当作已停止/已完成。
+
+验证：RegistryRemainingProbe 12 项覆盖简繁字段、伪字段、重复/冲突、查询失败、pending 和最终状态确认。
+
+位置：[StartupServiceManager.cs](<src/WinKit/Services/StartupServiceManager.cs>)；[StartupServiceView.xaml](<src/WinKit/Views/StartupServiceView.xaml>)。
+
+### R30 · 默认关联的选择来源与 ProgID 定义来源混在一起
+
+**已完成 · 原 P2 · 资源管理器**
+
+扩展名选择来源与 ProgID 定义来源分开；逐值执行 HKCU 优先/HKLM 回退，不可读用户覆盖不回退。清理前重新解析当前定义，新增用户覆盖会拒绝旧确认。
+
+验证：RegistryRemainingProbe 8 项覆盖 UserChoice-only、逐值回退、拒绝读取和确认后新增 HKCU 覆盖。
+
+位置：[FileAssocService.cs](<src/WinKit/Services/FileAssocService.cs>)。
+
+### R31 · 此电脑节点按显示名去重会合并不同身份
+
+**已完成 · 原 P2 · 资源管理器**
+
+此电脑节点按 CLSID 去重，保留显示名相同但身份不同的节点和隐藏备份。
+
+验证：RegistryRemainingProbe 2 项同名不同 CLSID/隐藏备份夹具通过。
+
+位置：[ThisPcService.cs](<src/WinKit/Services/ThisPcService.cs>)。
+
+### R32 · 策略扫描仍未在达到上限后停止全部遍历
+
+**已完成 · 原 P2 · 性能**
+
+键和值共用跨 hive 的 3000 项总预算，耗尽后停止所有遍历并显示截断；深度边界同样受控。
+
+验证：RegistryRemainingProbe 6 项验证值上限、空树预算、跨 hive、深度、停止遍历及提示。
+
+位置：[RegistryAuditService.cs](<src/WinKit/Services/RegistryAuditService.cs>)。
+
+### R33 · 打包脚本等待 GUI 没有截止时间
+
+**已完成 · 原 P2 · 基线与交付**
+
+打包 GUI 检查默认 90 秒，可限定 1–600 秒；保留原进程句柄并核对 PID、创建时间和映像路径后才停止，最多等待 5 秒退出，失败日志与输出留存。
+
+验证：Test-BoundedProcess：正常、非零退出、超时 3 场景及 20 项身份保护检查通过。
+
+位置：[build-variants.ps1](<build-variants.ps1>)；[Invoke-BoundedProcess.ps1](<tools/StartupProbe/Invoke-BoundedProcess.ps1>)。
+
+### R34 · 恢复文件时直接覆盖目标，未使用原子替换
+
+**已完成 · 原 P2 · 注册表与恢复**
+
+恢复先验证全部负载，在同目录创建专用临时文件并完整写入 Flush(true)，已有目标使用 File.Replace，新目标无覆盖移动；拒绝无法保证语义的重解析点、硬链接、多数据流、EFS 等目标并清理本次临时文件。
+
+验证：RecoveryChecks 17 项通过：原子替换、ACL/创建时间、ADS、共享冲突、只读/多链接/目录拒绝、坏负载和临时文件清理。
+
+位置：[Snapshots.cs](<src/WinKit/Core/Snapshots.cs>)；[RecoveryChecks.cs](<tools/Probe/RecoveryChecks.cs>)。
+
+### R35 · 备份目录读取失败与空目录无法区分
+
+**已完成 · 原 P2 · 注册表与恢复**
+
+备份列表返回目录级和逐文件读取问题；只有明确缺失目录才是空列表，坏条目具名显示且保留有效行，成功刷新清除旧错误。
+
+验证：核心夹具及 Integration 的 4 项备份读取检查覆盖目录异常、有效+损坏混合列表、原件保留和刷新恢复。
+
+位置：[Snapshots.cs](<src/WinKit/Core/Snapshots.cs>)；[BackupViewModel.cs](<src/WinKit/ViewModels/BackupViewModel.cs>)；[BackupReadFixture.cs](<tools/IntegrationProbe/BackupReadFixture.cs>)。
+
+### R36 · 未来时间戳会长时间抑制自动检查
+
+**已完成 · 原 P3 · 应用更新**
+
+未来时间超过 5 分钟时，在锁内把检查基线修复为当前 UTC 并允许一次恢复；较小钟差继续节流，之后遵守 24 小时间隔。
+
+验证：UpdateProbe 偏好夹具通过小钟差、未来跳变、一次恢复及后续节流。
+
+位置：[AppUpdatePreferences.cs](<src/WinKit/Services/AppUpdatePreferences.cs>)。
+
+### R37 · 偏好文件锁冲突没有短暂重试
+
+**已完成 · 原 P3 · 应用更新**
+
+仅针对共享/锁冲突执行 10–50 ms 退避，总等待上限 1 秒；获得锁后重读并只更新目标字段，不删除锁文件或覆盖其它并发修改。
+
+验证：UpdateProbe 偏好 3 组、58 项断言覆盖争用、上限、非锁错误及并发字段保留。
+
+位置：[AppUpdatePreferences.cs](<src/WinKit/Services/AppUpdatePreferences.cs>)；[PreferenceFixtures.cs](<tools/UpdateProbe/PreferenceFixtures.cs>)。
+
+### R38 · 改变去重筛选条件后旧结果没有过期标记
+
+**已完成 · 原 P3 · 文件分析**
+
+去重最小体积或隐藏项条件变化会清除旧结果并提示重新扫描，繁忙时不接受范围变化，防止旧结果继续被当作当前范围。
+
+验证：Integration 覆盖两个筛选条件变化后的结果、状态和命令失效。
+
+位置：[DuplicateViewModel.cs](<src/WinKit/ViewModels/DuplicateViewModel.cs>)。
+
+### R39 · 自定义开发路径/目标配置缺少完整语义验证
+
+**已完成 · 原 P3 · 环境变量**
+
+开发路径与目标配置校验 null 项、重复 ID、必要字段和语义，错误向界面传播并保留原始文件，不用默认值覆盖损坏输入。
+
+验证：EnvironmentProbe 153 项完整回归通过，包含新增非法配置、原始字节保留和可见错误夹具。
+
+位置：[DevelopmentPathRegistry.cs](<src/WinKit/Services/Development/DevelopmentPathRegistry.cs>)；[EnvironmentTargetService.cs](<src/WinKit/Services/Development/EnvironmentTargetService.cs>)；[DevelopmentCommandRunner.cs](<src/WinKit/Services/Development/DevelopmentCommandRunner.cs>)。
+
+### R40 · 版本按字符串排序会选错最新版
+
+**已完成 · 原 P3 · 应用与卸载**
+
+版本按数值段和预发布语义比较，避免 8.0.9 排在 8.0.10 之前；未知格式保守处理。
+
+验证：AppDataProbe 通过数值段、稳定版/预发布与架构组合夹具。
+
+位置：[RuntimeCheckService.cs](<src/WinKit/Services/RuntimeCheckService.cs>)。
+
+### R41 · 配置导出对“覆盖”的 UI 承诺不一致
+
+**已完成 · 原 P3 · 交互反馈**
+
+配置导出明确为另存新备份，使用唯一默认名并提示选择未存在路径；底层仍以 CreateNew 防止竞态覆盖已有文件。
+
+验证：EnvironmentProbe 的配置导出与保留已有文件回归通过；实际保存对话框由界面代码读回确认。
+
+位置：[EnvironmentManagerViewModel.cs](<src/WinKit/ViewModels/EnvironmentManagerViewModel.cs>)；[DevelopmentAgentConfigService.cs](<src/WinKit/Services/Development/DevelopmentAgentConfigService.cs>)。
+
+### R42 · 采集覆盖不足时仍可能得到 100/A
+
+**已完成 · 原 P3 · 系统报告**
+
+报告覆盖不完整时分数为 null、等级为“未完成”，UI/JSON/Markdown 同步表达未知；概览的缺失计数也不当作零或健康。
+
+验证：ReportProbe 覆盖缺项、未知、完整评分及序列化/Markdown 语义；Integration 核对错误页面和概览。
+
+位置：[HealthReportService.cs](<src/WinKit/Services/HealthReportService.cs>)；[SystemOverviewService.cs](<src/WinKit/Services/SystemOverviewService.cs>)；[ReportViewModel.cs](<src/WinKit/ViewModels/ReportViewModel.cs>)。
+
+### R43 · 基础自检异常时部分测试夹具可能遗留
+
+**已完成 · 原 P3 · 探针与文档**
+
+基础自检把 GUID 注册表键、两个 Classes 视图、快捷方式、备份和工作目录放入独立 finally 清理步骤；单项清理失败不阻断后续，错误可见并返回失败。
+
+验证：--selftest-cleanup-selftest 的七个受控异常阶段和清理异常案例通过；完整 --selftest 通过且无跳过。
+
+位置：[Program.cs](<tools/Probe/Program.cs>)。
+
+### R44 · 三个无调用辅助方法值得统一移除或补合同
+
+**已完成 · 原 P3 · 冗余候选**
+
+移除无调用且合同不完整的 NotifyFolderChanged、DecodeOem、AtomicMove 及其独占 MoveFileEx 声明，避免留下误导入口。
+
+验证：全项目调用搜索无残留；主构建和核心回归通过，另经恢复/备份只读复核。
+
+位置：[Native.cs](<src/WinKit/Core/Native.cs>)；[Shortcuts.cs](<src/WinKit/Core/Shortcuts.cs>)；[AppUpdateInstallerNative.cs](<src/WinKit/Services/AppUpdateInstallerNative.cs>)。
+
+### R45 · 大型输出和零字节文件应按用途清理
+
+**已完成 · 原 P3 · 本地产物**
+
+建立默认仅盘点、精确文件路径和逐项哈希/时间/大小/链接/Git 核验的清理工具。实际删除 65 个旧输出文件，释放 1,069,643,198 字节逻辑长度；保留唯一包、更新夹具、证据、独立工作树及在用输出。
+
+验证：WorkspaceCleanupProbe 26/26；逐文件计划、前后盘点及 65 项全部 deleted 回执齐全，同哈希保留源复核。
+
+位置：[Clean-Workspace.ps1](<tools/Clean-Workspace.ps1>)；[applied-20261130.json](<.workbuddy/workspace-cleanup/applied-20261130.json>)；[README.md](<README.md>)。
+
+## 保留的首轮修复
 
 ### F01 · 防止合法但异常的 UI 配置导致启动失败
 
 读取时归一化 null 导航集合、未知枚举、无穷大或无效尺寸；保留合法多显示器负坐标，不在读取时重写配置。
 
-位置：[ThemeService.cs:63](<src/WinKit/Services/ThemeService.cs#L63>)；[UiSettingsChecks.cs:1](<tools/Probe/UiSettingsChecks.cs#L1>)。
+位置：[ThemeService.cs](<src/WinKit/Services/ThemeService.cs>)；[UiSettingsChecks.cs](<tools/Probe/UiSettingsChecks.cs>)。
 
 ### F02 · 修正表格密度与取消退出后的托盘行为
 
 行高改用动态资源，现有行即时响应 30/34 切换且不累积 Style.BasedOn 链；关闭被取消后及时复位显式退出标记。
 
-位置：[Controls.xaml:1](<src/WinKit/Themes/Controls.xaml#L1>)；[MainWindow.xaml.cs:1](<src/WinKit/MainWindow.xaml.cs#L1>)；[App.MotionSmoke.cs:76](<src/WinKit/App.MotionSmoke.cs#L76>)。
+位置：[Controls.xaml](<src/WinKit/Themes/Controls.xaml>)；[MainWindow.xaml.cs](<src/WinKit/MainWindow.xaml.cs>)；[App.MotionSmoke.cs](<src/WinKit/App.MotionSmoke.cs>)。
 
 ### F03 · 删除失败不再伪装成功
 
 Reg.DeleteValue 对无法打开的键明确抛错；注册表体检及卸载残留清理改用 DeleteTreeOrThrow；文件关联/CLSID 扫描在跨 hive 时也严格遵守总上限。
 
-位置：[Registry.cs:1](<src/WinKit/Core/Registry.cs#L1>)；[RegistryAuditService.cs:213](<src/WinKit/Services/RegistryAuditService.cs#L213>)；[AppManagerService.cs:603](<src/WinKit/Services/AppManagerService.cs#L603>)。
+位置：[Registry.cs](<src/WinKit/Core/Registry.cs>)；[RegistryAuditService.cs](<src/WinKit/Services/RegistryAuditService.cs>)；[AppManagerService.cs](<src/WinKit/Services/AppManagerService.cs>)。
 
 ### F04 · 保护读取失败或类型异常的 PATH
 
 拒绝把访问失败当成空 PATH 再覆盖；拒绝非文本值，正确释放读取句柄；托盘自启动设置也不会接管其它类型或其它程序的 Run 值。
 
-位置：[EnvironmentService.cs:88](<src/WinKit/Services/EnvironmentService.cs#L88>)；[ResidentSettingsService.cs:1](<src/WinKit/Services/ResidentSettingsService.cs#L1>)。
+位置：[EnvironmentService.cs](<src/WinKit/Services/EnvironmentService.cs>)；[ResidentSettingsService.cs](<src/WinKit/Services/ResidentSettingsService.cs>)。
 
 ### F05 · 修正卸载命令、目录归属和扫描深度
 
 支持有空格的未加引号 EXE 路径和完整路径 msiexec /I→/X；路径前缀按目录边界匹配；真正限制递归深度；HKCU App Paths 优先；明确说明 Scoop -p 会清理 persist。
 
-位置：[UninstallService.cs:88](<src/WinKit/Services/UninstallService.cs#L88>)；[InstalledSoftwareSnapshot.cs:147](<src/WinKit/Services/InstalledSoftwareSnapshot.cs#L147>)；[AppManagerViewModel.cs:703](<src/WinKit/ViewModels/AppManagerViewModel.cs#L703>)。
+位置：[UninstallService.cs](<src/WinKit/Services/UninstallService.cs>)；[InstalledSoftwareSnapshot.cs](<src/WinKit/Services/InstalledSoftwareSnapshot.cs>)；[AppManagerViewModel.cs](<src/WinKit/ViewModels/AppManagerViewModel.cs>)。
 
 ### F06 · 只有确认服务停止才允许继续删除
 
 sc query 必须成功且字段明确为 STOPPED；查询失败、STOP_PENDING、未知或矛盾输出均不能继续删除服务登记；新增 30 项纯查询输出夹具已通过。
 
-位置：[UninstallService.cs:162](<src/WinKit/Services/UninstallService.cs#L162>)；[UninstallCenterViewModel.cs:710](<src/WinKit/ViewModels/UninstallCenterViewModel.cs#L710>)。
+位置：[UninstallService.cs](<src/WinKit/Services/UninstallService.cs>)；[UninstallCenterViewModel.cs](<src/WinKit/ViewModels/UninstallCenterViewModel.cs>)。
 
 ### F07 · 保留操作失败和回滚失败两类错误
 
 右键菜单启用/禁用失败时恢复原模型与真实 WPF 复选框；即使通知回调也抛异常仍保留原操作错误和回滚错误，并在 finally 恢复回调；10 项真实绑定/异常夹具已通过。
 
-位置：[ContextMenuViewModel.cs:761](<src/WinKit/ViewModels/ContextMenuViewModel.cs#L761>)；[MenuModels.cs:96](<src/WinKit/Services/MenuModels.cs#L96>)；[tools/IntegrationProbe/Program.cs:242](<tools/IntegrationProbe/Program.cs#L242>)。
+位置：[ContextMenuViewModel.cs](<src/WinKit/ViewModels/ContextMenuViewModel.cs>)；[MenuModels.cs](<src/WinKit/Services/MenuModels.cs>)；[Program.cs](<tools/IntegrationProbe/Program.cs>)。
 
 ### F08 · 哈希失败不再被判为文件相同
 
 无法读取明确显示 Unreadable；比较和去重保留磁盘根路径，跳过 reparse 路径、响应取消，正确释放枚举器并完整读取文件；大小阈值拒绝 NaN/无穷大。
 
-位置：[DiffService.cs:1](<src/WinKit/Services/DiffService.cs#L1>)；[DuplicateFinderService.cs:1](<src/WinKit/Services/DuplicateFinderService.cs#L1>)；[DuplicateViewModel.cs:1](<src/WinKit/ViewModels/DuplicateViewModel.cs#L1>)。
+位置：[DiffService.cs](<src/WinKit/Services/DiffService.cs>)；[DuplicateFinderService.cs](<src/WinKit/Services/DuplicateFinderService.cs>)；[DuplicateViewModel.cs](<src/WinKit/ViewModels/DuplicateViewModel.cs>)。
 
 ### F09 · 停止按顺序猜测磁盘与 SMART 归属
 
 只接受唯一的序列号/PNP 身份匹配；无法匹配、缺失指标、未知健康状态与 255 磨损值不会再生成乐观结论；ATA 属性最多解析 30 个槽。
 
-位置：[DiskHealthService.cs:1](<src/WinKit/Services/DiskHealthService.cs#L1>)；[SmartAttributeService.cs:1](<src/WinKit/Services/SmartAttributeService.cs#L1>)；[SmartAttributeViewModel.cs:1](<src/WinKit/ViewModels/SmartAttributeViewModel.cs#L1>)。
+位置：[DiskHealthService.cs](<src/WinKit/Services/DiskHealthService.cs>)；[SmartAttributeService.cs](<src/WinKit/Services/SmartAttributeService.cs>)；[SmartAttributeViewModel.cs](<src/WinKit/ViewModels/SmartAttributeViewModel.cs>)。
 
 ### F10 · 修正无锁结果、清理状态和驱动备份失败
 
 Restart Manager 的零占用正常返回；锁检测只读；清理使用系统实际公共数据目录并保护路径边界；驱动导出非零退出失败且备份目录加 GUID；系统还原警告不会显示成成功。
 
-位置：[FileLockService.cs:1](<src/WinKit/Services/FileLockService.cs#L1>)；[SystemCleanService.cs:1](<src/WinKit/Services/SystemCleanService.cs#L1>)；[DriverManagerService.cs:314](<src/WinKit/Services/DriverManagerService.cs#L314>)；[SystemRestoreService.cs:1](<src/WinKit/Services/SystemRestoreService.cs#L1>)。
+位置：[FileLockService.cs](<src/WinKit/Services/FileLockService.cs>)；[SystemCleanService.cs](<src/WinKit/Services/SystemCleanService.cs>)；[DriverManagerService.cs](<src/WinKit/Services/DriverManagerService.cs>)；[SystemRestoreService.cs](<src/WinKit/Services/SystemRestoreService.cs>)。
 
 ### F11 · 修正网络状态和外部命令等待
 
 Wi-Fi 断开不会被 connected 子串误判；按状态字段判断；DNS/netsh 设置等待预算；hosts、缓存及系统盘使用实际 Windows/系统路径。
 
-位置：[NetworkDiagnosticService.cs:1](<src/WinKit/Services/NetworkDiagnosticService.cs#L1>)；[SystemTweakService.cs:1](<src/WinKit/Services/SystemTweakService.cs#L1>)。
+位置：[NetworkDiagnosticService.cs](<src/WinKit/Services/NetworkDiagnosticService.cs>)；[SystemTweakService.cs](<src/WinKit/Services/SystemTweakService.cs>)。
 
 ### F12 · 服务操作与缓存清理按实际状态判断
 
 sc 返回成功后仍确认目标状态；停服失败拒绝删缓存；保留原始服务状态，仅恢复原本运行的服务，并报告恢复失败；页面互斥；CBS 在 Installed 状态过滤后去重。
 
-位置：[WindowsUpdateService.cs:1](<src/WinKit/Services/WindowsUpdateService.cs#L1>)；[WindowsUpdateViewModel.cs:1](<src/WinKit/ViewModels/WindowsUpdateViewModel.cs#L1>)。
+位置：[WindowsUpdateService.cs](<src/WinKit/Services/WindowsUpdateService.cs>)；[WindowsUpdateViewModel.cs](<src/WinKit/ViewModels/WindowsUpdateViewModel.cs>)。
 
 ### F13 · 保留未知状态、部分失败和正确事件分类
 
 内存异常、Defender 无法确认等显示未知；防火墙服务启动类型不再冒充防火墙已启用；事件按 provider 分类、按时间排序；报告保留部分磁盘失败并正确转义 Markdown/HTML/换行。
 
-位置：[SystemOverviewService.cs:1](<src/WinKit/Services/SystemOverviewService.cs#L1>)；[EventLogService.cs:1](<src/WinKit/Services/EventLogService.cs#L1>)；[HealthReportService.cs:135](<src/WinKit/Services/HealthReportService.cs#L135>)。
+位置：[SystemOverviewService.cs](<src/WinKit/Services/SystemOverviewService.cs>)；[EventLogService.cs](<src/WinKit/Services/EventLogService.cs>)；[HealthReportService.cs](<src/WinKit/Services/HealthReportService.cs>)。
 
 ### F14 · 修复历史顺序、空数据和取消处理
 
 历史分片按小时和实际更新时间排列；空 Data、损坏 envelope/版本被计入跳过；脱敏导出保留实际 RDP 登录类型；修复已取消时不再启动进程；操作引导定位到对应页签，保存前归一化设置草稿。
 
-位置：[DiagnosticHistoryStore.cs:79](<src/WinKit/Services/DiagnosticHistory/DiagnosticHistoryStore.cs#L79>)；[RemediationModels.cs:88](<src/WinKit/Services/RemediationModels.cs#L88>)；[DiagnosticsViewModel.cs:187](<src/WinKit/ViewModels/DiagnosticsViewModel.cs#L187>)；[DiagnosticsViewModel.cs:268](<src/WinKit/ViewModels/DiagnosticsViewModel.cs#L268>)。
+位置：[DiagnosticHistoryStore.cs](<src/WinKit/Services/DiagnosticHistory/DiagnosticHistoryStore.cs>)；[RemediationModels.cs](<src/WinKit/Services/RemediationModels.cs>)；[DiagnosticsViewModel.cs](<src/WinKit/ViewModels/DiagnosticsViewModel.cs>)。
 
 ### F15 · IPC 显式拒绝 JSON null 字段
 
 更新安装器协议校验使用可空安全的长度约束；9 种 null 消息通过真实管道帧回归，不再以 NullReferenceException 中断。
 
-位置：[AppUpdateInstallerProtocol.cs:73](<src/WinKit/Services/AppUpdateInstallerProtocol.cs#L73>)；[tools/UpdateInstallerProbe/Program.cs:94](<tools/UpdateInstallerProbe/Program.cs#L94>)。
+位置：[AppUpdateInstallerProtocol.cs](<src/WinKit/Services/AppUpdateInstallerProtocol.cs>)；[Program.cs](<tools/UpdateInstallerProbe/Program.cs>)。
 
 ### F16 · 修正自检误通过和错误环境说明
 
 未知/多余参数返回 2；空托盘和空固定项不再被误判失败；补充 UI 配置回归和 CI 入口，修正 StartupProbe 触发范围、探针路径、说明和副作用；新增开发入口，移除重复忽略规则与无用常量。
 
-位置：[tools/Probe/Program.cs:1](<tools/Probe/Program.cs#L1>)；[release.yml:1](<.github/workflows/release.yml#L1>)；[package-variants.yml:1](<.github/workflows/package-variants.yml#L1>)；[README.md:1](<README.md#L1>)；[AGENTS.md:1](<AGENTS.md#L1>)。
+位置：[Program.cs](<tools/Probe/Program.cs>)；[release.yml](<.github/workflows/release.yml>)；[package-variants.yml](<.github/workflows/package-variants.yml>)；[README.md](<README.md>)；[AGENTS.md](<AGENTS.md>)。
 
 ### F17 · 修正概览权限入口和诊断空选择的绑定错误
 
-概览的四个 Window 祖先绑定明确指向 DataContext；诊断建议改用四个空安全文本属性，选择变更时发出通知。更新旧探针以验证现有分组、静音、过期证据及折叠明细合同，最终真实 WPF 集成 133 项通过且绑定错误为 0。
+概览的四个 Window 祖先绑定明确指向 DataContext；诊断建议改用四个空安全文本属性，选择变更时发出通知。更新旧探针以验证现有分组、静音、过期证据及折叠明细合同；首轮真实 WPF 集成 133 项通过，本轮最终扩展为 890 项通过，两轮绑定错误均为 0。
 
-位置：[OverviewView.xaml:42](<src/WinKit/Views/OverviewView.xaml#L42>)；[DiagnosticsViewModel.cs:86](<src/WinKit/ViewModels/DiagnosticsViewModel.cs#L86>)；[DiagnosticsView.xaml:23](<src/WinKit/Views/DiagnosticsView.xaml#L23>)；[tools/IntegrationProbe/Program.cs:410](<tools/IntegrationProbe/Program.cs#L410>)。
+位置：[OverviewView.xaml](<src/WinKit/Views/OverviewView.xaml>)；[DiagnosticsViewModel.cs](<src/WinKit/ViewModels/DiagnosticsViewModel.cs>)；[DiagnosticsView.xaml](<src/WinKit/Views/DiagnosticsView.xaml>)；[Program.cs](<tools/IntegrationProbe/Program.cs>)。
 
 ## 验证结果
 
-| 检查 | 结果 | 证据与范围 |
+| 检查 | 结果 | 范围与依据 |
 | --- | --- | --- |
-| 完整构建 | 通过 | 最终冻结源码：dotnet build WinKit.slnx -c Release --nologo，0 警告 / 0 错误，21.43 秒。 |
-| 基础 Probe --selftest | 通过 | system dotnet 托管当前 Release DLL，全部通过，跳过 0。 |
-| UI 配置 / 撤销 | 通过 | 9 项配置检查；46 项撤销检查，专用 HKCU 夹具实际执行。 |
-| 参数校验 | 通过 | 未知参数和多余参数退出码均为 2。 |
-| Motion smoke | 通过 | 现有 DataGrid 行 30→34、Style 不变；中断、减少动画、布局稳定及虚拟化；亮暗截图。 |
-| UpdateProbe / UpdateInstallerProbe | 通过（托管 DLL 路径） | 21/21；18/18 组、513 断言，含 9 种 null 帧。未执行真实更新。 |
-| Monitor / Remediation / Exposure | 通过 | 31 组/133 断言；14 组/873 断言；85 项。 |
-| AppData / Npm / Environment | 通过 | AppData 87 项（含 30 项服务状态解析）；Npm 50 项；Environment 127 项。 |
-| Results / Process / Report | 通过 | Results 确定性文件与 SMART 夹具；Process 53 项；Report 10 组。 |
-| Startup identity / 静态检查 | 通过 | 身份政策 21 项；PowerShell AST 19/19；文档链接 6/6；9 帧图标及 native icon load。 |
-| IntegrationProbe | 通过 | 133 项通过，0 失败，0 绑定错误；14 项布局记录。Release 来源与加载 SHA-256/MVID 相同，用户 UiSettings 配置哈希保持不变。 |
-
-最终集成检查加载了本次构建的相同程序集（来源和加载 SHA-256 / MVID 一致），133 项通过、0 失败、0 绑定错误，14 项布局记录；真实用户界面配置指纹未变化。
-
-- [最终集成原始报告](<tools/IntegrationProbe/artifacts/audit-verified/integration-report.json>)
-- [首次失败报告（保留，用于复核修复前后差异）](<tools/IntegrationProbe/artifacts/audit-final/integration-report.json>)
-- [窄窗口合成夹具截图](<tools/IntegrationProbe/artifacts/audit-verified/overview-1024x680.png>)
-- [动画与行高原始日志](<tools/IntegrationProbe/artifacts/audit-motion/motion.log>)
-
-程序集 SHA-256：`58CD4B0C061862EC2F4D3E7DCFD10F091BD89DA9EAE3B541238500FC85241F94`；MVID：`306c5fbe-23e6-465c-a2b2-4482db22abaf`。
-
-各专项探针在对应修改完成后执行；最终主项目和界面集成在全部产品代码冻结后执行。未因随后仅增加报告而重复运行整个测试集。
-
-## 待审清单
-
-P1：优先决定基线，或处理可能作用于错误对象及无法按时结束的路径。P2：功能正确性、可恢复性、状态准确性与响应问题。P3：较低优先级的策略、体验与清理候选。
-
-### 索引
-
-| 编号 | 优先级 | 模块 | 问题 |
-| --- | --- | --- | --- |
-| [R01](#r01) | P1 | 基线与交付 | 确认后续工作的主分支基线 |
-| [R02](#r02) | P1 | 注册表与恢复 | 体检中的“不存在”证明不足，可能误删有效登记 |
-| [R03](#r03) | P1 | 进程与系统 | 端口页仅凭旧 PID 结束进程 |
-| [R04](#r04) | P1 | 应用与卸载 | winget 模糊名称匹配可能绑定错误软件 |
-| [R05](#r05) | P1 | 外部命令 | 通用命令执行器的超时不覆盖输出读取 |
-| [R06](#r06) | P2 | 应用与卸载 | winget 普通非零退出被当作正常空结果 |
-| [R07](#r07) | P2 | 应用与卸载 | Scoop 的 cmd 启动契约需要验证 |
-| [R08](#r08) | P2 | 应用与卸载 | Scoop 安装根与用户/全局范围没有完整进入身份 |
-| [R09](#r09) | P2 | 应用与卸载 | 安装/更新失败后的自动降级可能改变用户动作 |
-| [R10](#r10) | P2 | 应用与卸载 | 动态命令参数和软件源承诺不一致 |
-| [R11](#r11) | P2 | 注册表与恢复 | 卸载检查把拒绝读取视为登记消失 |
-| [R12](#r12) | P2 | 应用与卸载 | Windows App Runtime 架构标签可能不准确 |
-| [R13](#r13) | P2 | 交互反馈 | 打开工具或系统页面失败仍显示成功 |
-| [R14](#r14) | P2 | 监测与诊断 | 磁盘读取失败可能让低空间告警错误解除 |
-| [R15](#r15) | P2 | 监测与诊断 | 单个恢复记录损坏会隐藏其余有效记录 |
-| [R16](#r16) | P2 | 监测与诊断 | 历史告警列表丢失事件状态和事件时间 |
-| [R17](#r17) | P2 | 性能 | 历史导出长时间持有监测共享锁 |
-| [R18](#r18) | P2 | 监测与诊断 | 历史解密后的内部记录仍缺少结构校验 |
-| [R19](#r19) | P2 | 系统状态 | 系统还原启用状态缺少明确证据 |
-| [R20](#r20) | P2 | 文件分析 | 目录比较缺少扫描覆盖度 |
-| [R21](#r21) | P2 | 文件与系统 | 清理扫描丢失跳过数量 |
-| [R22](#r22) | P2 | 文件分析 | 重复文件校验与回收之间仍有竞争窗口 |
-| [R23](#r23) | P2 | 文件分析 | 硬链接会夸大可节省空间 |
-| [R24](#r24) | P2 | 磁盘健康 | 厂商 SMART 属性的寿命百分比仍有假设 |
-| [R25](#r25) | P2 | 系统报告 | 事件先截取前十组可能漏掉低频严重故障 |
-| [R26](#r26) | P2 | 性能 | 健康报告的取消不覆盖单项同步采集 |
-| [R27](#r27) | P2 | Windows 更新 | COM 历史回退不保证离线或按时返回 |
-| [R28](#r28) | P2 | 交互反馈 | 服务页加载中切换任务子页会丢失加载请求 |
-| [R29](#r29) | P2 | 系统状态 | 启动服务管理器仍会把查询失败当已停止 |
-| [R30](#r30) | P2 | 资源管理器 | 默认关联的选择来源与 ProgID 定义来源混在一起 |
-| [R31](#r31) | P2 | 资源管理器 | 此电脑节点按显示名去重会合并不同身份 |
-| [R32](#r32) | P2 | 性能 | 策略扫描仍未在达到上限后停止全部遍历 |
-| [R33](#r33) | P2 | 基线与交付 | 打包脚本等待 GUI 没有截止时间 |
-| [R34](#r34) | P2 | 注册表与恢复 | 恢复文件时直接覆盖目标，未使用原子替换 |
-| [R35](#r35) | P2 | 注册表与恢复 | 备份目录读取失败与空目录无法区分 |
-| [R36](#r36) | P3 | 应用更新 | 未来时间戳会长时间抑制自动检查 |
-| [R37](#r37) | P3 | 应用更新 | 偏好文件锁冲突没有短暂重试 |
-| [R38](#r38) | P3 | 文件分析 | 改变去重筛选条件后旧结果没有过期标记 |
-| [R39](#r39) | P3 | 环境变量 | 自定义开发路径/目标配置缺少完整语义验证 |
-| [R40](#r40) | P3 | 应用与卸载 | 版本按字符串排序会选错最新版 |
-| [R41](#r41) | P3 | 交互反馈 | 配置导出对“覆盖”的 UI 承诺不一致 |
-| [R42](#r42) | P3 | 系统报告 | 采集覆盖不足时仍可能得到 100/A |
-| [R43](#r43) | P3 | 探针与文档 | 基础自检异常时部分测试夹具可能遗留 |
-| [R44](#r44) | P3 | 冗余候选 | 三个无调用辅助方法值得统一移除或补合同 |
-| [R45](#r45) | P3 | 本地产物 | 大型输出和零字节文件应按用途清理 |
-
-<a id="r01"></a>
-
-### R01 · P1 · 确认后续工作的主分支基线
-
-模块：基线与交付。
-
-触发条件：当前 ux-principles-review 为 e244f84 / v1.15.0；origin/master 和干净的 ux-consistent-actions 工作树为 44e55b7 / v1.17.0，领先 5 个提交，涉及 109 个文件。
-
-证据与影响：本轮按当前分支修复，既有未提交修改已保留；直接合并可能引入大量未在本轮验收的行为。
-
-建议：选择继续维护当前分支还是将补丁移植到 v1.17.0；先比较差异、建立独立集成分支再验收。
-
-位置：[README.md:1](<README.md#L1>)。
-
-<a id="r02"></a>
-
-### R02 · P1 · 体检中的“不存在”证明不足，可能误删有效登记
-
-模块：注册表与恢复。
-
-触发条件：File.Exists/Directory.Exists 会把拒绝访问及其它无法确认情况返回 false；LocalServer32 带参数和相对 DLL 名也会被当作文件路径。
-
-证据与影响：CLSID 条目可被标为 Safe/CanRemove=true，并删除整个 CLSID；启动、卸载登记及 PATH 也复用不充分的存在性判断。
-
-建议：先建存在/缺失/未知模型；正确解析命令和 DLL 搜索语义，未知禁止删除；核对同一 CLSID 所有 server/元数据，并以隔离夹具覆盖参数、相对路径与拒绝访问。
-
-位置：[RegistryAuditService.cs:87](<src/WinKit/Services/RegistryAuditService.cs#L87>)；[RegistryAuditService.cs:318](<src/WinKit/Services/RegistryAuditService.cs#L318>)；[RegistryAuditService.cs:429](<src/WinKit/Services/RegistryAuditService.cs#L429>)。
-
-<a id="r03"></a>
-
-### R03 · P1 · 端口页仅凭旧 PID 结束进程
-
-模块：进程与系统。
-
-触发条件：列表和确认框之间 PID 可能被复用；条目未存进程创建时间，CanKill 主要判断 PID>4。
-
-证据与影响：执行直接 GetProcessById(item.Pid).Kill(true)，可能结束替代进程，也未明确拒绝当前应用自身。
-
-建议：扫描时记录创建时间与身份，执行前通过同一进程句柄复核；拒绝自身，无法证明身份则中止并刷新。
-
-位置：[SystemTweakViewModel.cs:249](<src/WinKit/ViewModels/SystemTweakViewModel.cs#L249>)；[SystemTweakService.cs:42](<src/WinKit/Services/SystemTweakService.cs#L42>)。
-
-<a id="r04"></a>
-
-### R04 · P1 · winget 模糊名称匹配可能绑定错误软件
-
-模块：应用与卸载。
-
-触发条件：精确名称和 PackageFullName 未匹配时使用双向 Contains。
-
-证据与影响：例如 Git 与 GitHub Desktop 可能被视为同一项，错误 WingetId 会继续用于更新动作。
-
-建议：优先可信包身份；不确定匹配保留为独立 winget 行，由用户核对；增加同名、包含名和不同 publisher 夹具。
-
-位置：[AppManagerService.cs:376](<src/WinKit/Services/AppManagerService.cs#L376>)。
-
-<a id="r05"></a>
-
-### R05 · P1 · 通用命令执行器的超时不覆盖输出读取
-
-模块：外部命令。
-
-触发条件：WaitForExitAsync 有超时，但超时/正常退出路径均继续无期限 await ReadToEndAsync；输出也未设大小上限。
-
-证据与影响：子进程继承管道、进程树结束失败或持续输出时仍可能挂住或消耗大量内存；同步 UI 调用方会被一并阻塞。
-
-建议：为进程、输出和清理设置同一总预算，限制捕获量并关闭句柄；保持 ConfigureAwait(false)，用继承管道子进程和超大输出夹具验证。
-
-位置：[AppManagerService.cs:681](<src/WinKit/Services/AppManagerService.cs#L681>)。
-
-<a id="r06"></a>
-
-### R06 · P2 · winget 普通非零退出被当作正常空结果
-
-模块：应用与卸载。
-
-触发条件：仅 exitCode==-1 被当失败，其他非零返回仍解析 stdout。
-
-证据与影响：随后清除旧版本/包 ID 并返回 Error=null，网络或源错误可表现为没有可更新软件。
-
-建议：分类已知退出码；失败保留旧结果并标过期，显示真实错误。
-
-位置：[AppManagerService.cs:308](<src/WinKit/Services/AppManagerService.cs#L308>)。
-
-<a id="r07"></a>
-
-### R07 · P2 · Scoop 的 cmd 启动契约需要验证
-
-模块：应用与卸载。
-
-触发条件：部分路径直接启动 scoop.cmd，却设置 UseShellExecute=false。
-
-证据与影响：Windows 批处理通常需要命令解释器；当前夹具没有覆盖真实批处理的参数与特殊字符语义。
-
-建议：采用受控 cmd/PowerShell 调用并统一参数编码；用独立临时 .cmd 覆盖空格、引号及元字符，避免真实安装。
-
-位置：[ScoopService.cs:198](<src/WinKit/Services/ScoopService.cs#L198>)；[AppManagerService.cs:670](<src/WinKit/Services/AppManagerService.cs#L670>)。
-
-<a id="r08"></a>
-
-### R08 · P2 · Scoop 安装根与用户/全局范围没有完整进入身份
-
-模块：应用与卸载。
-
-触发条件：只取首个候选根，动作未完整带 --global，也未完整支持自定义 SCOOP 路径。
-
-证据与影响：同名全局/用户包可能选错目标或显示不完整。
-
-建议：以根目录、包名和作用域作为身份，扫描和动作保持一致，再补多根夹具。
-
-位置：[ScoopService.cs:36](<src/WinKit/Services/ScoopService.cs#L36>)；[AppManagerService.cs:465](<src/WinKit/Services/AppManagerService.cs#L465>)；[AppManagerViewModel.cs:714](<src/WinKit/ViewModels/AppManagerViewModel.cs#L714>)。
-
-<a id="r09"></a>
-
-### R09 · P2 · 安装/更新失败后的自动降级可能改变用户动作
-
-模块：应用与卸载。
-
-触发条件：stdout 的成功字样可能盖过非零退出；失败后可能切交互方式或从 upgrade 变成 install。
-
-证据与影响：失败原因没有先分类，重试可能执行与最初不同的动作。
-
-建议：先以退出状态和可信错误分类结果；仅在有明确契约的情况下改变交互方式或安装动作，并向用户说明。
-
-位置：[AppManagerService.cs:478](<src/WinKit/Services/AppManagerService.cs#L478>)；[RuntimeCheckService.cs:426](<src/WinKit/Services/RuntimeCheckService.cs#L426>)；[SystemToolCatalogService.cs:457](<src/WinKit/Services/SystemToolCatalogService.cs#L457>)。
-
-<a id="r10"></a>
-
-### R10 · P2 · 动态命令参数和软件源承诺不一致
-
-模块：应用与卸载。
-
-触发条件：部分包名/选择器手工拼接引号，声称官方源的动作未固定 --source winget。
-
-证据与影响：特殊字符和其它已配置源会影响实际选择。
-
-建议：统一 ArgumentList/解释器参数合同，明确限定源或修正文案；补特殊字符与多源夹具。
-
-位置：[AppManagerService.cs:478](<src/WinKit/Services/AppManagerService.cs#L478>)；[RuntimeCheckService.cs:426](<src/WinKit/Services/RuntimeCheckService.cs#L426>)；[AppManagerView.xaml:255](<src/WinKit/Views/AppManagerView.xaml#L255>)。
-
-<a id="r11"></a>
-
-### R11 · P2 · 卸载检查把拒绝读取视为登记消失
-
-模块：注册表与恢复。
-
-触发条件：用 !Reg.Exists 判定卸载已完成。
-
-证据与影响：Reg.Exists 无法表达 Denied，访问失败可能触发过早的后续清理。
-
-建议：改用三态读取，未知显示无法确认并禁止依赖“已卸载”的动作。
-
-位置：[AppManagerViewModel.cs:810](<src/WinKit/ViewModels/AppManagerViewModel.cs#L810>)。
-
-<a id="r12"></a>
-
-### R12 · P2 · Windows App Runtime 架构标签可能不准确
-
-模块：应用与卸载。
-
-触发条件：收集所有架构但统一标 x64。
-
-证据与影响：x86/ARM64 项可能被展示成满足 x64 依赖。
-
-建议：读取包架构并按检测目标筛选，保留其它架构为独立结果。
-
-位置：[RuntimeCheckService.cs:349](<src/WinKit/Services/RuntimeCheckService.cs#L349>)。
-
-<a id="r13"></a>
-
-### R13 · P2 · 打开工具或系统页面失败仍显示成功
-
-模块：交互反馈。
-
-触发条件：Native.OpenPath 吞异常并返回 false，多个调用者仅依赖 catch 或直接忽略 bool。
-
-证据与影响：默认应用设置、hosts/快捷入口或系统工具可能没有打开，但状态仍声称成功。
-
-建议：传回并检查结果，失败时显示错误；用注入启动器验证成功与失败。
-
-位置：[SystemToolCatalogService.cs:489](<src/WinKit/Services/SystemToolCatalogService.cs#L489>)；[FileAssocService.cs:130](<src/WinKit/Services/FileAssocService.cs#L130>)；[SystemTweakViewModel.cs:332](<src/WinKit/ViewModels/SystemTweakViewModel.cs#L332>)。
-
-<a id="r14"></a>
-
-### R14 · P2 · 磁盘读取失败可能让低空间告警错误解除
-
-模块：监测与诊断。
-
-触发条件：无法读取的卷从采样列表省略；规则只评估返回的卷，MetricUnknown 未覆盖磁盘。
-
-证据与影响：上一轮磁盘告警可能因本轮缺样被当作 Resolved。
-
-建议：建立稳定卷身份和逐卷未知状态；缺样保留旧告警并标过期，恢复需有足够的新证据。
-
-位置：[MonitoringWindowsCollector.cs:105](<src/WinKit/Services/Monitoring/MonitoringWindowsCollector.cs#L105>)；[AnomalyRuleEngine.cs:131](<src/WinKit/Services/Anomaly/AnomalyRuleEngine.cs#L131>)；[AnomalyRuleEngine.cs:219](<src/WinKit/Services/Anomaly/AnomalyRuleEngine.cs#L219>)。
-
-<a id="r15"></a>
-
-### R15 · P2 · 单个恢复记录损坏会隐藏其余有效记录
-
-模块：监测与诊断。
-
-触发条件：Load 对解密、JSON 和身份错误逐项抛异常，中止整个加载。
-
-证据与影响：一个坏 .record 使有效恢复记录也无法展示。
-
-建议：逐记录验证、保留可用记录并单列错误计数；禁止静默丢弃恢复能力。
-
-位置：[RemediationStorage.cs:65](<src/WinKit/Services/RemediationStorage.cs#L65>)。
-
-<a id="r16"></a>
-
-### R16 · P2 · 历史告警列表丢失事件状态和事件时间
-
-模块：监测与诊断。
-
-触发条件：ReadRecentAlerts 只返回 record.Alert，丢弃 Observed/Resolved 和 record.Time。
-
-证据与影响：同一告警的出现/解除记录看起来重复，用户无法还原事件过程。
-
-建议：返回历史事件模型，区分观察与解除，并按事件时间展示。
-
-位置：[DiagnosticHistoryStore.cs:85](<src/WinKit/Services/DiagnosticHistory/DiagnosticHistoryStore.cs#L85>)。
-
-<a id="r17"></a>
-
-### R17 · P2 · 历史导出长时间持有监测共享锁
-
-模块：性能。
-
-触发条件：ExportRedacted 在整个读取、解密和输出期间持有 _gate，容量可达 256 MiB。
-
-证据与影响：导出期间监测追加、清理和其它同锁操作会等待。
-
-建议：锁内只生成安全的段快照，锁外进行有预算的导出，设计追加/清理并发合同。
-
-位置：[DiagnosticHistoryStore.cs:105](<src/WinKit/Services/DiagnosticHistory/DiagnosticHistoryStore.cs#L105>)。
-
-<a id="r18"></a>
-
-### R18 · P2 · 历史解密后的内部记录仍缺少结构校验
-
-模块：监测与诊断。
-
-触发条件：外层 envelope 已修复；内层 Alert:null、null 集合/元素仍可穿过反序列化；超大段会中止整次读取。
-
-证据与影响：读取或脱敏导出可能再次崩溃，单段损坏影响其它段。
-
-建议：逐记录做 schema 校验并计入跳过；超大/损坏段隔离报告，保留可用结果。
-
-位置：[DiagnosticHistoryStore.cs:181](<src/WinKit/Services/DiagnosticHistory/DiagnosticHistoryStore.cs#L181>)；[DiagnosticHistoryStore.cs:197](<src/WinKit/Services/DiagnosticHistory/DiagnosticHistoryStore.cs#L197>)。
-
-<a id="r19"></a>
-
-### R19 · P2 · 系统还原启用状态缺少明确证据
-
-模块：系统状态。
-
-触发条件：缺失 DisableSR 被当成已启用，未核对各卷实际状态，WMI 失败被弱化。
-
-证据与影响：页面可能乐观显示开启或空还原点，而真实状态未知。
-
-建议：分离策略、卷配置和还原点采集结果，无法读取时显示未知及错误。
-
-位置：[SystemRestoreService.cs:56](<src/WinKit/Services/SystemRestoreService.cs#L56>)；[SystemRestoreService.cs:100](<src/WinKit/Services/SystemRestoreService.cs#L100>)。
-
-<a id="r20"></a>
-
-### R20 · P2 · 目录比较缺少扫描覆盖度
-
-模块：文件分析。
-
-触发条件：扫描跳过无权限、reparse 和部分系统项，但未汇总排除项。
-
-证据与影响：已读文件相同可能被理解为整个目录完全一致。
-
-建议：结果附带已扫/跳过/失败计数；有缺口时只声明已比较部分一致。
-
-位置：[DiffService.cs:251](<src/WinKit/Services/DiffService.cs#L251>)。
-
-<a id="r21"></a>
-
-### R21 · P2 · 清理扫描丢失跳过数量
-
-模块：文件与系统。
-
-触发条件：扫描层的 Skipped 信息没有完整进入页面结果。
-
-证据与影响：无法访问的区域可能显示 0 字节，掩盖覆盖不足。
-
-建议：保留并展示无法读取的路径/计数，区分已扫描为空与未能扫描。
-
-位置：[SystemCleanService.cs:255](<src/WinKit/Services/SystemCleanService.cs#L255>)。
-
-<a id="r22"></a>
-
-### R22 · P2 · 重复文件校验与回收之间仍有竞争窗口
-
-模块：文件分析。
-
-触发条件：核对内容的句柄在交给 Shell 回收前释放。
-
-证据与影响：其它进程可在校验后替换目标；现有回归已覆盖校验时变化，未封闭最终操作窗口。
-
-建议：研究可保持身份约束的删除/回收接口；以文件 ID 和安全句柄复核，并评估回收站语义。
-
-位置：[DuplicateFinderService.cs:337](<src/WinKit/Services/DuplicateFinderService.cs#L337>)。
-
-<a id="r23"></a>
-
-### R23 · P2 · 硬链接会夸大可节省空间
-
-模块：文件分析。
-
-触发条件：相同底层文件的多个硬链接按独立副本统计。
-
-证据与影响：预计可释放空间可能高于实际，选择保留副本的逻辑也缺少物理身份信息。
-
-建议：增加卷 ID/文件 ID 去重，明确逻辑重复与实际占用估计。
-
-位置：[DuplicateFinderService.cs:87](<src/WinKit/Services/DuplicateFinderService.cs#L87>)。
-
-<a id="r24"></a>
-
-### R24 · P2 · 厂商 SMART 属性的寿命百分比仍有假设
-
-模块：磁盘健康。
-
-触发条件：173/177/231/233 等属性的 normalized value 仍可能被当作剩余百分比。
-
-证据与影响：不同厂商/型号含义不统一；身份匹配修复不能证明这个换算正确。
-
-建议：仅对可信型号映射显示寿命，其他情况展示原始值与未知。
-
-位置：[SmartAttributeService.cs:252](<src/WinKit/Services/SmartAttributeService.cs#L252>)。
-
-<a id="r25"></a>
-
-### R25 · P2 · 事件先截取前十组可能漏掉低频严重故障
-
-模块：系统报告。
-
-触发条件：按次数排序后 Take(10)，之后才进入严重级别/扣分。
-
-证据与影响：第 11 组及以后即使严重也不影响摘要和评分。
-
-建议：对全部分组统计严重性与分数，再限制展示数量。
-
-位置：[EventLogService.cs:54](<src/WinKit/Services/EventLogService.cs#L54>)；[HealthReportService.cs:171](<src/WinKit/Services/HealthReportService.cs#L171>)。
-
-<a id="r26"></a>
-
-### R26 · P2 · 健康报告的取消不覆盖单项同步采集
-
-模块：性能。
-
-触发条件：取消令牌只在阶段之间检查，系统概览等同步读取本身可能长时间阻塞。
-
-证据与影响：某采集器卡住时用户取消仍不能及时完成。
-
-建议：给采集器单独预算、取消和部分结果模型，避免只在外层丢弃仍运行的 Task。
-
-位置：[HealthReportService.cs:53](<src/WinKit/Services/HealthReportService.cs#L53>)；[HealthReportService.cs:93](<src/WinKit/Services/HealthReportService.cs#L93>)。
-
-<a id="r27"></a>
-
-### R27 · P2 · COM 历史回退不保证离线或按时返回
-
-模块：Windows 更新。
-
-触发条件：回退查询 IsInstalled=1，但没有 Online=false 或明确预算。
-
-证据与影响：安装状态过滤并不等于离线；页面可能长期等待。
-
-建议：明确在线/离线合同并给 COM 采集建立可清理预算；参考 Microsoft 的 IUpdateSearcher.Online 说明。
-
-位置：[WindowsUpdateService.cs:226](<src/WinKit/Services/WindowsUpdateService.cs#L226>)；[WindowsUpdateViewModel.cs:114](<src/WinKit/ViewModels/WindowsUpdateViewModel.cs#L114>)。
-
-参考：[Microsoft IUpdateSearcher.Online 协议说明](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-uamg/86ef745a-c8bd-4285-9859-9467b9677bb0)。
-
-<a id="r28"></a>
-
-### R28 · P2 · 服务页加载中切换任务子页会丢失加载请求
-
-模块：交互反馈。
-
-触发条件：SubView 已改变，但 LoadTasksAsync 因 IsBusy 直接返回。
-
-证据与影响：旧加载结束后不补目标页，任务空表可能停留直到用户再次切页或刷新。
-
-建议：记录最后请求并在当前加载完成后执行，或把子页加载状态分离。
-
-位置：[StartupServiceViewModel.cs:78](<src/WinKit/ViewModels/StartupServiceViewModel.cs#L78>)；[StartupServiceViewModel.cs:190](<src/WinKit/ViewModels/StartupServiceViewModel.cs#L190>)；[StartupServiceView.xaml:35](<src/WinKit/Views/StartupServiceView.xaml#L35>)。
-
-<a id="r29"></a>
-
-### R29 · P2 · 启动服务管理器仍会把查询失败当已停止
-
-模块：系统状态。
-
-触发条件：sc query 忽略退出码/stderr，空 stdout 形成空 runningSet；start/stop 返回 0 后直接更新 IsRunning。
-
-证据与影响：列表读取失败可显示全停止；过渡状态可能显示成操作已经完成。
-
-建议：查询失败明确显示未知/错误；操作后按 SCM 状态复核。此项与已修复的卸载服务删除检查是不同调用路径。
-
-位置：[StartupServiceManager.cs:310](<src/WinKit/Services/StartupServiceManager.cs#L310>)；[StartupServiceManager.cs:371](<src/WinKit/Services/StartupServiceManager.cs#L371>)；[StartupServiceManager.cs:400](<src/WinKit/Services/StartupServiceManager.cs#L400>)。
-
-<a id="r30"></a>
-
-### R30 · P2 · 默认关联的选择来源与 ProgID 定义来源混在一起
-
-模块：资源管理器。
-
-触发条件：UserChoice 源为 HKCU，随后也只用 HKCU 读取 ProgID 定义。
-
-证据与影响：定义仅在 HKLM 的有效默认程序会缺少名称、命令和图标。
-
-建议：分离用户选择来源与定义解析；定义按 HKCU 优先、HKLM 回退。
-
-位置：[FileAssocService.cs:67](<src/WinKit/Services/FileAssocService.cs#L67>)；[FileAssocService.cs:95](<src/WinKit/Services/FileAssocService.cs#L95>)。
-
-<a id="r31"></a>
-
-### R31 · P2 · 此电脑节点按显示名去重会合并不同身份
-
-模块：资源管理器。
-
-触发条件：不同 CLSID 同名时只留首项；备份节点也参与该去重。
-
-证据与影响：独立节点或可恢复节点可能被活跃同名项遮掉。
-
-建议：按 CLSID 聚合身份，仅对已知系统别名做明确映射。
-
-位置：[ThisPcService.cs:130](<src/WinKit/Services/ThisPcService.cs#L130>)；[ThisPcService.cs:155](<src/WinKit/Services/ThisPcService.cs#L155>)。
-
-<a id="r32"></a>
-
-### R32 · P2 · 策略扫描仍未在达到上限后停止全部遍历
-
-模块：性能。
-
-触发条件：LoadPolicies 在单个递归分支返回后仍遍历其它子键/hive，且未设置 Truncated。
-
-证据与影响：扫描上限不等于总工作量上限，结果也没有完整性提示。
-
-建议：将全局预算/截断状态贯穿递归，达到上限即停止其它分支；补多 hive、多子树夹具。
-
-位置：[RegistryAuditService.cs:352](<src/WinKit/Services/RegistryAuditService.cs#L352>)。
-
-<a id="r33"></a>
-
-### R33 · P2 · 打包脚本等待 GUI 没有截止时间
-
-模块：基线与交付。
-
-触发条件：motion smoke 的 Start-Process -Wait 没有超时。
-
-证据与影响：异常弹窗或 UI 挂起会让打包流水线无限等待。
-
-建议：为已记录身份的子进程建立截止时间、错误日志和只清理自身进程的路径。
-
-位置：[build-variants.ps1:59](<build-variants.ps1#L59>)。
-
-<a id="r34"></a>
-
-### R34 · P2 · 恢复文件时直接覆盖目标，未使用原子替换
-
-模块：注册表与恢复。
-
-触发条件：RestoreFile 使用 File.WriteAllBytes 直接写目标；快照保存本身已是临时文件替换。
-
-证据与影响：磁盘写入或进程中断可能留下部分目标文件；保留快照支持重试，但中断时目标不是完整旧版/新版。
-
-建议：研究同目录写临时文件、刷盘和原子替换，并明确 ACL、ADS、链接与特殊文件语义后再改恢复策略。
-
-位置：[Snapshots.cs:329](<src/WinKit/Core/Snapshots.cs#L329>)。
-
-<a id="r35"></a>
-
-### R35 · P2 · 备份目录读取失败与空目录无法区分
-
-模块：注册表与恢复。
-
-触发条件：ListBackups 捕获所有异常后返回空列表。
-
-证据与影响：无权限或 I/O 故障时页面会看似没有备份，影响恢复判断。
-
-建议：返回可用记录加明确读取错误，避免以空集合隐藏故障。
-
-位置：[Snapshots.cs:719](<src/WinKit/Core/Snapshots.cs#L719>)。
-
-<a id="r36"></a>
-
-### R36 · P3 · 未来时间戳会长时间抑制自动检查
-
-模块：应用更新。
-
-触发条件：LastCheck 在未来时，现有节流策略会继续等待至未来时间后 24 小时；已有夹具把此行为作为合同。
-
-证据与影响：时钟回拨或配置迁移会导致很久不检查更新。
-
-建议：由产品确定未来时间容差/归一化政策，再同步实现与测试。
-
-位置：[AppUpdatePreferences.cs:69](<src/WinKit/Services/AppUpdatePreferences.cs#L69>)。
-
-<a id="r37"></a>
-
-### R37 · P3 · 偏好文件锁冲突没有短暂重试
-
-模块：应用更新。
-
-触发条件：并发实例持有文件锁时立即失败。
-
-证据与影响：用户可能偶发看到无法保存更新偏好。
-
-建议：如需支持多实例写入，增加有界退避和冲突合并；否则明确单实例合同。
-
-位置：[AppUpdatePreferences.cs:75](<src/WinKit/Services/AppUpdatePreferences.cs#L75>)。
-
-<a id="r38"></a>
-
-### R38 · P3 · 改变去重筛选条件后旧结果没有过期标记
-
-模块：文件分析。
-
-触发条件：最小大小或隐藏文件条件改变后仍保留上次扫描结果。
-
-证据与影响：用户可能把旧结果理解为当前条件所得。
-
-建议：提示条件已变更、结果待重新扫描，或记录每份结果对应条件。
-
-位置：[DuplicateViewModel.cs:98](<src/WinKit/ViewModels/DuplicateViewModel.cs#L98>)。
-
-<a id="r39"></a>
-
-### R39 · P3 · 自定义开发路径/目标配置缺少完整语义验证
-
-模块：环境变量。
-
-触发条件：JSON 数组中的 null 元素或重复 ID 未在 Load 明确拒绝。
-
-证据与影响：后续访问可空引用失败，重复 ID 可能路由到错误项。
-
-建议：逐项验证并显示损坏条目，保留原配置，不直接覆盖。
-
-位置：[DevelopmentPathRegistry.cs:16](<src/WinKit/Services/Development/DevelopmentPathRegistry.cs#L16>)；[EnvironmentTargetService.cs:18](<src/WinKit/Services/Development/EnvironmentTargetService.cs#L18>)。
-
-<a id="r40"></a>
-
-### R40 · P3 · 版本按字符串排序会选错最新版
-
-模块：应用与卸载。
-
-触发条件：词法排序会把 8.0.9 排在 8.0.10 前。
-
-证据与影响：已安装版本摘要可能选到较旧项。
-
-建议：按 Version/语义版本解析，保留无法解析版本的明确回退策略。
-
-位置：[RuntimeCheckService.cs:185](<src/WinKit/Services/RuntimeCheckService.cs#L185>)；[RuntimeCheckService.cs:360](<src/WinKit/Services/RuntimeCheckService.cs#L360>)。
-
-<a id="r41"></a>
-
-### R41 · P3 · 配置导出对“覆盖”的 UI 承诺不一致
-
-模块：交互反馈。
-
-触发条件：保存对话框允许选已有路径，但服务的经过测试合同是 CreateNew。
-
-证据与影响：确认覆盖后仍会失败。
-
-建议：保留安全的 CreateNew，调整 UI 为选择新文件名；若要允许覆盖则另设明确合同。
-
-位置：[EnvironmentManagerViewModel.cs:1](<src/WinKit/ViewModels/EnvironmentManagerViewModel.cs#L1>)；[DevelopmentAgentConfigService.cs:1](<src/WinKit/Services/Development/DevelopmentAgentConfigService.cs#L1>)。
-
-<a id="r42"></a>
-
-### R42 · P3 · 采集覆盖不足时仍可能得到 100/A
-
-模块：系统报告。
-
-触发条件：仅 bad/warn 扣分，未知与不可用项不参与覆盖度。
-
-证据与影响：大量数据未采集的报告可能看起来满分。
-
-建议：产品决定展示覆盖率、无法评分或条件化等级，避免把缺证据当健康。
-
-位置：[HealthReportService.cs:77](<src/WinKit/Services/HealthReportService.cs#L77>)。
-
-<a id="r43"></a>
-
-### R43 · P3 · 基础自检异常时部分测试夹具可能遗留
-
-模块：探针与文档。
-
-触发条件：注册表写入测试段未整体放在 finally 清理范围内。
-
-证据与影响：中途异常可遗留 GUID 测试键、lnk 和备份；正常路径会清理。
-
-建议：把专用夹具生命周期包入 finally，保留身份检查；不要扩大删除范围。
-
-位置：[tools/Probe/Program.cs:254](<tools/Probe/Program.cs#L254>)。
-
-<a id="r44"></a>
-
-### R44 · P3 · 三个无调用辅助方法值得统一移除或补合同
-
-模块：冗余候选。
-
-触发条件：当前主分支代码/探针搜索未发现 NotifyFolderChanged、DecodeOem、AtomicMove 的调用。
-
-证据与影响：NotifyFolderChanged 忽略 folder，DecodeOem 的 GetEncoding(0) 在现代 .NET 并非 OEM；保留易误用入口没有明显收益。
-
-建议：先核对较新工作树和外部消费者，再删除方法及专属 P/Invoke，或给真实需求建立明确测试。
-
-位置：[Native.cs:34](<src/WinKit/Core/Native.cs#L34>)；[Shortcuts.cs:225](<src/WinKit/Core/Shortcuts.cs#L225>)；[AppUpdateInstallerNative.cs:337](<src/WinKit/Services/AppUpdateInstallerNative.cs#L337>)。
-
-<a id="r45"></a>
-
-### R45 · P3 · 大型输出和零字节文件应按用途清理
-
-模块：本地产物。
-
-触发条件：盘点时 dist 2,484,304,909 B；publish 339,527,261 B；.agents 256,722,986 B；.workbuddy 158,685,245 B；根目录另有 -m 零字节文件和 3,557 B 日志。
-
-证据与影响：合计约 3.02 GiB，包含独立工作树与可能的发布/恢复证据，不能按名字全部删除。
-
-建议：先保留唯一发布物、当前工作树和本轮证据，再清理可再生成产物；本轮只盘点，未删除这些既存文件。
-
-位置：[.gitignore:1](<.gitignore#L1>)。
-
-## 环境与未验收边界
-
-- 首轮仓库 apphost 运行在继承的 Low integrity 下：默认 TEMP 创建失败、HKCU 写入被拒绝，安装器 RmStartSession Win32Exception(29): The system cannot write to the specified device.；不把这些失败删掉或写成通过。
-- 没有调整 ACL、令牌、安全策略或用户持久 TEMP。后续以普通 system dotnet 托管同一 DLL、仅为测试进程设置工作区夹具 TEMP/TMP，通过托管逻辑和隔离测试；这不等于 apphost、单 EXE 解压或 MOTW 验收。
-- 直接运行 [ValidatePowerShell.ps1](<tools/RemediationProbe/ValidatePowerShell.ps1>) 被 unsigned execution policy 拒绝；未绕过。静态 AST 检查通过，不等于脚本实际执行通过。
-- 未运行真实软件安装/卸载、系统清理、服务/防火墙/网络配置修改、更新端到端执行或发布；未在此机器对正常启动/PerformanceProbe 做可比较性能验收。
-- 无可用 YAML 运行时解析器；CI 工作流仅做静态阅读和相关入口检查，未在 GitHub Actions 上运行。
-- 开始前已有 11 个 tracked 文件的修改和多个 untracked 图标/脚本/诊断文件；本次保留并在其上小改，最终 diff 包含用户已有工作，不能把总 diff 都归因于本轮。
-
-## 建议处理顺序
-
-1. 确定继续维护当前 v1.15.0 分支，还是将本轮补丁移植到较新的 v1.17.0；保留现有工作区并在独立分支集成。
-2. 优先复核 R02–R05：注册表缺失判定、端口进程身份、winget 包身份、命令执行器的总超时。
-3. 按恢复与状态准确性处理 P2，再处理策略、性能和清理候选；具体行为变化配套独立夹具。
-4. 正常 apphost / 单 EXE / 默认环境启动及真实系统写入验收，在对应交付环境单独完成。
-
-既存大型输出仅做盘点；独立工作树、用户图标/脚本和原有修改均未自动删除。
-
-开发与验证入口见 [AGENTS.md:1](<AGENTS.md#L1>)，使用说明见 [README.md:1](<README.md#L1>)。
+| 最终 Release 构建 | 通过 | WinKit.slnx 与 IntegrationProbe 均为 0 警告、0 错误；最终产品构建 12.89 秒，集成探针构建 2.47 秒。 |
+| 最终 WPF 集成 | 890 项通过 | 实际 Release DLL；0 失败、0 绑定错误，15 条布局记录；StartupGuard 生效、源/加载程序集 SHA-256 一致，真实用户设置哈希前后相同。 |
+| 基础 Probe | 通过 | 完整 --selftest 无 SKIP；UI 设置 9、journal 46、原子恢复 17；故意抛错后的 GUID 文件/HKCU 清理及 CLI 错参退出码 2 检查通过。 |
+| RegistryRemainingProbe | 55/55 | 三态、CLSID 服务器/元数据/父指纹、切页排队、严格服务状态、HKCU 覆盖、CLSID 去重及全局预算。注册表和服务动作均为内存边界替身。 |
+| AppDataProbe / EnvironmentProbe | 123 / 153 | 准确软件身份、命令参数/来源、Scoop 范围、双流/继承管道预算、退出码、架构/版本、拒绝读和损坏配置；使用隔离或内存夹具。 |
+| MonitorProbe / RemediationProbe | 35 组 156 / 15 组 876 | 不可读卷与身份变化、历史记录与导出预算、解密/结构损坏隔离、恢复列表诊断与取消。临时加密替身，不声称真实 DPAPI 验收。 |
+| ResultsProbe | 通过 | 新文件安全夹具 18 项及原有 Top-K、内容比较、身份、注册表分类等检查全部通过；真实硬链接/连接点只在 GUID 夹具内部创建，回收分支不删除文件。 |
+| ReportProbe / ProcessProbe | 18 组 / 103 项 | 报告新增 62 项断言；端口身份、完整评分、离线 COM 契约、输出限额/取消/超时；6/6 专用模拟 worker 已退出，不结束真实业务进程。 |
+| UpdateProbe | 21/21 组 | 假 HTTP 与只读 EXE 夹具；其中新增偏好策略 3 组 58 项，覆盖未来时间、锁冲突重试、并发字段保留。未执行夹具 EXE。 |
+| SecurityBackupMutationProbe / JournalPrewriteProbe | 29/29 / 40/40 | 默认 TEMP/TMP、系统 dotnet 宿主，假外部边界；GUID 夹具清理完毕，源码/目标程序集哈希核对一致。 |
+| 有时限进程 / 工作区清理 | 3 场景 20 项 / 26/26 | 使用现有 PowerShell 7.6.10，不更改执行策略；成功/非零/超时、同一进程身份、精确文件授权清理与拒绝路径夹具。 |
+| 先前保留结果 | 历史证据 | 首轮 UpdateInstaller 18 组 513 项、Exposure 85、npm 50、图标 9 帧与身份策略 21 项通过。未将其计为本轮最终 DLL 的重新验收。 |
+| 静态及交付一致性 | 核对中 | 源码/文档/规则与完成记录一致；最终 diff 空白检查、文档链接、HTML 脚本检查随交付记录补齐。 |
+
+最终集成证据：[integration-report.json](<tools/IntegrationProbe/artifacts/master-delivery/integration-report.json>)；构建日志：[product-build.log](<tools/IntegrationProbe/artifacts/master-delivery/product-build.log>)、[integration-build.log](<tools/IntegrationProbe/artifacts/master-delivery/integration-build.log>)。
+
+- Release DLL SHA-256：`4A13C1CF825DA384D3E23FD64EAC45972AF7C3580A58E51610D2FA3736585224`
+- Release DLL MVID：`c269015b-b4b8-49d8-9c65-6aae1cd198b8`
+- 源/加载程序集一致：`true`；StartupGuard：`true`
+
+其它可复核证据：[latest-results.utf8.txt](<tools/RegistryRemainingProbe/artifacts/latest-results.utf8.txt>)；[report-probe.utf8.json](<tools/ReportProbe/artifacts/task19/report-probe.utf8.json>)；[selftest.log](<tools/Probe/artifacts/master-verified/selftest.log>)；[recovery-selftest.log](<tools/Probe/artifacts/master-verified/recovery-selftest.log>)。
+
+## 输出清理
+
+清理脚本默认仅盘点；执行需精确文件、用途和新清单。先核对 Git 跟踪状态、无重解析点、绝对路径、时间/大小/哈希，再记录每个结果；未递归删除目录、未改 ACL。
+
+| 位置 | 已删除文件 | 逻辑字节 |
+| --- | ---: | ---: |
+| dist 中已核实副本/缓存 | 53 | 919,363,150 |
+| .workbuddy 中已核实解包缓存 | 11 | 150,280,048 |
+| 根目录空 -m | 1 | 0 |
+| 合计 | 65 | 1,069,643,198 |
+
+清单：[applied-20261130.json](<.workbuddy/workspace-cleanup/applied-20261130.json>)；前后盘点：[inventory-before-20261130.json](<.workbuddy/workspace-cleanup/inventory-before-20261130.json>)、[inventory-after-20261130.json](<.workbuddy/workspace-cleanup/inventory-after-20261130.json>)。唯一哈希包及元数据、所有 publish、其它工作树、更新夹具、审查补丁、日志、报告、截图及在用 bin/obj 继续保留。
+
+## 验收边界
+
+- 本地 master 已完成合并和实现；本轮没有推送远端、打标签、创建 Release 或部署。CI 门槛已更新，GitHub Actions 未在本轮触发运行。
+- 最终 GUI 验收加载实际 Release DLL，通过系统 dotnet 启动并采用测试进程专用 TEMP/TMP；这不等于自包含单 EXE 的默认启动、提权、下载信誉/SmartScreen 或真实安装流程已经验收。
+- 默认 apphost 在本工作区继承 Low 完整性，首轮发生 TEMP/HKCU 访问拒绝及 Restart Manager 错误 29；改用系统 dotnet 的对照结果已保留，未修改主机/用户 ACL、完整性策略、持久 TEMP 或安全策略来掩盖失败。
+- 没有对真实软件执行安装/卸载、修改防火墙/服务/计划任务、真实用户恢复或系统还原；除专用 HKCU/文件夹具外，写入路径通过替身验证。真实硬件/权限、语言地区、DPAPI 和跨卷故障仍需对应环境的平台验收。
+- 系统保护每卷状态及未可靠映射的厂商 SMART 寿命明确显示未知/原始值；数据缺失时报告不评分。重复与大文件自动回收均关闭，保留定位和人工核查入口。
+- 恢复拒绝无法安全覆盖的 EFS、重解析点、多链接等目标；已验证普通文件原子替换及失败保持原件，未声称覆盖恶意并发祖先连接点替换、所有文件系统与断电故障。
+- 历史导出有固定输入/记录/时长预算并明确标记截断；OS 文件读取或 DPAPI 自身的阻塞不构成严格实时保证。
+
+## 后续入口
+
+[README.md](<README.md>) 说明实际功能、验证和维护命令；[AGENTS.md](<AGENTS.md>) 记录构建入口与副作用边界；[集成探针说明](<tools/IntegrationProbe/README.md>) 说明实际 DLL 与 WPF 夹具契约；[release.yml](<.github/workflows/release.yml>) 是发布门槛依据。本记录是本轮 R01–R45 完成情况的仓库内权威记录，交互页面由同一数据生成。项目记忆未改写。

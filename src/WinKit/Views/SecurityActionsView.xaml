@@ -71,6 +71,7 @@
                 <StackPanel>
                     <TextBlock Text="本应用处置与恢复记录" Style="{StaticResource H2}" />
                     <TextBlock Text="先选择一条记录，再预览恢复。只处理本次自有资源；配置或归属变化时不会覆盖其他人的修改。记录及frp原配置按当前Windows账户加密保存。" Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,4,0,8" />
+                    <TextBlock Text="{Binding RecoveryReadSummary}" Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,8" AutomationProperties.Name="恢复记录读取摘要" />
                     <ListBox ItemsSource="{Binding Recoveries}" SelectedItem="{Binding SelectedRecovery}" DisplayMemberPath="StatusText" Height="148" AutomationProperties.Name="手动处置恢复记录" />
                     <Button Content="预览恢复选中记录" Style="{StaticResource BtnBase}" Command="{Binding PreviewRecoveryCommand}" HorizontalAlignment="Left" Margin="0,8,0,0" />
                 </StackPanel>

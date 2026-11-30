@@ -54,11 +54,14 @@ public sealed class RuntimeCheckService
 {
     private readonly InstalledSoftwareSnapshotCache _snapshot;
     private readonly bool _refreshSnapshotOnRead;
+    private readonly PackageCommandRunner _run;
 
     public RuntimeCheckService() : this(new InstalledSoftwareSnapshotCache())
         => _refreshSnapshotOnRead = true;
 
-    public RuntimeCheckService(InstalledSoftwareSnapshotCache snapshot) => _snapshot = snapshot;
+    public RuntimeCheckService(InstalledSoftwareSnapshotCache snapshot) : this(snapshot, null) { }
+    internal RuntimeCheckService(InstalledSoftwareSnapshotCache snapshot, PackageCommandRunner? run)
+    { _snapshot = snapshot; _run = run ?? ((exe, args, timeout) => AppManagerService.RunProcessAsync(exe, args, timeout)); }
 
     public List<RuntimeComponentItem> CheckAll()
     {
@@ -184,15 +187,16 @@ public sealed class RuntimeCheckService
         var prefix = $"{major}.";
         var ver = folderVersions
             .Where(v => v.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-            .OrderByDescending(v => v, StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(v => v, RuntimeVersionComparer)
             .FirstOrDefault() ?? "";
 
         if (string.IsNullOrWhiteSpace(ver))
         {
-            var match = allUninstall.FirstOrDefault(u =>
+            var match = allUninstall.Where(u =>
                 (u.Name.Contains($"Windows Desktop Runtime - {major}.", StringComparison.OrdinalIgnoreCase)
                  || u.Name.Contains($".NET Desktop Runtime {major}.", StringComparison.OrdinalIgnoreCase))
-                && u.Name.Contains("x64", StringComparison.OrdinalIgnoreCase));
+                && u.Name.Contains("x64", StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(u => u.Version, RuntimeVersionComparer).FirstOrDefault();
             if (!string.IsNullOrWhiteSpace(match.Name)) ver = match.Version;
         }
 
@@ -348,27 +352,56 @@ public sealed class RuntimeCheckService
 
     private void AddWindowsAppRuntime(List<RuntimeComponentItem> list)
     {
-        var versions = new List<string>();
-        foreach (var package in _snapshot.GetStorePackages())
-        {
-            var pkg = package.PackageFullName;
-            if (!pkg.StartsWith("Microsoft.WindowsAppRuntime.", StringComparison.OrdinalIgnoreCase)) continue;
-            var parts = pkg.Split('_');
-            if (parts.Length > 1) versions.Add(parts[1]);
-        }
-
-        var best = versions.OrderByDescending(v => v, StringComparer.OrdinalIgnoreCase).FirstOrDefault() ?? "";
+        var packages = _snapshot.GetStorePackages().Select(p => p.PackageFullName.Split('_'))
+            .Where(p => p.Length >= 3 && p[0].StartsWith("Microsoft.WindowsAppRuntime.", StringComparison.OrdinalIgnoreCase))
+            .Select(p => (Family: p[0], Version: p[1], Arch: p[2].ToLowerInvariant()))
+            .Where(p => p.Arch is "x64" or "x86" or "arm64" or "neutral").ToArray();
+        const string targetFamily = "Microsoft.WindowsAppRuntime.1.6";
+        var targetVersion = packages.Where(p => p.Family.Equals(targetFamily, StringComparison.OrdinalIgnoreCase) && p.Arch == "x64")
+            .Select(p => p.Version).OrderByDescending(v => v, RuntimeVersionComparer).FirstOrDefault() ?? "";
         list.Add(new RuntimeComponentItem
         {
-            Key = "winappruntime",
-            Name = "Windows App Runtime (WinUI / WinAppSDK)",
-            Category = "现代系统组件",
-            Architecture = "x64",
-            Description = "WinUI 3 与现代 Windows 应用 SDK 运行库",
-            InstallId = "Microsoft.WindowsAppRuntime.1.6",
-            IsInstalled = !string.IsNullOrWhiteSpace(best),
-            InstalledVersion = best
+            Key = "winappruntime", Name = "Windows App Runtime 1.6 (WinUI / WinAppSDK)", Category = "现代系统组件",
+            Architecture = "x64", Description = "WinUI 3 与现代 Windows 应用 SDK 1.6 x64 运行库；其它架构和版本族独立列出",
+            InstallId = targetFamily, IsInstalled = targetVersion.Length > 0, InstalledVersion = targetVersion
         });
+        foreach (var group in packages.Where(p => !(p.Family.Equals(targetFamily, StringComparison.OrdinalIgnoreCase) && p.Arch == "x64"))
+            .GroupBy(p => (Family: p.Family.ToLowerInvariant(), p.Arch)).OrderBy(g => g.Key.Family, StringComparer.Ordinal).ThenBy(g => g.Key.Arch))
+        {
+            list.Add(new RuntimeComponentItem
+            {
+                Key = $"winappruntime:{group.Key.Family}:{group.Key.Arch}", Name = group.First().Family,
+                Category = "现代系统组件", Architecture = group.Key.Arch, CanInstall = false,
+                Description = "已检测到的其它架构或版本族；不能替代 1.6 x64 依赖", IsInstalled = true,
+                InstalledVersion = group.Select(p => p.Version).OrderByDescending(v => v, RuntimeVersionComparer).First()
+            });
+        }
+    }
+
+    internal static IComparer<string> RuntimeVersionComparer { get; } = Comparer<string>.Create(CompareRuntimeVersions);
+    internal static int CompareRuntimeVersions(string? left, string? right)
+    {
+        static bool Parse(string? text, out Version? core, out string[] pre)
+        {
+            var normalized = (text ?? "").Trim().Split('+')[0];
+            var dash = normalized.IndexOf('-');
+            pre = dash < 0 ? [] : normalized[(dash + 1)..].Split('.');
+            var numeric = dash < 0 ? normalized : normalized[..dash];
+            return Version.TryParse(numeric, out core) && (dash < 0 || pre.All(p => p.Length > 0 && p.All(c => char.IsAsciiLetterOrDigit(c) || c == '-')));
+        }
+        var lv = Parse(left, out var lcore, out var lp); var rv = Parse(right, out var rcore, out var rp);
+        if (lv != rv) return lv ? 1 : -1;
+        // Unparseable values sort below real versions, then ordinally for a stable visible fallback.
+        if (!lv) return StringComparer.OrdinalIgnoreCase.Compare(left, right);
+        var compare = lcore!.CompareTo(rcore); if (compare != 0) return compare;
+        if (lp.Length == 0 || rp.Length == 0) return (lp.Length == 0 ? 1 : 0).CompareTo(rp.Length == 0 ? 1 : 0);
+        for (var i = 0; i < Math.Min(lp.Length, rp.Length); i++)
+        {
+            var ln = ulong.TryParse(lp[i], out var lnum); var rn = ulong.TryParse(rp[i], out var rnum);
+            compare = ln && rn ? lnum.CompareTo(rnum) : ln != rn ? (ln ? -1 : 1) : StringComparer.Ordinal.Compare(lp[i], rp[i]);
+            if (compare != 0) return compare;
+        }
+        return lp.Length.CompareTo(rp.Length);
     }
 
     private List<(string Name, string Version)> LoadAllUninstallEntriesIncludingSystem()
@@ -411,9 +444,9 @@ public sealed class RuntimeCheckService
         if (item.InstallId.Equals("DISM:NetFx3", StringComparison.OrdinalIgnoreCase))
         {
             progress?.Invoke("正在通过 DISM 启用 .NET Framework 3.5（可能需要几分钟）…");
-            var (code, output, err) = await AppManagerService.RunProcessAsync(
+            var (code, output, err) = await _run(
                 "dism.exe",
-                "/Online /Enable-Feature /FeatureName:NetFx3 /All /NoRestart",
+                ["/Online", "/Enable-Feature", "/FeatureName:NetFx3", "/All", "/NoRestart"],
                 TimeSpan.FromMinutes(10));
 
             return code == 0
@@ -422,32 +455,9 @@ public sealed class RuntimeCheckService
         }
 
         progress?.Invoke($"正在通过 winget 安装「{item.Name}」…");
-        var forceFlag = item.IsInstalled ? " --force" : "";
-        var args = $"install --id \"{item.InstallId}\" --exact --accept-package-agreements --accept-source-agreements --disable-interactivity{forceFlag}";
-        var (exitCode, stdout, stderr) = await AppManagerService.RunProcessAsync("winget", args, TimeSpan.FromMinutes(10));
-
-        if (exitCode == 0
-            || stdout.Contains("成功安装", StringComparison.OrdinalIgnoreCase)
-            || stdout.Contains("Successfully installed", StringComparison.OrdinalIgnoreCase)
-            || stdout.Contains("已安装现有的包", StringComparison.OrdinalIgnoreCase)
-            || stdout.Contains("No available upgrade", StringComparison.OrdinalIgnoreCase))
-        {
-            return (true, $"「{item.Name}」已安装就绪");
-        }
-
-        // 回退交互模式重试
-        progress?.Invoke($"「{item.Name}」安装器需要界面交互，正在以交互模式运行…");
-        var interactiveArgs = $"install --id \"{item.InstallId}\" --exact --accept-package-agreements --accept-source-agreements --interactive{forceFlag}";
-        var (code2, stdout2, stderr2) = await AppManagerService.RunProcessAsync("winget", interactiveArgs, TimeSpan.FromMinutes(10));
-
-        if (code2 == 0
-            || stdout2.Contains("成功安装", StringComparison.OrdinalIgnoreCase)
-            || stdout2.Contains("Successfully installed", StringComparison.OrdinalIgnoreCase))
-        {
-            return (true, $"「{item.Name}」已安装就绪");
-        }
-
-        var detail = string.IsNullOrWhiteSpace(stderr2) ? stdout2 : stderr2;
-        return (false, $"安装「{item.Name}」未完成：{detail.Trim()}");
+        var args = AppManagerService.WingetArguments("install", item.InstallId, item.IsInstalled);
+        var (exitCode, stdout, stderr) = await _run("winget", args, TimeSpan.FromMinutes(10));
+        return exitCode == 0 ? (true, $"「{item.Name}」安装命令已完成；刷新后核验实际状态")
+            : (false, $"安装「{item.Name}」未完成（错误码 {exitCode}）：{(string.IsNullOrWhiteSpace(stderr) ? stdout : stderr).Trim()}");
     }
 }

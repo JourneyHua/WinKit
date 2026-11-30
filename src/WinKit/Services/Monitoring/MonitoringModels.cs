@@ -57,6 +57,11 @@ public sealed record MonitoringSystemSample
 public sealed record MonitoringDiskSample
 {
     public string Name { get; init; } = "";
+    /// <summary>Windows volume GUID; a mount-point fallback is only used for supplied/legacy samples.</summary>
+    public string VolumeId { get; init; } = "";
+    public bool IsAvailable { get; init; } = true;
+    [JsonIgnore] public string Identity => (string.IsNullOrWhiteSpace(VolumeId) ? Name : VolumeId).Trim().ToUpperInvariant();
+    [JsonIgnore] public bool HasCapacity => IsAvailable && Identity.Length > 0 && TotalBytes > 0 && AvailableBytes >= 0 && AvailableBytes <= TotalBytes;
     public long TotalBytes { get; init; }
     public long AvailableBytes { get; init; }
 }

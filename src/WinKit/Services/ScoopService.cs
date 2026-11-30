@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
+using System.Text;
+using System.Text.RegularExpressions;
 
 namespace WinKit.Services;
 
@@ -12,6 +14,7 @@ public sealed class ScoopPackage
     public string Bucket { get; init; } = "";
     public string InstallPath { get; init; } = "";
     public bool IsGlobal { get; init; }
+    public string Root { get; init; } = "";
 
     /// <summary>读不到已装版本时不报“可升级”，否则界面会出现「未知 → 26.06」这种假升级。</summary>
     public bool HasUpdate => !string.IsNullOrWhiteSpace(Version)
@@ -33,49 +36,53 @@ public sealed class ScoopPackage
 /// </summary>
 public sealed class ScoopService
 {
-    private static readonly string[] ScoopRoots =
-    {
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "scoop"),
-        @"C:\ProgramData\scoop"
-    };
-
+    internal sealed record ScoopRoot(string Path, bool IsGlobal);
+    private readonly IReadOnlyList<ScoopRoot> _roots;
     private readonly Func<string, string> _readManifestText;
+    private readonly PackageCommandRunner _run;
+    public string? Root => _roots.FirstOrDefault()?.Path;
+    public bool IsInstalled => _roots.Count > 0;
 
-    public string? Root { get; }
-    public bool IsInstalled => Root is not null;
-
-    public ScoopService() : this(null)
-    {
-    }
-
-    /// <summary>传入 roots 便于自测用临时目录；正常调用走默认的 user / global 两个位置。</summary>
+    public ScoopService() : this((IEnumerable<string>?)null) { }
     public ScoopService(IEnumerable<string>? roots) : this(roots, File.ReadAllText) { }
-
     internal ScoopService(IEnumerable<string>? roots, Func<string, string> readManifestText)
+        : this(roots?.Select(root => new ScoopRoot(root, IsDefaultGlobalRoot(root))) ?? DefaultRoots(), readManifestText) { }
+
+    internal ScoopService(IEnumerable<ScoopRoot> roots, Func<string, string> readManifestText, PackageCommandRunner? run = null)
     {
         _readManifestText = readManifestText;
-        var candidates = roots?.ToArray() ?? ScoopRoots;
-
-        foreach (var candidate in candidates)
-        {
-            if (string.IsNullOrWhiteSpace(candidate)) continue;
-            if (!Directory.Exists(Path.Combine(candidate, "apps"))) continue;
-
-            Root = candidate;
-            break;
-        }
+        _run = run ?? ((exe, args, timeout) => AppManagerService.RunProcessAsync(exe, args, timeout));
+        _roots = roots.Where(r => !string.IsNullOrWhiteSpace(r.Path))
+            .Select(r => r with { Path = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(r.Path)) })
+            .Where(r => Directory.Exists(System.IO.Path.Combine(r.Path, "apps")))
+            .DistinctBy(r => r.Path, StringComparer.OrdinalIgnoreCase).ToArray();
     }
+
+    private static IEnumerable<ScoopRoot> DefaultRoots()
+    {
+        var user = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "scoop");
+        var global = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "scoop");
+        var customUser = Environment.GetEnvironmentVariable("SCOOP");
+        var customGlobal = Environment.GetEnvironmentVariable("SCOOP_GLOBAL");
+        if (!string.IsNullOrWhiteSpace(customUser)) yield return new(customUser, false);
+        if (!string.IsNullOrWhiteSpace(customGlobal)) yield return new(customGlobal, true);
+        yield return new(user, false); yield return new(global, true);
+    }
+
+    private static bool IsDefaultGlobalRoot(string root)
+        => Path.GetFullPath(root).Equals(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "scoop"), StringComparison.OrdinalIgnoreCase)
+            || (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("SCOOP_GLOBAL")) && Path.GetFullPath(root).Equals(Path.GetFullPath(Environment.GetEnvironmentVariable("SCOOP_GLOBAL")!), StringComparison.OrdinalIgnoreCase));
 
     /// <summary>枚举本机 scoop 已安装包，并和本地 bucket 清单比对出可升级版本。</summary>
     public List<ScoopPackage> Load()
     {
         var packages = new List<ScoopPackage>();
-        if (Root is null) return packages;
+        foreach (var root in _roots)
+        {
+        var appsDir = Path.Combine(root.Path, "apps");
+        if (!Directory.Exists(appsDir)) continue;
 
-        var appsDir = Path.Combine(Root, "apps");
-        if (!Directory.Exists(appsDir)) return packages;
-
-        var bucketsDir = Path.Combine(Root, "buckets");
+        var bucketsDir = Path.Combine(root.Path, "buckets");
         var bucketDirs = Directory.Exists(bucketsDir) ? Directory.GetDirectories(bucketsDir) : Array.Empty<string>();
 
         foreach (var appDir in Directory.GetDirectories(appsDir))
@@ -90,7 +97,7 @@ public sealed class ScoopService
             if (string.IsNullOrWhiteSpace(version)) version = "版本未知";
 
             // bucket 清单里找不到时按当前版本处理（不虚报可升级）
-            var info = FindLatestVersion(name, bucket, bucketDirs);
+            var info = FindLatestVersion(root.Path, name, bucket, bucketDirs);
             var latestVersion = info.Version ?? version;
             var bucketName = !string.IsNullOrWhiteSpace(info.Bucket) ? info.Bucket! : bucket;
 
@@ -101,19 +108,17 @@ public sealed class ScoopService
                 LatestVersion = latestVersion,
                 Bucket = string.IsNullOrWhiteSpace(bucketName) ? "?" : bucketName,
                 InstallPath = currentDir,
-                IsGlobal = IsGlobalRoot()
+                IsGlobal = root.IsGlobal,
+                Root = root.Path
             });
         }
 
+        }
         return packages
             .OrderByDescending(p => p.HasUpdate)
             .ThenBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
     }
-
-    private bool IsGlobalRoot()
-        => Root is not null &&
-           Root.StartsWith(@"C:\ProgramData", StringComparison.OrdinalIgnoreCase);
 
     private (string Version, string Bucket) ReadManifest(string currentDir, string name)
     {
@@ -166,16 +171,15 @@ public sealed class ScoopService
 
     /// <summary>只读已安装包的同名清单；已知来源时不从别的 bucket 借用版本。</summary>
     private (string? Version, string? Bucket) FindLatestVersion(
-        string name, string bucket, IEnumerable<string> bucketDirs)
+        string root, string name, string bucket, IEnumerable<string> bucketDirs)
     {
-        if (Root is null) return (null, null);
         if (!string.IsNullOrWhiteSpace(bucket)
             && (bucket is "." or ".." || bucket.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0))
             return (null, null);
 
         var candidates = string.IsNullOrWhiteSpace(bucket)
             ? bucketDirs
-            : new[] { Path.Combine(Root, "buckets", bucket) };
+            : new[] { Path.Combine(root, "buckets", bucket) };
         foreach (var bucketDir in candidates)
         {
             var file = Path.Combine(bucketDir, "bucket", name + ".json");
@@ -194,33 +198,32 @@ public sealed class ScoopService
         return (null, null);
     }
 
-    /// <summary>执行 scoop 命令（update/uninstall/cleanup）。需要网络，且 scoop 必须在 PATH 里。</summary>
-    public async Task<(bool Ok, string Message)> RunScoopAsync(string arguments, TimeSpan? timeout = null)
-    {
-        var (code, output, err) = await AppManagerService.RunProcessAsync(
-            "scoop.cmd",
-            arguments,
-            timeout ?? TimeSpan.FromMinutes(5),
-            AppManagerService.GetOemEncoding());
-
-        var text = string.Join("\n", new[] { output, err }.Where(t => !string.IsNullOrWhiteSpace(t))).Trim();
-        return code == 0
-            ? (true, string.IsNullOrWhiteSpace(text) ? "完成" : text)
-            : (false, string.IsNullOrWhiteSpace(text) ? $"scoop 返回失败（错误码 {code}）" : text);
-    }
-
-    /// <summary>scoop 是否在 PATH 里可用。</summary>
-    public static bool CommandAvailable()
+    /// <summary>仅对所选根目录与作用域的一个包执行动作，不经 cmd.exe 拼接。</summary>
+    public async Task<(bool Ok, string Message)> RunPackageAsync(string root, string package, bool isGlobal, string verb, TimeSpan? timeout = null)
     {
         try
         {
-            var path = Environment.GetEnvironmentVariable("PATH") ?? "";
-            return path.Split(';', StringSplitOptions.RemoveEmptyEntries)
-                .Any(dir => File.Exists(Path.Combine(dir.Trim(), "scoop.cmd")));
+            var selected = _roots.SingleOrDefault(r => r.Path.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)), StringComparison.OrdinalIgnoreCase) && r.IsGlobal == isGlobal);
+            if (selected is null) return (false, "所选 Scoop 根目录或作用域已变化，请重新检测。");
+            if (verb is not ("update" or "uninstall" or "cleanup") || !Regex.IsMatch(package, "^[a-zA-Z0-9][a-zA-Z0-9._-]*$"))
+                return (false, "Scoop 动作或包名无效。");
+            if (!Directory.Exists(Path.Combine(selected.Path, "apps", package, "current")))
+                return (false, "所选根目录中未找到该包，请重新检测。");
+            var commandRoot = new[] { selected }.Concat(_roots.Where(r => !r.IsGlobal))
+                .FirstOrDefault(r => File.Exists(Path.Combine(r.Path, "apps", "scoop", "current", "bin", "scoop.ps1")));
+            if (commandRoot is null) return (false, "未找到所选安装使用的 scoop.ps1；未执行动作。");
+            static string Quote(string value) => "'" + value.Replace("'", "''") + "'";
+            var scriptPath = Path.Combine(commandRoot.Path, "apps", "scoop", "current", "bin", "scoop.ps1");
+            var userRoot = isGlobal ? commandRoot.Path : selected.Path;
+            var globalRoot = isGlobal ? selected.Path : _roots.FirstOrDefault(r => r.IsGlobal)?.Path
+                ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "scoop");
+            var script = $"$ErrorActionPreference='Stop'; $env:SCOOP={Quote(userRoot)}; $env:SCOOP_GLOBAL={Quote(globalRoot)}; & {Quote(scriptPath)} {Quote(verb)} {Quote(package)}{(isGlobal ? " '--global'" : "")}; if (-not $?) {{ exit 1 }}; exit 0";
+            var args = new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(script)) };
+            var (code, output, error) = await _run("powershell.exe", args, timeout ?? TimeSpan.FromMinutes(5)).ConfigureAwait(false);
+            var text = string.Join("\n", new[] { output, error }.Where(t => !string.IsNullOrWhiteSpace(t))).Trim();
+            return code == 0 ? (true, text.Length == 0 ? "命令已完成，请刷新核验。" : text)
+                : (false, $"Scoop 返回失败（错误码 {code}）：{text}");
         }
-        catch (Exception)
-        {
-            return false;
-        }
+        catch (Exception ex) { return (false, $"Scoop 操作未执行：{ex.Message}"); }
     }
 }

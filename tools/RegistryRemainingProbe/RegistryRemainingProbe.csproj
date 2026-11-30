@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/WinKit/Core/Mvvm.cs" Link="Mvvm.cs" />
+    <Compile Include="../../src/WinKit/Services/RegistryCleanupSafety.cs" Link="RegistryCleanupSafety.cs" />
+    <Compile Include="../../src/WinKit/Services/RegistryAuditService.cs" Link="RegistryAuditService.cs" />
+    <Compile Include="../../src/WinKit/Services/FileAssocService.cs" Link="FileAssocService.cs" />
+    <Compile Include="../../src/WinKit/Services/StartupServiceManager.cs" Link="StartupServiceManager.cs" />
+    <Compile Include="../../src/WinKit/Services/ThisPcService.cs" Link="ThisPcService.cs" />
+    <Compile Include="../../src/WinKit/ViewModels/StartupServiceViewModel.cs" Link="StartupServiceViewModel.cs" />
+  </ItemGroup>
+</Project>

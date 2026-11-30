@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Globalization;
+using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -8,7 +9,22 @@ using System.Text.Json;
 namespace WinKit.Services;
 
 public sealed record DiagnosticHistoryUsage(long Bytes, int Files, bool Enabled);
-public sealed record DiagnosticHistoryExport(int DetailRecords, int AlertRecords, int SkippedRecords);
+public sealed record DiagnosticHistoryExport(int DetailRecords, int AlertRecords, int SkippedRecords, int SkippedSegments = 0, bool LimitReached = false);
+public sealed record DiagnosticHistoryEvent(DateTimeOffset Time, string State, AnomalyAlert Alert)
+{
+    public string StateText => State == "Resolved" ? "已解除" : "观察到";
+    public string Title => Alert.Title;
+    public string Detail => Alert.Detail;
+    public string SeverityText => Alert.SeverityText;
+}
+public sealed record DiagnosticHistoryRead(IReadOnlyList<DiagnosticHistoryEvent> Events, int SkippedRecords, int SkippedSegments, bool LimitReached);
+public sealed record DiagnosticHistoryReadLimits
+{
+    public TimeSpan Duration { get; init; } = TimeSpan.FromSeconds(30);
+    public long InputBytes { get; init; } = 256L << 20;
+    public int Records { get; init; } = 100_000;
+    public int Segments { get; init; } = 1024;
+}
 
 /// <summary>Encrypted JSON-lines segments: at most 7 days of details, 30 days of alerts and 256 MiB total.
 /// Export uses a separate allowlisted projection and a fresh pseudonym key; raw evidence is never exported.</summary>
@@ -71,23 +87,27 @@ public sealed class DiagnosticHistoryStore
             PruneCore(snapshot.CapturedAt);
         }
     }
-    public IReadOnlyList<AnomalyAlert> ReadRecentAlerts(int maximum = 200)
+    public IReadOnlyList<DiagnosticHistoryEvent> ReadRecentAlerts(int maximum = 200) => ReadRecentEvents(maximum).Events;
+    public DiagnosticHistoryRead ReadRecentEvents(int maximum = 200, CancellationToken cancellationToken = default, DiagnosticHistoryReadLimits? limits = null)
     {
-        lock (_gate)
+        var read = new ReadBudget(cancellationToken, limits);
+        var result = new List<DiagnosticHistoryEvent>();
+        using var snapshot = CaptureSnapshot("alert-", read);
+        try
         {
-            var result = new List<AnomalyAlert>();
-            foreach (var file in Files().Where(f => f.Name.StartsWith("alert-", StringComparison.Ordinal))
-                .OrderByDescending(f => ParseBucket(f.Name)).ThenByDescending(f => f.LastWriteTimeUtc))
-            {
-                var records = Read(file).Select(e => Deserialize<AlertRecord>(e)).Where(r => r is not null).Select(r => r!).Reverse();
-                foreach (var record in records)
+            foreach (var file in snapshot.Files)
+                foreach (var envelope in Read(file, read))
                 {
-                    result.Add(record.Alert);
-                    if (result.Count >= Math.Clamp(maximum, 1, 2048)) return result;
+                    var record = Deserialize<AlertRecord>(envelope);
+                    read.Check();
+                    if (record is null) { read.SkippedRecords++; continue; }
+                    result.Add(new(record.Time, record.State, record.Alert));
+                    // Bounded top-N collection; the ordering is the event time, never a GUID or the alert's LastSeen.
+                    if (result.Count > 4096) result = result.OrderByDescending(e => e.Time).Take(2048).ToList();
                 }
-            }
-            return result;
         }
+        catch (HistoryBudgetException) { read.LimitReached = true; }
+        return new(result.OrderByDescending(e => e.Time).Take(Math.Clamp(maximum, 1, 2048)).ToArray(), read.SkippedRecords, read.SkippedSegments, read.LimitReached);
     }
     public void Prune(DateTimeOffset utcNow) { lock (_gate) { if (Directory.Exists(_directory)) PruneCore(utcNow); } }
     public void Clear()
@@ -100,32 +120,35 @@ public sealed class DiagnosticHistoryStore
     }
 
     /// <summary>Creates a new file only. Counts and per-export aliases remain useful without disclosing identifiers or evidence text.</summary>
-    public DiagnosticHistoryExport ExportRedacted(string destinationPath, CancellationToken cancellationToken = default)
+    public DiagnosticHistoryExport ExportRedacted(string destinationPath, CancellationToken cancellationToken = default, DiagnosticHistoryReadLimits? limits = null)
     {
-        lock (_gate)
+        var read = new ReadBudget(cancellationToken, limits);
+        using var snapshot = CaptureSnapshot(null, read);
+        var destination = Path.GetFullPath(destinationPath);
+        MonitoringStorageSafety.CheckPath(destination);
+        var key = RandomNumberGenerator.GetBytes(32);
+        var details = 0; var alerts = 0;
+        string Alias(string value) => Convert.ToHexString(HMACSHA256.HashData(key, Encoding.UTF8.GetBytes(value)))[..20];
+        var created = false;
+        try
         {
-            var destination = Path.GetFullPath(destinationPath);
-            MonitoringStorageSafety.CheckPath(destination);
-            var key = RandomNumberGenerator.GetBytes(32);
-            var details = 0; var alerts = 0; var skipped = 0;
-            string Alias(string value) => Convert.ToHexString(HMACSHA256.HashData(key, Encoding.UTF8.GetBytes(value)))[..20];
-            var created = false;
+            using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            created = true;
+            using var writer = new StreamWriter(output, new UTF8Encoding(false));
+            writer.WriteLine(JsonSerializer.Serialize(new { format = "WinKit.Monitoring.Redacted.v1", redaction = "Fresh per-export aliases; no account, address, path, process name, title, detail or evidence text" }));
             try
             {
-                using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                created = true;
-                using var writer = new StreamWriter(output, new UTF8Encoding(false));
-                writer.WriteLine(JsonSerializer.Serialize(new { format = "WinKit.Monitoring.Redacted.v1", redaction = "Fresh per-export aliases; no account, address, path, process name, title, detail or evidence text" }));
-                foreach (var file in Files().OrderBy(f => f.Name))
+                foreach (var file in snapshot.Files)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    foreach (var envelope in Read(file))
+                    foreach (var envelope in Read(file, read))
                     {
                         cancellationToken.ThrowIfCancellationRequested();
                         if (file.Name.StartsWith("detail-", StringComparison.Ordinal))
                         {
                             var record = Deserialize<DetailRecord>(envelope);
-                            if (record is null) { skipped++; continue; }
+                            read.Check();
+                            if (record is null) { read.SkippedRecords++; continue; }
                             writer.WriteLine(JsonSerializer.Serialize(new
                             {
                                 kind = "detail", time = record.Time, processCount = record.ProcessCount, truncated = record.Truncated,
@@ -141,7 +164,8 @@ public sealed class DiagnosticHistoryStore
                         else
                         {
                             var record = Deserialize<AlertRecord>(envelope);
-                            if (record is null) { skipped++; continue; }
+                            read.Check();
+                            if (record is null) { read.SkippedRecords++; continue; }
                             var a = record.Alert;
                             var rule = a.Id.Split(':')[0];
                             // Rule IDs are generated internally; deny unexpected text rather than exporting arbitrary strings.
@@ -152,11 +176,13 @@ public sealed class DiagnosticHistoryStore
                         }
                     }
                 }
-                return new(details, alerts, skipped);
             }
-            catch { if (created) { try { File.Delete(destination); } catch { } } throw; }
-            finally { CryptographicOperations.ZeroMemory(key); }
+            catch (HistoryBudgetException) { read.LimitReached = true; }
+            read.CancellationToken.ThrowIfCancellationRequested();
+            return new(details, alerts, read.SkippedRecords, read.SkippedSegments, read.LimitReached);
         }
+        catch { if (created) { try { File.Delete(destination); } catch { } } throw; }
+        finally { CryptographicOperations.ZeroMemory(key); }
     }
 
     private void Write<T>(string kind, DateTimeOffset time, T data)
@@ -174,29 +200,133 @@ public sealed class DiagnosticHistoryStore
         using (var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read)) stream.Write(bytes);
         TrimCapacity();
     }
-    private IEnumerable<Envelope?> Read(FileInfo file)
+    // Open handles pin each file's identity and a length boundary under the append lock. Appends remain allowed;
+    // Clear/prune may unlink a segment while this reader finishes the captured prefix through its delete-shared handle.
+    // No decryption, data copying or destination I/O occurs under _gate.
+    private SegmentSet CaptureSnapshot(string? prefix, ReadBudget read)
     {
-        MonitoringStorageSafety.CheckPath(file.FullName);
-        // Segment size and the file-size guard bound ReadLine even if the file was externally corrupted.
-        if (file.Length > SegmentBytes + MaximumLineBytes) throw new InvalidDataException("监测历史段超过允许大小");
-        using var stream = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.Read);
-        using var reader = new StreamReader(stream, Encoding.UTF8);
+        var result = new SegmentSet();
+        try
+        {
+            lock (_gate)
+            {
+                read.Check();
+                MonitoringStorageSafety.CheckPath(_directory);
+                if (!Directory.Exists(_directory)) return result;
+                var files = new DirectoryInfo(_directory).EnumerateFiles("*.jsonl", SearchOption.TopDirectoryOnly)
+                    .Where(f => { read.Check(); return ParseBucket(f.Name) is not null && (prefix is null || f.Name.StartsWith(prefix, StringComparison.Ordinal)); })
+                    .Take(read.MaximumSegments + 1).ToArray();
+                if (files.Length > read.MaximumSegments) { read.SkippedSegments++; read.LimitReached = true; }
+                long bytes = 0;
+                foreach (var file in files.Take(read.MaximumSegments).OrderByDescending(f => ParseBucket(f.Name)).ThenByDescending(f => f.LastWriteTimeUtc))
+                {
+                    read.Check();
+                    FileStream? stream = null;
+                    try
+                    {
+                        MonitoringStorageSafety.CheckPath(file.FullName);
+                        stream = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                        var length = stream.Length;
+                        if (length > SegmentBytes + MaximumLineBytes) { stream.Dispose(); read.SkippedSegments++; continue; }
+                        if (bytes + length > read.MaximumInputBytes) { stream.Dispose(); read.SkippedSegments++; read.LimitReached = true; continue; }
+                        bytes += length;
+                        result.Files.Add(new(file.Name, stream, length));
+                    }
+                    catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException) { stream?.Dispose(); read.SkippedSegments++; }
+                }
+            }
+            return result;
+        }
+        catch (HistoryBudgetException) { read.LimitReached = true; return result; }
+        catch { result.Dispose(); throw; }
+    }
+    private static IEnumerable<Envelope?> Read(Segment file, ReadBudget read)
+    {
+        byte[]? bytes = null;
+        try
+        {
+            bytes = new byte[checked((int)file.Length)];
+            var offset = 0;
+            while (offset < bytes.Length)
+            {
+                read.Check();
+                var count = file.Stream.Read(bytes, offset, Math.Min(65536, bytes.Length - offset));
+                if (count == 0) throw new EndOfStreamException();
+                offset += count;
+            }
+        }
+        catch (IOException) { bytes = null; read.SkippedSegments++; }
+        if (bytes is null) yield break;
+        using var reader = new StreamReader(new MemoryStream(bytes, writable: false), Encoding.UTF8);
         string? line;
         while ((line = reader.ReadLine()) is not null)
         {
+            read.Check();
+            if (read.RecordsRead++ >= read.MaximumRecords) throw new HistoryBudgetException();
             Envelope? result = null;
-            try { result = JsonSerializer.Deserialize<Envelope>(line); } catch (JsonException) { }
-            // Preserve a skipped-record marker so corruption cannot abort a read or disappear from export counts.
-            yield return result is { Version: 1, Data.Length: > 0 and <= MaximumLineBytes } ? result : null;
+            if (Encoding.UTF8.GetByteCount(line) <= MaximumLineBytes)
+                try { result = JsonSerializer.Deserialize<Envelope>(line); } catch (JsonException) { }
+            // A marker for every invalid line preserves record-level skipped counts.
+            yield return result is { Version: 1, Time: var time, Data.Length: > 0 and <= MaximumLineBytes } && time != default ? result : null;
         }
     }
     private T? Deserialize<T>(Envelope? envelope) where T : class
     {
         if (envelope is null) return null;
         byte[]? plaintext = null;
-        try { plaintext = _protector.Unprotect(Convert.FromBase64String(envelope.Data)); return JsonSerializer.Deserialize<T>(plaintext); }
-        catch (Exception ex) when (ex is JsonException or FormatException or CryptographicException or Win32Exception) { return null; }
+        try
+        {
+            plaintext = _protector.Unprotect(Convert.FromBase64String(envelope.Data));
+            if (plaintext.Length > MaximumLineBytes) return null;
+            var result = JsonSerializer.Deserialize<T>(plaintext);
+            return result switch
+            {
+                AlertRecord alert when alert.Time == envelope.Time && ValidAlert(alert) => result,
+                DetailRecord detail when detail.Time == envelope.Time && ValidDetail(detail) => result,
+                _ => null
+            };
+        }
+        catch (Exception ex) when (ex is JsonException or FormatException or CryptographicException or Win32Exception or ArgumentException) { return null; }
         finally { if (plaintext is not null) CryptographicOperations.ZeroMemory(plaintext); }
+    }
+    private static bool Text(string? value, int maximum) => value is not null && value.Length <= maximum;
+    private static bool ValidAlert(AlertRecord record) => record.Time != default && record.State is "Observed" or "Resolved"
+        && record.Alert is { } a && a.Id is { Length: > 0 and <= 512 } && Enum.IsDefined(a.Severity)
+        && Text(a.Title, 256) && Text(a.Detail, 2048) && Text(a.Source, 128)
+        && a.FirstSeen != default && a.LastSeen >= a.FirstSeen && record.Time >= a.LastSeen
+        && a.Evidence is { Count: <= 16 } && a.Evidence.All(e => Text(e, 1024));
+    private static bool ValidDetail(DetailRecord record) => record.Time != default && record.ProcessCount >= 0
+        && record.Processes is { Length: <= 256 } && record.Processes.Length <= record.ProcessCount
+        && record.Processes.All(p => p is not null && p.ProcessId >= 0 && Text(p.Name, 128) && Text(p.ExecutablePath, 32768))
+        && (record.System is null || record.System.Issues is { Count: <= 64 } && record.System.Issues.All(i => Text(i, 1024)))
+        && record.Collectors is { Length: <= 64 } && record.Collectors.All(c => c is not null && Text(c.Source, 128))
+        && record.Connections is { Length: <= 128 } && record.Connections.All(c => c is not null && Text(c.Protocol, 128) && Text(c.LocalAddress, 512) && Text(c.RemoteAddress, 512))
+        && record.Logins is { Length: <= 128 } && record.Logins.All(e => e is not null && Text(e.SourceAddress, 512) && Text(e.Account, 512) && Text(e.LogonType, 512))
+        && record.Tunnels is { Length: <= 64 } && record.Tunnels.All(t => t is not null && Text(t.Name, 512) && Text(t.Type, 128));
+    private sealed record Segment(string Name, FileStream Stream, long Length);
+    private sealed class SegmentSet : IDisposable
+    {
+        public List<Segment> Files { get; } = [];
+        public void Dispose() { foreach (var file in Files) file.Stream.Dispose(); }
+    }
+    private sealed class HistoryBudgetException : Exception { }
+    private sealed class ReadBudget
+    {
+        private readonly Stopwatch _clock = Stopwatch.StartNew();
+        private readonly TimeSpan _duration;
+        public readonly CancellationToken CancellationToken;
+        public readonly long MaximumInputBytes;
+        public readonly int MaximumRecords, MaximumSegments;
+        public int SkippedRecords, SkippedSegments, RecordsRead;
+        public bool LimitReached;
+        public ReadBudget(CancellationToken token, DiagnosticHistoryReadLimits? limits)
+        {
+            limits ??= new(); CancellationToken = token;
+            _duration = limits.Duration > TimeSpan.Zero && limits.Duration <= TimeSpan.FromSeconds(30) ? limits.Duration : TimeSpan.FromSeconds(30);
+            MaximumInputBytes = Math.Clamp(limits.InputBytes, 1, 256L << 20);
+            MaximumRecords = Math.Clamp(limits.Records, 1, 100_000); MaximumSegments = Math.Clamp(limits.Segments, 1, 1024);
+        }
+        public void Check() { CancellationToken.ThrowIfCancellationRequested(); if (_clock.Elapsed >= _duration) throw new HistoryBudgetException(); }
     }
     private void EnsureDirectory() { MonitoringStorageSafety.CheckPath(_directory); Directory.CreateDirectory(_directory); }
     private FileInfo[] Files()

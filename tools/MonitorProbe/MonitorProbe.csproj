@@ -10,6 +10,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
+    <Compile Include="ReviewRegression.cs" />
     <Compile Include="ExposureProbeDependencies.cs" />
     <Compile Include="../../src/WinKit/Services/ExposureModels.cs" Link="Exposure/ExposureModels.cs" />
     <Compile Include="../../src/WinKit/Services/ExposureSnapshotService.cs" Link="Exposure/ExposureSnapshotService.cs" />

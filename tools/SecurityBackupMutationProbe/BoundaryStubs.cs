@@ -34,6 +34,7 @@ namespace System.Windows.Input
 namespace WinKit.Core
 {
     public interface IModule { void Refresh(); }
+    public sealed record BackupListing(IReadOnlyList<FileInfo> Files, IReadOnlyList<string> Errors);
     public sealed record BackupPreview(string Title, string TargetsText, string ContentHash, bool RequiresElevation);
     public sealed record JournalRestoreResult(bool Succeeded, string Message);
     public sealed class OperationSnapshot
@@ -53,7 +54,7 @@ namespace WinKit.Core
         public event Action? OperationStateChanged { add { } remove { } }
         public int RestoreCalls, RollbackCalls, PreviewCalls, ListCalls;
         public Action? RestoreWork, RollbackWork;
-        public List<FileInfo> ListBackups() { ListCalls++; return []; }
+        public BackupListing ListBackupsWithStatus() { ListCalls++; return new([], []); }
         public BackupPreview PreviewBackup(string path) { PreviewCalls++; return new("fixture", "fixture only", "fixture-hash", false); }
         public void RestoreBackup(string path, string hash)
         { if (hash != "fixture-hash") throw new Exception("Preview hash was not preserved"); RestoreCalls++; RestoreWork?.Invoke(); }
@@ -76,12 +77,14 @@ namespace WinKit.Services
     }
     public sealed class RemediationRecoveryRecord { public bool CanRecover => true; }
     public sealed record RemediationResult(string Message, string? RecordId = null);
+    public sealed record RemediationRecoveryRead(IReadOnlyList<RemediationRecoveryRecord> Records) { public string Summary => "fixture records"; }
     public sealed class RemediationService
     {
         public bool IsAdministrator => false;
         public int ExecuteCalls;
         public Func<Task>? ExecuteWork;
         public IReadOnlyList<RemediationRecoveryRecord> LoadRecoveries() => [];
+        public RemediationRecoveryRead LoadRecoveryReport() => new([]);
         public Task<RemediationPlan> PreviewIpBlockAsync(string ip, TimeSpan duration, string[] sources, CancellationToken ct) => Task.FromResult(new RemediationPlan());
         public Task<RemediationPlan> PreviewServiceAsync(string name, bool restart, CancellationToken ct) => Task.FromResult(new RemediationPlan());
         public Task<RemediationPlan> PreviewFrpAsync(string path, int pid, string tunnel, CancellationToken ct) => Task.FromResult(new RemediationPlan());

@@ -99,17 +99,32 @@ public sealed class MonitoringWindowsCollector : IMonitoringCollector
         var disks = await Task.Run(() =>
         {
             var values = new List<MonitoringDiskSample>();
-            foreach (var drive in DriveInfo.GetDrives().Where(d => d.DriveType == DriveType.Fixed).Take(64))
+            foreach (var drive in DriveInfo.GetDrives().Take(64))
             {
                 deadline.Token.ThrowIfCancellationRequested();
-                try { if (drive.IsReady) values.Add(new() { Name = drive.Name, TotalBytes = drive.TotalSize, AvailableBytes = drive.AvailableFreeSpace }); }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { issues.Add($"卷 {drive.Name} 余量不可读取"); }
+                var identity = new StringBuilder(64);
+                var volumeId = GetVolumeNameForVolumeMountPoint(drive.Name, identity, identity.Capacity) ? identity.ToString() : "";
+                try
+                {
+                    if (drive.DriveType != DriveType.Fixed) continue;
+                    if (!drive.IsReady || volumeId.Length == 0) throw new IOException("卷状态或身份未知");
+                    values.Add(new() { Name = drive.Name, VolumeId = volumeId, TotalBytes = drive.TotalSize, AvailableBytes = drive.AvailableFreeSpace });
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    values.Add(new() { Name = drive.Name, VolumeId = volumeId, IsAvailable = false });
+                    issues.Add($"卷 {drive.Name} 身份或余量不可读取；旧告警保留为过期");
+                }
             }
             return values.ToArray();
         }, deadline.Token).ConfigureAwait(false);
         return new MonitoringSecuritySample { CollectedAt = DateTimeOffset.UtcNow, FirewallEnabled = Boolean(root, "firewall"),
             DefenderEnabled = Boolean(root, "defender"), Disks = disks, Issues = issues.ToArray() };
     }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetVolumeNameForVolumeMountPoint(string volumeMountPoint, StringBuilder volumeName, int bufferLength);
 
     internal static async Task<string> ReadBoundedAsync(TextReader reader, int maximum, CancellationToken cancellationToken)
     {

@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
+using System.Threading;
 
 namespace WinKit.Services;
 
@@ -9,6 +11,8 @@ namespace WinKit.Services;
 internal sealed class AppUpdatePreferences
 {
     private static readonly TimeSpan CheckInterval = TimeSpan.FromHours(24);
+    private static readonly TimeSpan FutureClockTolerance = TimeSpan.FromMinutes(5);
+    private const int LockTimeoutMilliseconds = 1000;
     private readonly object _sync = new();
     private readonly string _directory;
     private readonly string _filePath;
@@ -69,15 +73,33 @@ internal sealed class AppUpdatePreferences
     private static bool IsDue(State state, DateTimeOffset utcNow) =>
         state.AutomaticChecksEnabled
         && (state.LastAutomaticCheckUtc is null
-            || utcNow >= state.LastAutomaticCheckUtc.Value
-            && utcNow - state.LastAutomaticCheckUtc.Value >= CheckInterval);
+            // 小幅回拨仍节流；明显在未来的旧时间由下一次成功预留原子归一化。
+            || state.LastAutomaticCheckUtc.Value - utcNow > FutureClockTolerance
+            || utcNow - state.LastAutomaticCheckUtc.Value >= CheckInterval);
 
     private FileStream AcquireLock()
     {
         AppUpdateStorage.EnsureDirectory(_directory);
-        AppUpdateStorage.EnsureRegularFileIfPresent(_lockPath);
-        // 不删除锁文件：删除再重建会让两个进程各自持有不同的锁。
-        return new FileStream(_lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        var started = Stopwatch.GetTimestamp();
+        var delayMilliseconds = 10;
+        while (true)
+        {
+            // 每次重试都重新校验路径；拒绝目录、重解析点及其它非共享冲突错误。
+            AppUpdateStorage.EnsureRegularFileIfPresent(_lockPath);
+            try
+            {
+                // 不删除锁文件：删除再重建会让两个进程各自持有不同的锁。
+                return new FileStream(_lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException exception) when ((exception.HResult & 0xFFFF) is 32 or 33)
+            {
+                // 仅 Windows ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION 可短暂重试。
+                var remaining = LockTimeoutMilliseconds - (int)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                if (remaining <= 0) throw;
+                Thread.Sleep(Math.Min(delayMilliseconds, remaining));
+                delayMilliseconds = Math.Min(delayMilliseconds * 2, 50);
+            }
+        }
     }
 
     private State Load()

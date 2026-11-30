@@ -334,13 +334,6 @@ internal static class AppUpdateInstallerNative
         finally { _ = RmEndSession(session); }
     }
 
-    internal static void AtomicMove(string from, string to)
-    {
-        // Renaming the source directory entry replaces a destination link itself; it does not open/follow it.
-        // Both paths are generated in one pinned directory, so no cross-volume fallback/copy is possible.
-        if (!MoveFileEx(from, to, 1 | 8)) throw new Win32Exception(Marshal.GetLastWin32Error());
-    }
-
     internal static void MarkOwnImageForDeletion(string path)
     {
         // POSIX disposition marks this exact open file object for unlink when its last image reference closes.
@@ -395,7 +388,6 @@ internal static class AppUpdateInstallerNative
     [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)] private static extern int RmRegisterResources(uint session, uint fileCount, string[] files, uint appCount, RmUniqueProcess[]? apps, uint serviceCount, string[]? services);
     [DllImport("rstrtmgr.dll")] private static extern int RmGetList(uint session, out uint needed, ref uint count, [In, Out] RmProcessInfo[]? apps, ref uint reasons);
     [DllImport("rstrtmgr.dll")] private static extern int RmEndSession(uint session);
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool MoveFileEx(string existing, string? replacement, uint flags);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool SetFileInformationByHandle(SafeFileHandle handle, int kind, ref uint information, int size);
     [DllImport("kernel32.dll", EntryPoint = "SetFileInformationByHandle", SetLastError = true)] private static extern bool SetFileInformationBuffer(SafeFileHandle handle, int kind, IntPtr information, int size);
 }

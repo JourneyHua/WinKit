@@ -95,6 +95,7 @@ try
     Assert(new DiskHealthItem { Wear = 255 }.Level == "unknown",
         "out-of-range wear must not become a failure prediction");
 
+    FileSafetyFixtures.Run(root);
     Console.WriteLine("PASS: Top-K/cap/cancel, content hashes/read failures, duplicate stability, SMART bounds/identity/unknown metrics");
 }
 finally

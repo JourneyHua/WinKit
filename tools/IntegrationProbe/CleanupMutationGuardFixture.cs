@@ -19,35 +19,77 @@ internal static class CleanupMutationGuardFixture
 
     private static void VerifyDuplicate(Action<bool, string> check)
     {
+        // Only these GUID-scoped files are written; keep them as evidence, never recycle or delete them.
+        var root = Path.Combine(Path.GetTempPath(), "WinKit.CleanupGuard." + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        byte[] content = [3, 1, 4, 1, 5, 9];
+        var keepPath = Path.Combine(root, "keep.bin");
+        var duplicatePath = Path.Combine(root, "duplicate.bin");
+        File.WriteAllBytes(keepPath, content);
+        File.WriteAllBytes(duplicatePath, content);
+        var keep = new DuplicateFile { FullPath = keepPath, Size = content.Length };
+        var duplicate = new DuplicateFile { FullPath = duplicatePath, Size = content.Length };
+        var group = new DuplicateGroup
+        {
+            Hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(content)),
+            Size = content.Length,
+            Files = [keep, duplicate],
+            IsExpanded = true
+        };
         var hostBusy = false;
         var preparing = false;
         var busyEvents = new List<bool>();
         var status = "";
         var vm = new DuplicateViewModel(text => status = text, value => { hostBusy = value; busyEvents.Add(value); });
-        var group = new DuplicateGroup { Hash = "fixture-only", Size = 1, Files = [] };
         vm.Groups.Add(group);
-        var begin = typeof(DuplicateViewModel).GetMethod("TryBeginCleanup", Hidden)!;
         MutationGuard.Attach(vm, () => !hostBusy && !preparing);
-        check(MutationGuard.CanWrite(vm), "Duplicate confirmation can start while host permission is available");
+        var summary = vm.SummaryText;
+        var windowCount = System.Windows.Application.Current?.Windows.Count ?? 0;
+        var reason = DuplicateFinderService.AutomaticRecycleUnavailableReason;
+        check(!DuplicateFinderService.CanAutomaticallyRecycle && vm.RecycleSafetyText == reason,
+            "Duplicate automatic recycling is closed with an explicit safety explanation");
 
-        // Simulate permission changing while the confirmation dialog was open.
-        hostBusy = true;
-        check(!(bool)begin.Invoke(vm, null)! && hostBusy && busyEvents.Count == 0,
-            "Duplicate post-confirmation gate neither acquires nor releases another operation's busy state");
-        check(!vm.IsBusy && vm.Groups.Count == 1 && ReferenceEquals(vm.Groups[0], group)
-            && vm.ErrorText.Contains("未执行清理") && status == vm.ErrorText,
-            "Duplicate refusal preserves scan results and explicitly states cleanup was not executed");
+        var entries = new (string Name, object?[] Arguments)[]
+        {
+            ("DeleteFilesAsync", [group, new[] { duplicate }, keepPath]),
+            ("DeleteGroupDuplicatesAsync", [group]),
+            ("DeleteFileAsync", [duplicate])
+        };
+        foreach (var state in new[] { "available", "host busy", "update preparing" })
+        {
+            hostBusy = state == "host busy";
+            preparing = state == "update preparing";
+            check(!vm.DeleteGroupDuplicatesCommand.CanExecute(group) && !vm.DeleteFileCommand.CanExecute(duplicate),
+                $"Duplicate recycle commands stay disabled while {state}");
+            status = "";
+            vm.DeleteGroupDuplicatesCommand.Execute(group);
+            vm.DeleteFileCommand.Execute(duplicate);
+            check(status.Length == 0 && busyEvents.Count == 0,
+                $"Disabled duplicate commands do not start an operation while {state}");
 
-        hostBusy = false;
-        preparing = true;
-        check(!(bool)begin.Invoke(vm, null)! && !hostBusy && busyEvents.Count == 0,
-            "Duplicate post-confirmation gate also rejects update preparation");
-
-        preparing = false;
-        check((bool)begin.Invoke(vm, null)! && hostBusy && busyEvents.SequenceEqual([true]),
-            "Duplicate rechecks permission before acquiring its own busy state");
-        check(!(bool)begin.Invoke(vm, null)! && hostBusy && busyEvents.SequenceEqual([true]),
-            "Duplicate repeated acquisition cannot clear or overwrite an existing busy owner");
+            foreach (var entry in entries)
+            {
+                status = "";
+                var method = typeof(DuplicateViewModel).GetMethod(entry.Name, Hidden)
+                    ?? throw new MissingMethodException(typeof(DuplicateViewModel).FullName, entry.Name);
+                var task = (Task)method.Invoke(vm, entry.Arguments)!;
+                var label = $"Duplicate {entry.Name} while {state}";
+                check(task.IsCompletedSuccessfully && vm.ErrorText == reason && status == reason,
+                    label + " immediately refuses with visible error and status, without a dialog");
+                check(hostBusy == (state == "host busy") && preparing == (state == "update preparing")
+                    && busyEvents.Count == 0 && !vm.IsBusy,
+                    label + " never acquires or releases host busy state");
+                check(vm.Groups.Count == 1 && ReferenceEquals(vm.Groups[0], group) && group.IsExpanded
+                    && group.Files.Count == 2 && ReferenceEquals(group.Files[0], keep)
+                    && ReferenceEquals(group.Files[1], duplicate) && vm.SummaryText == summary,
+                    label + " preserves the scan result and both file entries");
+                check(File.Exists(keepPath) && File.Exists(duplicatePath)
+                    && File.ReadAllBytes(keepPath).SequenceEqual(content)
+                    && File.ReadAllBytes(duplicatePath).SequenceEqual(content)
+                    && (System.Windows.Application.Current?.Windows.Count ?? 0) == windowCount,
+                    label + " preserves both real files and the open window count");
+            }
+        }
     }
 
     private static void VerifyRegistry(Action<bool, string> check, string journalPath)

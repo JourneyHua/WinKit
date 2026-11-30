@@ -39,6 +39,7 @@ public sealed class RegistryItem : ObservableObject
     internal string? RemovalFingerprint { get; set; }
     internal string? RemovalSource { get; init; }
     internal string? RemovalValueName { get; init; }
+    internal string? RemovalGuardSubKey { get; init; }
 
     public string RiskText => Risk switch
     {
@@ -89,7 +90,7 @@ public sealed class RegistryAuditService
             RegistryCategory.PathEnv => LoadPath(),
             _ => new RegistryAuditResult()
         };
-        foreach (var group in result.Items.Where(i => i.CanRemove).GroupBy(i => (i.Hive, i.SubKey)))
+        foreach (var group in result.Items.Where(i => i.CanRemove).GroupBy(i => (i.Hive, SubKey: i.RemovalGuardSubKey ?? i.SubKey)))
         {
             var fingerprint = CaptureKeyFingerprint(group.Key.Hive, group.Key.SubKey);
             foreach (var item in group)
@@ -326,24 +327,29 @@ public sealed class RegistryAuditService
                     if (string.IsNullOrWhiteSpace(module)) continue;
 
                     var check = CleanupSafety.InspectCommand(module, isModule: server == "InprocServer32");
-                    if (check.State != CleanupPathState.Missing) continue;
+                    if (check.State == CleanupPathState.Exists) continue;
+                    var clsidPath = $@"Software\Classes\CLSID\{clsid}";
+                    var canRemove = check.State == CleanupPathState.Missing && CanRemoveClsidServers(hive, clsidPath);
 
                     var name = ContextMenuService.ResolveClsidName(clsid);
                     items.Add(new RegistryItem
                     {
                         Name = string.IsNullOrWhiteSpace(name) ? clsid : $"{name}（{clsid}）",
-                        Detail = $"{server} 指向的文件不存在：{check.Path}（仅清理此服务器登记）",
+                        Detail = check.State == CleanupPathState.Missing
+                            ? $"{server} 目标不存在：{check.Path}（{(canRemove ? "全部服务器已确认失效，仅清理此服务器登记" : "存在其他服务器、激活元数据或未确认信息，仅展示")}）"
+                            : $"{server} 目标状态未确认：{check.Path}（仅展示）",
                         KeyPath = RegPath.Of(hive, path).FullPath,
                         Hive = hive,
                         SubKey = path,
                         ValueName = null,
                         RemovalSource = module,
                         RemovalValueName = "",
+                        RemovalGuardSubKey = clsidPath,
                         Risk = RiskLevel.Caution,
-                        IsInvalid = true,
-                        CanRemove = true
+                        IsInvalid = check.State == CleanupPathState.Missing,
+                        IsUncertain = !canRemove,
+                        CanRemove = canRemove
                     });
-                    break;
                 }
             }
             if (truncated) break;
@@ -352,12 +358,45 @@ public sealed class RegistryAuditService
         return new RegistryAuditResult { Items = items, Scanned = scanned, Truncated = truncated };
     }
 
+    private static bool CanRemoveClsidServers(HiveKind hive, string path)
+    {
+        try
+        {
+            var (key, status) = Reg.TryOpen(RegPath.Of(hive, path), false);
+            using var root = key;
+            if (status != Reg.OpenStatus.Ok || root is null || root.GetValueNames().Any(n => n.Length != 0)) return false;
+            var servers = root.GetSubKeyNames();
+            if (servers.Length == 0 || servers.Any(s => !s.Equals("InprocServer32", StringComparison.OrdinalIgnoreCase)
+                && !s.Equals("LocalServer32", StringComparison.OrdinalIgnoreCase))) return false;
+            // Treat AppID, TreatAs, TypeLib, shell metadata and unreadable siblings conservatively.
+            foreach (var server in servers)
+            {
+                var (child, childStatus) = Reg.TryOpen(RegPath.Of(hive, path + "\\" + server), false);
+                using var handle = child;
+                if (childStatus != Reg.OpenStatus.Ok || handle is null || handle.GetSubKeyNames().Length != 0
+                    || handle.GetValueNames().Any(n => n.Length != 0 && !n.Equals("ThreadingModel", StringComparison.OrdinalIgnoreCase))) return false;
+                if (handle.GetValue("", null, RegistryValueOptions.DoNotExpandEnvironmentNames) is not string command
+                    || CleanupSafety.InspectCommand(command, server.Equals("InprocServer32", StringComparison.OrdinalIgnoreCase)).State != CleanupPathState.Missing) return false;
+            }
+            return true;
+        }
+        catch { return false; }
+    }
+
     // ---------- 6. 策略与限制 ----------
 
     private RegistryAuditResult LoadPolicies()
     {
         var items = new List<RegistryItem>();
         var scanned = 0;
+        var work = 0;
+        var truncated = false;
+        bool TakeBudget()
+        {
+            if (work >= MaxItems) { truncated = true; return false; }
+            work++;
+            return true;
+        }
 
         foreach (var hive in new[] { HiveKind.CurrentUser, HiveKind.LocalMachine })
         {
@@ -366,18 +405,19 @@ public sealed class RegistryAuditService
                 : @"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies";
 
             Walk(hive, root, 0);
+            if (truncated) break;
 
             void Walk(HiveKind h, string path, int depth)
             {
-                if (depth > 2) return;
+                if (depth > 2 || truncated || !TakeBudget()) return;
                 var regPath = RegPath.Of(h, path);
                 using var key = Reg.Open(regPath, false);
                 if (key is null) return;
 
                 foreach (var name in key.GetValueNames())
                 {
+                    if (!TakeBudget()) return;
                     scanned++;
-                    if (scanned > MaxItems) return;
                     var value = key.GetValue(name);
                     items.Add(new RegistryItem
                     {
@@ -393,8 +433,12 @@ public sealed class RegistryAuditService
                     });
                 }
 
+                if (depth == 2) return;
                 foreach (var child in key.GetSubKeyNames())
+                {
+                    if (truncated) break;
                     Walk(h, path + "\\" + child, depth + 1);
+                }
             }
         }
 
@@ -402,7 +446,9 @@ public sealed class RegistryAuditService
         {
             Items = items,
             Scanned = scanned,
-            Note = "策略项多为安全软件或其他工具写入，本工具只展示不代删，避免破坏已有配置。"
+            Truncated = truncated,
+            Note = (truncated ? $"达到 {MaxItems} 个键/值的全局扫描预算，结果不完整。" : "")
+                + "策略项多为安全软件或其他工具写入，本工具只展示不代删，避免破坏已有配置。"
         };
     }
 
@@ -510,12 +556,14 @@ public sealed class RegistryAuditService
     {
         if (!item.CanRemove || item.RemovalSource is null || item.RemovalValueName is null)
             throw new InvalidOperationException("没有可确认的失效证据，已停止清理。请重新扫描后再试。");
+        if (item.RemovalGuardSubKey is not null && !CanRemoveClsidServers(item.Hive, item.RemovalGuardSubKey))
+            throw new InvalidOperationException("CLSID 服务器或激活登记已变化，已停止清理。请重新扫描后再试。");
         var current = Reg.GetString(RegPath.Of(item.Hive, item.SubKey), item.RemovalValueName, expand: false);
         var state = item.EntryText is not null
             ? CleanupSafety.InspectDirectory(item.EntryText).State
             : CleanupSafety.InspectCommand(current, isModule: item.SubKey.EndsWith("\\InprocServer32", StringComparison.OrdinalIgnoreCase)).State;
         if (!string.Equals(item.RemovalSource, current, StringComparison.Ordinal)
-            || !RegistryCleanupSafety.EvidenceStillMatches(item.RemovalFingerprint, CaptureKeyFingerprint(item.Hive, item.SubKey), state))
+            || !RegistryCleanupSafety.EvidenceStillMatches(item.RemovalFingerprint, CaptureKeyFingerprint(item.Hive, item.RemovalGuardSubKey ?? item.SubKey), state))
             throw new InvalidOperationException("扫描后登记或文件状态已变化，已停止清理。请重新扫描后再试。");
     }
 

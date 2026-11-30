@@ -104,6 +104,7 @@ internal static class Program
             FixtureDirectories.Add(resultFixtureRoot);
             SystemResultUxFixture.Verify(Check, resultFixtureRoot);
             CleanupMutationGuardFixture.Verify(Check, resultFixtureRoot);
+            BackupReadFixture.Verify(Check, Wait, resultFixtureRoot);
             VerifyContextMenuRollbackBinding();
             BuildWindowAndInspectBindings();
             VerifyDeferredWindowClose();
@@ -615,3 +616,98 @@ internal static class Program
 
     private static void SaveScreenshot(FrameworkElement element, string path)
     {
+        var width = Math.Max(1, (int)Math.Ceiling(element.ActualWidth));
+        var height = Math.Max(1, (int)Math.Ceiling(element.ActualHeight));
+        var background = new DrawingVisual();
+        using (var dc = background.RenderOpen())
+            dc.DrawRectangle(_window.Background ?? Brushes.White, null, new Rect(0, 0, width, height));
+        var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(background);
+        // Render the arranged root directly, not an auto-bounded VisualBrush that can
+        // re-scale scroll extents or omit the native Window background.
+        bitmap.Render(element);
+        var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using var output = File.Create(path); encoder.Save(output);
+    }
+
+    private static bool MeasuredClientSizeFits(Window window, double width, double height)
+    {
+        var client = window.Content as FrameworkElement;
+        var content = FindVisualChild<ContentControl>(window, c => c.Content == _vm.CurrentViewModel);
+        return client is not null && content is not null && Math.Abs(window.ActualWidth - width) < 1 && Math.Abs(window.ActualHeight - height) < 1
+            && content.ActualWidth > 0 && content.ActualHeight > 0 && content.ActualWidth <= client.ActualWidth + 1 && content.ActualHeight <= client.ActualHeight + 1;
+    }
+
+    private static IEnumerable<DependencyObject> Descendants(DependencyObject parent)
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i); yield return child;
+            foreach (var grandchild in Descendants(child)) yield return grandchild;
+        }
+    }
+
+    private static T? FindVisualChild<T>(DependencyObject root, Func<T, bool> predicate) where T : DependencyObject
+    {
+        if (root is T match && predicate(match)) return match;
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var found = FindVisualChild(VisualTreeHelper.GetChild(root, i), predicate);
+            if (found is not null) return found;
+        }
+        return null;
+    }
+
+    private static void DrainDispatcher()
+    {
+        for (var i = 0; i < 3; i++) PumpDispatcher();
+    }
+    private static void PumpDispatcher()
+    {
+        var frame = new DispatcherFrame();
+        Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.SystemIdle, new Action(() => frame.Continue = false));
+        Dispatcher.PushFrame(frame);
+    }
+    private static void PumpUntil(Func<bool> predicate, TimeSpan timeout, string description)
+    {
+        var timer = Stopwatch.StartNew();
+        while (!predicate() && timer.Elapsed < timeout)
+        {
+            var frame = new DispatcherFrame();
+            Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.SystemIdle, new Action(() => frame.Continue = false));
+            Dispatcher.PushFrame(frame);
+        }
+        Check(predicate(), description);
+    }
+    private static void Wait(Task task)
+    {
+        var timer = Stopwatch.StartNew();
+        while (!task.IsCompleted && timer.Elapsed < TimeSpan.FromSeconds(4)) PumpDispatcher();
+        if (!task.IsCompleted) throw new TimeoutException("Fixture task did not finish");
+        task.GetAwaiter().GetResult();
+    }
+    private sealed class EmptyRecoveryStore : IRemediationRecoveryStore
+    {
+        public IReadOnlyList<RemediationRecoveryRecord> Load() => [];
+        public void Save(RemediationRecoveryRecord record, byte[]? originalConfig = null) => throw new InvalidOperationException("fixture store is read-only");
+        public byte[] ReadOriginalConfig(string id) => throw new InvalidOperationException("fixture store is read-only");
+    }
+
+    private static T GetField<T>(object instance, string name) => (T)instance.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(instance)!;
+    private static string Option(string[] args, string name, string fallback)
+    {
+        var i = Array.IndexOf(args, name); return i >= 0 && i + 1 < args.Length ? args[i + 1] : fallback;
+    }
+    private static string Hash(string path) { using var stream = File.OpenRead(path); return Convert.ToHexString(SHA256.HashData(stream)); }
+    private static string Fingerprint(string path) => File.Exists(path) ? Hash(path) : "<missing>";
+    private static void Check(bool condition, string description)
+    {
+        if (condition) Passes.Add(description); else Failures.Add(description);
+    }
+
+    private sealed class BindingErrorListener(List<string> errors) : TraceListener
+    {
+        public override void Write(string? message) { }
+        public override void WriteLine(string? message) { if (!string.IsNullOrWhiteSpace(message)) errors.Add(message); }
+    }
+}

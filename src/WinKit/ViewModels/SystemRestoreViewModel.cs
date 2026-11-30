@@ -7,13 +7,13 @@ namespace WinKit.ViewModels;
 
 /// <summary>
 /// 系统还原点管理：列出、创建、删除、恢复，以及开关系统保护。
-/// 所有动作都要管理员权限（WinKit 主清单是 requireAdministrator），
+/// 修改和恢复动作需要管理员权限，主程序普通权限启动后可按需提升；
 /// 且「恢复到某个还原点」会立刻重启机器，所以那一步必须用户二次确认。
 /// </summary>
 public sealed class SystemRestoreViewModel : ObservableObject, IModule
 {
     private readonly SystemRestoreService _service = new();
-    private readonly Func<(List<RestorePointItem> Points, bool ProtectionEnabled, int FrequencyMinutes, string? Error)> _load;
+    private readonly Func<RestoreStateSnapshot> _load;
     private readonly Action<string> _status;
     private readonly Action<bool>? _setBusy;
 
@@ -21,6 +21,7 @@ public sealed class SystemRestoreViewModel : ObservableObject, IModule
     private string _summary = "尚未读取还原点，请点击刷新";
     private string _errorText = "";
     private string _newDescription = "";
+    private RestoreStateSnapshot? _snapshot;
     private bool _protectionEnabled;
     private bool _protectionStateKnown;
     private bool _pointsStateKnown;
@@ -31,7 +32,7 @@ public sealed class SystemRestoreViewModel : ObservableObject, IModule
         : this(status, setBusy, null) { }
 
     private SystemRestoreViewModel(Action<string> status, Action<bool>? setBusy,
-        Func<(List<RestorePointItem> Points, bool ProtectionEnabled, int FrequencyMinutes, string? Error)>? load)
+        Func<RestoreStateSnapshot>? load)
     {
         _load = load ?? _service.Load;
         _status = status;
@@ -94,13 +95,20 @@ public sealed class SystemRestoreViewModel : ObservableObject, IModule
         private set => Set(ref _summary, value);
     }
 
-    public string ProtectionText => !ProtectionStateKnown
-        ? "系统保护：状态未知，请刷新或打开系统保护设置确认"
-        : _protectionEnabled
-            ? "系统保护：已开启（可以创建还原点）"
-            : "系统保护：未开启，创建还原点前请先开启";
+    public string ProtectionText
+    {
+        get
+        {
+            var policy = _snapshot?.PolicyKnown != true ? "策略未知"
+                : _snapshot.PolicyDisabled is null ? "策略未配置" : _snapshot.PolicyDisabled.Value ? "策略已禁用" : "策略未禁止";
+            var setting = _snapshot?.ConfigurationKnown != true ? "全局配置未知"
+                : _snapshot.ConfigurationDisabled is null ? "全局 DisableSR 未配置" : $"全局 DisableSR={(_snapshot.ConfigurationDisabled.Value ? 1 : 0)}";
+            var volume = ProtectionStateKnown ? (_protectionEnabled ? "已开启" : "未开启") : "状态未知，请在系统保护设置核对";
+            return $"{policy}；{setting}；{_snapshot?.VolumeRoot ?? "系统卷"}保护：{volume}";
+        }
+    }
 
-    public string FrequencyText => !ProtectionStateKnown ? "创建频率：未知" : _frequencyMinutes switch
+    public string FrequencyText => _snapshot?.ConfigurationKnown != true ? "创建频率：未知" : _frequencyMinutes switch
     {
         < 0 => "创建频率：系统默认（24 小时一次）",
         0 => "创建频率：不限制",
@@ -119,7 +127,10 @@ public sealed class SystemRestoreViewModel : ObservableObject, IModule
 
     public bool PointsStateKnown => _pointsStateKnown;
 
-    public bool CanCreatePoint => !IsBusy && ProtectionStateKnown && _protectionEnabled;
+    // 创建由 Windows 最终验证；查询成功且未被策略/全局配置禁止时允许尝试，不把它解释为每卷已开启。
+    public bool CanCreatePoint => !IsBusy && PointsStateKnown && _snapshot is { PolicyKnown: true, ConfigurationKnown: true }
+        && _snapshot.PolicyDisabled != true && _snapshot.ConfigurationDisabled != true
+        && (!ProtectionStateKnown || _protectionEnabled);
 
     private bool CanUsePoint(RestorePointItem? point)
         => !IsBusy && PointsStateKnown && point is not null && Points.Contains(point);
@@ -165,41 +176,39 @@ public sealed class SystemRestoreViewModel : ObservableObject, IModule
         try
         {
             _status("正在读取系统还原点…");
-            var (points, enabled, frequency, error) = await Task.Run(_load);
-            var stateKnown = string.IsNullOrWhiteSpace(error);
-            _protectionStateKnown = stateKnown;
-            _pointsStateKnown = stateKnown;
-
-            if (stateKnown)
+            var snapshot = await Task.Run(_load);
+            _snapshot = snapshot;
+            _protectionStateKnown = snapshot.VolumeProtectionEnabled.HasValue;
+            _protectionEnabled = snapshot.VolumeProtectionEnabled == true;
+            _pointsStateKnown = snapshot.PointsKnown;
+            _frequencyMinutes = snapshot.FrequencyMinutes;
+            if (snapshot.PointsKnown)
             {
                 Points.Clear();
-                foreach (var point in points) Points.Add(point);
-                _protectionEnabled = enabled;
-                _frequencyMinutes = frequency;
+                foreach (var point in snapshot.Points) Points.Add(point);
                 SelectedPoint = null;
             }
-
-            ErrorText = MergeErrors(operationError, error);
-            if (!stateKnown)
+            ErrorText = MergeErrors(operationError, snapshot.Error);
+            if (!snapshot.PointsKnown)
             {
                 SummaryText = Points.Count > 0
-                    ? $"无法读取当前状态；下方保留上次读取的 {Points.Count} 个还原点，请刷新后再操作"
-                    : "未能读取还原点与系统保护状态；请刷新或打开系统保护设置查看";
+                    ? $"无法读取还原点；下方保留上次读取的 {Points.Count} 个还原点，请刷新后再操作"
+                    : "未能读取还原点；请刷新或打开系统保护设置查看";
             }
             else
             {
                 var latest = Points.FirstOrDefault();
                 SummaryText = Points.Count > 0
-                    ? $"共 {Points.Count} 个还原点，最近一个：{latest?.CreatedAt} {latest?.Description}"
-                    : _protectionEnabled
-                        ? "已确认没有还原点；系统保护已开启，可以创建还原点"
-                        : "已确认没有还原点；创建前请先开启系统保护";
+                    ? $"已读取 {Points.Count} 个还原点，最近一个：{latest?.CreatedAt} {latest?.Description}"
+                    : "已确认当前还原点列表为空；这不能证明任何卷的系统保护已开启或关闭";
+                if (!_protectionStateKnown) SummaryText += "；每卷保护状态未知，创建时由 Windows 验证";
             }
 
             _status(HasError ? ErrorText : $"系统还原：{Points.Count} 个还原点");
         }
         catch (Exception ex)
         {
+            _snapshot = RestoreStateSnapshot.Failed(ex.Message);
             _protectionStateKnown = false;
             _pointsStateKnown = false;
             ErrorText = MergeErrors(operationError, $"读取还原点失败：{ex.Message}");
@@ -227,9 +236,9 @@ public sealed class SystemRestoreViewModel : ObservableObject, IModule
     private async Task CreateAsync()
     {
         if (IsBusy) return;
-        if (!ProtectionStateKnown)
+        if (!CanCreatePoint)
         {
-            SetError("系统保护状态未知，请刷新或打开系统保护设置确认后再创建");
+            SetError("还原点、策略或配置读取失败，或系统还原已被禁止；请刷新或打开系统保护设置确认");
             return;
         }
         if (Native.RequireAdmin("创建还原点") is { } adminNeeded)
@@ -240,9 +249,9 @@ public sealed class SystemRestoreViewModel : ObservableObject, IModule
 
         if (IsBusy) return;
 
-        if (!_protectionEnabled)
+        if (ProtectionStateKnown && !_protectionEnabled)
         {
-            SetError("系统保护未开启：请先点「开启系统保护」再创建还原点");
+            SetError("该卷系统保护未开启：请打开系统保护设置确认");
             return;
         }
 

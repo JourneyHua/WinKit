@@ -1,4 +1,7 @@
 using System.IO;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -296,15 +299,7 @@ public static class SnapshotEngine
     public static SnapshotFile CaptureFile(string path)
     {
         path = Path.GetFullPath(path);
-        bool existed;
-        try
-        {
-            if ((File.GetAttributes(path) & FileAttributes.Directory) != 0)
-                throw new IOException($"跟踪的文件路径实际是目录：{path}");
-            existed = true;
-        }
-        catch (FileNotFoundException) { existed = false; }
-        catch (DirectoryNotFoundException) { existed = false; }
+        var existed = EnsureOrdinaryRestorePath(path);
 
         return new SnapshotFile
         {
@@ -329,6 +324,7 @@ public static class SnapshotEngine
     public static void RestoreFile(SnapshotFile file)
     {
         Validate(file);
+        EnsureOrdinaryRestorePath(Path.GetFullPath(file.Path));
         if (!file.Existed)
         {
             // File.Exists 会把拒绝访问也当作不存在；直接删除才能可靠报告失败。
@@ -337,11 +333,69 @@ public static class SnapshotEngine
             return;
         }
 
-        var bytes = Convert.FromBase64String(file.Base64Data!);
-        var dir = Path.GetDirectoryName(file.Path);
-        if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
-        File.WriteAllBytes(file.Path, bytes);
+        var path = Path.GetFullPath(file.Path);
+        var dir = Path.GetDirectoryName(path)!;
+        EnsureOrdinaryRestorePath(path);
+        Directory.CreateDirectory(dir);
+        var staging = Path.Combine(dir, ".winkit-restore-" + Guid.NewGuid().ToString("N") + ".tmp");
+        try
+        {
+            using (var output = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                output.Write(Convert.FromBase64String(file.Base64Data!));
+                output.Flush(flushToDisk: true);
+            }
+            // ReplaceFile preserves the destination ACL, creation time and existing named streams.
+            // SnapshotFile restores only unnamed data; ACLs/ADS are not historical snapshot data.
+            if (EnsureOrdinaryRestorePath(path)) File.Replace(staging, path, null, ignoreMetadataErrors: false);
+            else File.Move(staging, path); // No overwrite fallback: a newly appearing target must win.
+        }
+        finally
+        {
+            if (File.Exists(staging)) File.Delete(staging);
+        }
     }
+
+    private static bool EnsureOrdinaryRestorePath(string path)
+    {
+        var root = Path.GetPathRoot(path)!;
+        if (path[root.Length..].Contains(':'))
+            throw new IOException("文件快照不支持命名数据流目标。");
+        for (var parent = Path.GetDirectoryName(path); parent is not null; parent = Path.GetDirectoryName(parent))
+        {
+            try
+            {
+                if ((File.GetAttributes(parent) & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException($"文件恢复不支持链接目录：{parent}");
+            }
+            catch (DirectoryNotFoundException) { }
+            catch (FileNotFoundException) { }
+        }
+        using var handle = OpenSnapshotFile(path, 0x80, 1 | 2 | 4, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
+        if (handle.IsInvalid)
+        {
+            var error = Marshal.GetLastWin32Error();
+            if (error is 2 or 3) return false;
+            throw new IOException($"无法检查恢复目标：{path}", new Win32Exception(error));
+        }
+        if (!GetSnapshotFileInformation(handle, out var info)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        const FileAttributes unsupported = FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Encrypted | FileAttributes.ReadOnly;
+        if (((FileAttributes)info.Attributes & unsupported) != 0 || info.Links != 1)
+            throw new IOException("文件恢复仅支持非只读的普通单链接文件；链接、目录与加密文件不会自动替换。");
+        return true;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SnapshotFileInformation
+    {
+        public uint Attributes;
+        public System.Runtime.InteropServices.ComTypes.FILETIME Created, Accessed, Written;
+        public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+    }
+    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle OpenSnapshotFile(string path, uint access, uint sharing, IntPtr security, uint creation, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandle", SetLastError = true)]
+    private static extern bool GetSnapshotFileInformation(SafeFileHandle handle, out SnapshotFileInformation info);
 }
 
 public sealed record JournalRestoreResult(
@@ -351,6 +405,8 @@ public sealed record JournalRestoreResult(
     string? Title = null,
     int RestoredCount = 0,
     IReadOnlyList<string>? Failures = null);
+
+public sealed record BackupListing(IReadOnlyList<FileInfo> Files, IReadOnlyList<string> Errors);
 
 public sealed record BackupPreview(
     string Title,
@@ -747,19 +803,30 @@ public sealed class ChangeJournal
         }
     }
 
-    public IReadOnlyList<FileInfo> ListBackups()
+    public BackupListing ListBackupsWithStatus()
     {
+        var files = new List<(FileInfo File, DateTime Created)>();
+        var errors = new List<string>();
         try
         {
-            return new DirectoryInfo(StorageDirectory)
-                .GetFiles("*.json")
-                .OrderByDescending(f => f.CreationTimeUtc)
-                .ToList();
+            foreach (var file in new DirectoryInfo(StorageDirectory).EnumerateFiles("*.json"))
+            {
+                try { files.Add((file, file.CreationTimeUtc)); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                { errors.Add($"{file.Name}：{ex.Message}"); }
+            }
         }
-        catch (Exception)
-        {
-            return Array.Empty<FileInfo>();
-        }
+        catch (DirectoryNotFoundException) { } // A fresh installation has no backup directory yet.
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        { errors.Add($"读取备份目录失败：{ex.Message}"); }
+        return new(files.OrderByDescending(f => f.Created).Select(f => f.File).ToArray(), errors);
+    }
+
+    public IReadOnlyList<FileInfo> ListBackups()
+    {
+        var listing = ListBackupsWithStatus();
+        if (listing.Errors.Count > 0) throw new IOException(string.Join("\n", listing.Errors));
+        return listing.Files;
     }
 
     private static (OperationSnapshot Snapshot, string Hash) ReadBackup(string filePath)

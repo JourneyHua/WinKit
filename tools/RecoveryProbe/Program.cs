@@ -1,0 +1,1 @@
+return WinKitProbe.RecoveryChecks.Run();

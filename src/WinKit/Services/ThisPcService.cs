@@ -120,16 +120,12 @@ public sealed class ThisPcService
     private static readonly HashSet<string> ManagedFolderGuids = new(
         KnownFolders.Select(f => f.Guid), StringComparer.OrdinalIgnoreCase);
 
-    private static readonly HashSet<string> FolderTitles = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "3D 对象", "桌面", "下载", "文档", "图片", "音乐", "视频"
-    };
+    public List<ThisPcItem> LoadNodes() => LoadNodes(LoadNodeBackups().Select(b => (b.Clsid, b.Hive)));
 
-    public List<ThisPcItem> LoadNodes()
+    internal List<ThisPcItem> LoadNodes(IEnumerable<(string Clsid, HiveKind Hive)> backups)
     {
         var list = new List<ThisPcItem>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var seenTitles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var hive in new[] { HiveKind.LocalMachine, HiveKind.CurrentUser })
         {
@@ -143,8 +139,6 @@ public sealed class ThisPcService
                 if (ManagedFolderGuids.Contains(clsid)) continue;
 
                 var display = ResolveNodeName(clsid);
-                if (FolderTitles.Contains(display)) continue;
-                if (!seenTitles.Add(display)) continue;
                 if (!seen.Add(clsid)) continue;
 
                 // HiddenByDefault=1 的节点虽然注册着，但资源管理器默认不显示
@@ -154,14 +148,12 @@ public sealed class ThisPcService
         }
 
         // 之前被 WinKit 隐藏（键已删除）的节点也要列出来，否则用户永远没法在界面里恢复
-        foreach (var backup in LoadNodeBackups())
+        foreach (var backup in backups)
         {
             if (!seen.Add(backup.Clsid)) continue;
             if (ManagedFolderGuids.Contains(backup.Clsid)) continue;
 
             var display = ResolveNodeName(backup.Clsid);
-            if (FolderTitles.Contains(display)) continue;
-            if (!seenTitles.Add(display)) continue;
 
             list.Add(BuildNode(backup.Clsid, display, false, backup.Hive, hidden: true));
         }

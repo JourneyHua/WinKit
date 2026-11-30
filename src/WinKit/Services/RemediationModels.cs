@@ -32,6 +32,13 @@ public sealed class RemediationResult
     public bool Success => State is RemediationState.Applied or RemediationState.Recovered;
 }
 
+public sealed record RemediationRecoveryRead(IReadOnlyList<RemediationRecoveryRecord> Records, int UnreadableRecords = 0, bool HasMoreRecords = false)
+{
+    public string Summary => $"已读取 {Records.Count} 条有效恢复记录"
+        + (UnreadableRecords > 0 ? $"；{UnreadableRecords} 条记录无法读取或验证，原文件已保留，请核实当前系统状态" : "")
+        + (HasMoreRecords ? "；已达到512条读取上限，另有记录未读取" : "");
+}
+
 /// <summary>Contains recovery metadata only. Config bytes and credentials are never serialized here.</summary>
 public sealed class RemediationRecoveryRecord
 {

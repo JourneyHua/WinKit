@@ -67,6 +67,23 @@ internal sealed class ScanEntry
     public bool IsDirectory { get; init; }
 }
 
+public sealed class DiffScanCoverage
+{
+    public int Scanned { get; internal set; }
+    public int Skipped { get; internal set; }
+    public int Failed { get; internal set; }
+    public bool Finished { get; internal set; }
+    public bool Complete => Finished && Skipped == 0 && Failed == 0;
+    public string Text => $"已扫 {Scanned} · 跳过 {Skipped} · 失败 {Failed}" + (Finished ? "" : " · 未完成");
+}
+
+public sealed record DiffComparisonResult(List<DiffEntry> Entries, string? Error,
+    DiffScanCoverage LeftCoverage, DiffScanCoverage RightCoverage)
+{
+    public bool Complete => Error is null && LeftCoverage.Complete && RightCoverage.Complete;
+    public string CoverageText => $"左侧：{LeftCoverage.Text}；右侧：{RightCoverage.Text}";
+}
+
 /// <summary>
 /// 文件/文件夹对比。
 /// 默认按「大小 + 最后写入时间」快速比较（不读内容，几万个文件也很快）；
@@ -75,6 +92,14 @@ internal sealed class ScanEntry
 public sealed class DiffService
 {
     public (List<DiffEntry> Entries, string? Error) Compare(
+        string left, string right, bool recursive = true, bool compareHash = false,
+        Action<string>? progress = null, CancellationToken token = default)
+    {
+        var result = CompareDetailed(left, right, recursive, compareHash, progress, token);
+        return (result.Entries, result.Error);
+    }
+
+    public DiffComparisonResult CompareDetailed(
         string left,
         string right,
         bool recursive = true,
@@ -83,26 +108,51 @@ public sealed class DiffService
         CancellationToken token = default)
     {
         var entries = new List<DiffEntry>();
+        var leftCoverage = new DiffScanCoverage();
+        var rightCoverage = new DiffScanCoverage();
+        DiffComparisonResult Result(string? error) => new(entries, error, leftCoverage, rightCoverage);
         try
         {
             token.ThrowIfCancellationRequested();
             var leftIsFile = File.Exists(left);
             var rightIsFile = File.Exists(right);
-            if (!leftIsFile && !Directory.Exists(left)) return (entries, $"左侧路径不存在或无法访问：{left}");
-            if (!rightIsFile && !Directory.Exists(right)) return (entries, $"右侧路径不存在或无法访问：{right}");
+            if (!leftIsFile && !Directory.Exists(left))
+            {
+                leftCoverage.Failed++; leftCoverage.Finished = true;
+                return Result($"左侧路径不存在或无法访问：{left}");
+            }
+            if (!rightIsFile && !Directory.Exists(right))
+            {
+                rightCoverage.Failed++; rightCoverage.Finished = true;
+                return Result($"右侧路径不存在或无法访问：{right}");
+            }
 
             if (leftIsFile || rightIsFile)
             {
                 if (!leftIsFile || !rightIsFile)
-                    return (entries, "两个路径必须都是文件或都是文件夹");
+                    return Result("两个路径必须都是文件或都是文件夹");
                 progress?.Invoke("正在对比文件…");
-                entries.Add(ComparePair(ToEntry(new FileInfo(left)), ToEntry(new FileInfo(right)),
-                    Path.GetFileName(left), compareHash, token));
+                if ((File.GetAttributes(left) & FileAttributes.ReparsePoint) != 0) leftCoverage.Skipped++;
+                if ((File.GetAttributes(right) & FileAttributes.ReparsePoint) != 0) rightCoverage.Skipped++;
+                if (leftCoverage.Skipped + rightCoverage.Skipped > 0)
+                {
+                    entries.Add(new DiffEntry { RelativePath = Path.GetFileName(left), Kind = DiffKind.Unknown,
+                        Detail = "所选文件包含链接，未读取其目标；请直接选择目标文件后重试。" });
+                    leftCoverage.Finished = rightCoverage.Finished = true;
+                    return Result("链接文件未比较，结果不完整");
+                }
+                leftCoverage.Scanned++;
+                rightCoverage.Scanned++;
+                var pair = ComparePair(ToEntry(new FileInfo(left)), ToEntry(new FileInfo(right)),
+                    Path.GetFileName(left), compareHash, token);
+                entries.Add(pair);
+                if (pair.Kind == DiffKind.Unknown) { leftCoverage.Failed++; rightCoverage.Failed++; }
+                leftCoverage.Finished = rightCoverage.Finished = true;
             }
             else
             {
-                var (leftMap, leftComplete) = WalkDirectory(left, recursive, progress, token, entries, "左侧");
-                var (rightMap, rightComplete) = WalkDirectory(right, recursive, progress, token, entries, "右侧");
+                var leftMap = WalkDirectory(left, recursive, progress, token, entries, "左侧", leftCoverage);
+                var rightMap = WalkDirectory(right, recursive, progress, token, entries, "右侧", rightCoverage);
                 var allKeys = leftMap.Keys.Union(rightMap.Keys, StringComparer.OrdinalIgnoreCase)
                     .OrderBy(k => k, StringComparer.OrdinalIgnoreCase);
                 foreach (var key in allKeys)
@@ -114,12 +164,14 @@ public sealed class DiffService
                     {
                         if (compareHash && !l!.IsDirectory && !r!.IsDirectory)
                             progress?.Invoke($"正在校验内容：{key}");
-                        entries.Add(ComparePair(l!, r!, key, compareHash, token));
+                        var pair = ComparePair(l!, r!, key, compareHash, token);
+                        entries.Add(pair);
+                        if (pair.Kind == DiffKind.Unknown) { leftCoverage.Failed++; rightCoverage.Failed++; }
                         continue;
                     }
 
                     // 对侧遍历不完整时，缺少一条记录不能作为“不存在”的证据。
-                    var missingSideComplete = inLeft ? rightComplete : leftComplete;
+                    var missingSideComplete = inLeft ? rightCoverage.Complete : leftCoverage.Complete;
                     entries.Add(new DiffEntry
                     {
                         RelativePath = key,
@@ -135,15 +187,17 @@ public sealed class DiffService
             }
             token.ThrowIfCancellationRequested();
             var unknown = entries.Count(e => e.Kind == DiffKind.Unknown);
-            return (entries, unknown == 0 ? null : $"{unknown} 项未能比较，结果不完整；请查看“未能比较”行的说明后重试。");
+            return Result(unknown == 0 ? null : $"{unknown} 项未能比较，结果不完整；请查看“未能比较”行的说明后重试。");
         }
         catch (OperationCanceledException)
         {
-            return (entries, "已取消对比");
+            return Result("已取消对比");
         }
         catch (Exception ex)
         {
-            return (entries, ex.Message);
+            if (!leftCoverage.Finished) leftCoverage.Failed++;
+            if (!rightCoverage.Finished) rightCoverage.Failed++;
+            return Result(ex.Message);
         }
     }
 
@@ -226,15 +280,14 @@ public sealed class DiffService
         };
     }
 
-    private static (Dictionary<string, ScanEntry> Entries, bool Complete) WalkDirectory(
+    private static Dictionary<string, ScanEntry> WalkDirectory(
         string root, bool recursive, Action<string>? progress, CancellationToken token,
-        List<DiffEntry> issues, string side)
+        List<DiffEntry> issues, string side, DiffScanCoverage coverage)
     {
         var map = new Dictionary<string, ScanEntry>(StringComparer.OrdinalIgnoreCase);
         var rootFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         var pending = new Stack<string>();
         pending.Push(rootFull);
-        var complete = true;
         var options = new EnumerationOptions
         {
             RecurseSubdirectories = false,
@@ -242,15 +295,30 @@ public sealed class DiffService
             AttributesToSkip = 0,
             ReturnSpecialDirectories = false
         };
-        void Report(string path, string reason)
+        void Report(string path, string reason, bool skipped = false)
         {
-            complete = false;
+            if (skipped) coverage.Skipped++; else coverage.Failed++;
             issues.Add(new DiffEntry
             {
                 RelativePath = Path.GetRelativePath(rootFull, path),
                 Kind = DiffKind.Unknown,
                 Detail = $"{side}：{reason}；扫描不完整，请检查后重新对比。"
             });
+        }
+        try
+        {
+            if ((File.GetAttributes(rootFull) & FileAttributes.ReparsePoint) != 0)
+            {
+                Report(rootFull, "根目录是链接，未展开", skipped: true);
+                coverage.Finished = true;
+                return map;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            Report(rootFull, ex.Message);
+            coverage.Finished = true;
+            return map;
         }
         while (pending.TryPop(out var directory))
         {
@@ -263,6 +331,11 @@ public sealed class DiffService
                     try
                     {
                         var isDirectory = (info.Attributes & FileAttributes.Directory) != 0;
+                        if ((info.Attributes & FileAttributes.ReparsePoint) != 0)
+                        {
+                            Report(info.FullName, "链接未展开，以免越出所选范围", skipped: true);
+                            continue;
+                        }
                         map[Path.GetRelativePath(rootFull, info.FullName)] = new ScanEntry
                         {
                             FullPath = info.FullName,
@@ -270,12 +343,8 @@ public sealed class DiffService
                             LastWriteTime = info.LastWriteTime,
                             IsDirectory = isDirectory
                         };
-                        if (recursive && isDirectory)
-                        {
-                            if ((info.Attributes & FileAttributes.ReparsePoint) != 0)
-                                Report(info.FullName, "目录链接未展开，以免循环遍历或超出所选范围");
-                            else pending.Push(info.FullName);
-                        }
+                        coverage.Scanned++;
+                        if (recursive && isDirectory) pending.Push(info.FullName);
                         if (map.Count % 2000 == 0) progress?.Invoke($"已扫描 {map.Count} 项：{rootFull}");
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
@@ -289,8 +358,9 @@ public sealed class DiffService
                 Report(directory, ex.Message);
             }
         }
-        progress?.Invoke($"{(complete ? "扫描完成" : "部分扫描完成")}：{rootFull} 共 {map.Count} 项");
-        return (map, complete);
+        coverage.Finished = true;
+        progress?.Invoke($"{(coverage.Complete ? "扫描完成" : "部分扫描完成")}：{rootFull}，{coverage.Text}");
+        return map;
     }
 
     public static string? HashFile(string path, CancellationToken token = default)

@@ -19,6 +19,7 @@ public sealed class OverviewItem
         "ok" => "正常",
         "warn" => "注意",
         "bad" => "异常",
+        "unknown" => "未能确认",
         _ => ""
     };
 }
@@ -50,23 +51,15 @@ public sealed class SystemOverviewService
         if (!await LoadGate.WaitAsync(TimeSpan.FromMilliseconds(100), cancellationToken).ConfigureAwait(false))
             return StaleSnapshot("上一次静态采集仍在运行；保留上次成功概览，避免重复堆积采集任务。");
 
-        var pending = Task.Run(() =>
+        try
         {
-            try
-            {
-                var loaded = Load();
-                lock (_snapshotGate) _lastGoodSnapshot = loaded;
-                return loaded;
-            }
-            finally { LoadGate.Release(); }
-        }, CancellationToken.None);
-
-        _ = pending.ContinueWith(t => _ = t.Exception, CancellationToken.None,
-            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default);
-
-        try { return await pending.WaitAsync(LoadTimeout, cancellationToken).ConfigureAwait(false); }
-        catch (TimeoutException) { return StaleSnapshot("静态采集超过 8 秒；当前显示上次成功数据并标注过期，不阻塞导航。后台读取完成后才允许下一次静态采集。"); }
+            var loaded = await ReportCollectionWorker.ReadAsync<List<OverviewCard>>("overview", LoadTimeout, cancellationToken).ConfigureAwait(false);
+            lock (_snapshotGate) _lastGoodSnapshot = loaded;
+            return loaded;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception ex) { return StaleSnapshot($"静态采集未完成；保留上次成功数据并标注过期。{ex.Message}"); }
+        finally { LoadGate.Release(); }
     }
 
     private List<OverviewCard> StaleSnapshot(string detail)
@@ -80,7 +73,7 @@ public sealed class SystemOverviewService
         {
             Title = "采集状态",
             Subtitle = "此结果不代表检查正常",
-            Items = new[] { new OverviewItem { Label = "静态概览", Value = previous is null ? "尚无成功快照" : "显示上次成功数据（已过期）", Detail = detail, Level = "warn" } }
+            Items = new[] { new OverviewItem { Label = "静态概览", Value = previous is null ? "尚无成功快照" : "显示上次成功数据（已过期）", Detail = detail, Level = "unknown" } }
         });
         return result;
     }
@@ -175,6 +168,7 @@ public sealed class SystemOverviewService
                 {
                     Label = "处理器",
                     Value = cpuName,
+                    Level = cpuName == "未知处理器" ? "unknown" : "",
                     Detail = $"{Environment.ProcessorCount} 个逻辑处理器" + (cpuMhz is > 0 ? $" · 约 {cpuMhz} MHz" : "")
                 },
                 new()
@@ -182,12 +176,13 @@ public sealed class SystemOverviewService
                     Label = "内存",
                     Value = memOk ? $"{ThisPcService.FormatSize((long)totalRam)}（已用 {usedPercent}%）" : "未读取",
                     Detail = memOk ? $"可用 {ThisPcService.FormatSize((long)freeRam)}" : "系统未返回有效的内存状态",
-                    Level = !memOk ? "" : usedPercent >= 90 ? "warn" : "ok"
+                    Level = !memOk ? "unknown" : usedPercent >= 90 ? "warn" : "ok"
                 },
                 new()
                 {
                     Label = "显卡",
                     Value = gpus.Count == 0 ? "未识别" : string.Join(" / ", gpus.Take(2)),
+                    Level = gpus.Count == 0 ? "unknown" : "",
                     Detail = gpus.Count > 2 ? $"共 {gpus.Count} 个显示适配器" : ""
                 }
             }
@@ -224,7 +219,7 @@ public sealed class SystemOverviewService
         }
 
         if (items.Count == 0)
-            items.Add(new OverviewItem { Label = "磁盘", Value = "未发现可用卷", Level = "warn" });
+            items.Add(new OverviewItem { Label = "磁盘", Value = "未发现可用卷", Level = "unknown" });
 
         return new OverviewCard { Title = "存储", Subtitle = "各卷容量与占用", Items = items };
     }
@@ -260,7 +255,7 @@ public sealed class SystemOverviewService
             Label = "Microsoft Defender",
             Value = defenderStart is null ? "未读取" : defenderStart == 4 ? "已禁用" : defenderRunning ? "运行中" : "未发现运行进程",
             Detail = defenderStart is null ? "系统未提供 Defender 服务状态" : defenderStart == 4 ? "服务启动类型为禁用" : "进程状态不代表实时保护状态；请在 Windows 安全中心确认",
-            Level = defenderStart is null ? "" : defenderStart == 4 ? "warn" : defenderRunning ? "ok" : "warn"
+            Level = defenderStart is null ? "unknown" : defenderStart == 4 ? "warn" : defenderRunning ? "ok" : "warn"
         });
 
         // 服务启动类型不能证明各网络配置文件的防火墙开关状态。
@@ -270,7 +265,7 @@ public sealed class SystemOverviewService
             Label = "Windows 防火墙服务",
             Value = firewallStart is null ? "未读取" : firewallStart == 4 ? "已禁用" : "未禁用启动",
             Detail = firewallStart == 4 ? "mpssvc 服务启动类型为禁用" : "尚未检查各网络配置文件的防火墙开关，请在 Windows 安全中心确认",
-            Level = firewallStart == 4 ? "warn" : ""
+            Level = firewallStart is null ? "unknown" : firewallStart == 4 ? "warn" : ""
         });
 
         // 安全启动
@@ -280,7 +275,7 @@ public sealed class SystemOverviewService
             Label = "安全启动",
             Value = secureBoot == 1 ? "已开启" : secureBoot == 0 ? "未开启" : "不支持/未知",
             Detail = secureBoot is null ? "非 UEFI 启动或系统未提供该状态" : "",
-            Level = secureBoot == 1 ? "ok" : secureBoot == 0 ? "warn" : ""
+            Level = secureBoot == 1 ? "ok" : secureBoot == 0 ? "warn" : "unknown"
         });
 
         // 系统盘剩余空间告警已在存储卡片里，这里补一条内存压力

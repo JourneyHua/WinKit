@@ -9,6 +9,7 @@ namespace WinKit.Services;
 public interface IRemediationRecoveryStore
 {
     IReadOnlyList<RemediationRecoveryRecord> Load();
+    RemediationRecoveryRead LoadWithDiagnostics() => new(Load());
     void Save(RemediationRecoveryRecord record, byte[]? originalConfig = null);
     byte[] ReadOriginalConfig(string id);
 }
@@ -56,21 +57,38 @@ public sealed class RemediationFileAccess : IRemediationFileAccess
 public sealed class RemediationRecoveryStore : IRemediationRecoveryStore
 {
     private readonly string _directory;
-    public RemediationRecoveryStore(string? directory = null) => _directory = directory ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WinKit", "Remediation");
-    public IReadOnlyList<RemediationRecoveryRecord> Load()
+    private readonly Func<byte[], bool, byte[]> _protect;
+    public RemediationRecoveryStore(string? directory = null) : this(directory ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WinKit", "Remediation"), Protect) { }
+    internal RemediationRecoveryStore(string directory, Func<byte[], bool, byte[]> protect) { _directory = directory; _protect = protect; }
+    public IReadOnlyList<RemediationRecoveryRecord> Load() => LoadWithDiagnostics().Records;
+    public RemediationRecoveryRead LoadWithDiagnostics()
     {
-        if (!Directory.Exists(_directory)) return [];
+        if (!Directory.Exists(_directory)) return new([]);
         RemediationFileAccess.ValidatePath(_directory);
         var result = new List<RemediationRecoveryRecord>();
-        foreach (var path in Directory.EnumerateFiles(_directory, "*.record").OrderByDescending(File.GetLastWriteTimeUtc).Take(512))
+        var failed = 0;
+        // Enumeration failures remain visible as a whole-store error; individual files never hide their readable peers.
+        var paths = Directory.EnumerateFiles(_directory, "*.record").Take(513).ToArray();
+        foreach (var path in paths.Take(512))
         {
-            var id = Path.GetFileNameWithoutExtension(path); RemediationSafety.ValidId(id);
-            var bytes = new RemediationFileAccess().Read(path, 256 * 1024);
-            var record = JsonSerializer.Deserialize<RemediationRecoveryRecord>(Protect(bytes, false)) ?? throw new InvalidDataException("恢复记录损坏");
-            if (record.Id != id) throw new InvalidDataException("恢复记录身份不一致");
-            result.Add(record);
+            byte[]? plaintext = null;
+            try
+            {
+                var id = Path.GetFileNameWithoutExtension(path); RemediationSafety.ValidId(id);
+                plaintext = _protect(new RemediationFileAccess().Read(path, 256 * 1024), false);
+                var record = JsonSerializer.Deserialize<RemediationRecoveryRecord>(plaintext);
+                if (record is null || record.Id != id || !Enum.IsDefined(record.Kind) || !Enum.IsDefined(record.State)
+                    || record.CreatedAt == default || record.Target is null || record.Summary is null
+                    || record.Evidence is null || record.Evidence.Any(e => e is null) || record.OtherTunnelStates is null
+                    || record.OtherTunnelStates.Any(p => p.Value is null)
+                    || new[] { record.ServiceName, record.OriginalServiceState, record.ServiceFingerprint, record.ExpectedServiceState,
+                        record.ConfigPath, record.OriginalHash, record.ChangedHash, record.TunnelName, record.FrpcPath, record.FrpcHash }.Any(s => s is null)) throw new InvalidDataException("恢复记录结构或身份不一致");
+                result.Add(record);
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or JsonException or CryptographicException or System.ComponentModel.Win32Exception) { failed++; }
+            finally { if (plaintext is not null) CryptographicOperations.ZeroMemory(plaintext); }
         }
-        return result.OrderByDescending(r => r.CreatedAt).ToArray();
+        return new(result.OrderByDescending(r => r.CreatedAt).ToArray(), failed, paths.Length > 512);
     }
     public void Save(RemediationRecoveryRecord record, byte[]? originalConfig = null)
     {
@@ -80,11 +98,11 @@ public sealed class RemediationRecoveryStore : IRemediationRecoveryStore
         {
             var backup = Path.Combine(_directory, record.Id + ".backup");
             if (File.Exists(backup)) throw new InvalidDataException("恢复备份已存在，拒绝覆盖");
-            AtomicWrite(backup, Protect(originalConfig, true));
+            AtomicWrite(backup, _protect(originalConfig, true));
         }
-        AtomicWrite(Path.Combine(_directory, record.Id + ".record"), Protect(JsonSerializer.SerializeToUtf8Bytes(record), true));
+        AtomicWrite(Path.Combine(_directory, record.Id + ".record"), _protect(JsonSerializer.SerializeToUtf8Bytes(record), true));
     }
-    public byte[] ReadOriginalConfig(string id) => Protect(new RemediationFileAccess().Read(Path.Combine(_directory, RemediationSafety.ValidId(id) + ".backup"), 3 * 1024 * 1024), false);
+    public byte[] ReadOriginalConfig(string id) => _protect(new RemediationFileAccess().Read(Path.Combine(_directory, RemediationSafety.ValidId(id) + ".backup"), 3 * 1024 * 1024), false);
     private static void AtomicWrite(string path, byte[] bytes)
     {
         RemediationFileAccess.ValidatePath(path);

@@ -17,6 +17,7 @@
     <Compile Include="Program.cs" />
     <Compile Include="QuickAccessChecks.cs" />
     <Compile Include="UiSettingsChecks.cs" />
+    <Compile Include="RecoveryChecks.cs" />
     <Compile Include="..\..\src\WinKit\Services\ThemeService.cs" Link="Services\ThemeService.cs" />
     <Compile Include="..\..\src\WinKit\Core\Registry.cs" Link="Core\Registry.cs" />
     <Compile Include="..\..\src\WinKit\Core\Snapshots.cs" Link="Core\Snapshots.cs" />

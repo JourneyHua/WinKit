@@ -66,7 +66,7 @@
                                 <Button Content="清理旧版 Windows 组件…" Style="{StaticResource BtnSmall}"
                                         Command="{Binding RunDismCleanCommand}" />
                             </WrapPanel>
-                            <WrapPanel Margin="0,8,0,0" Visibility="{Binding HasRecycleBinItems, Converter={StaticResource BoolToVis}}">
+                            <WrapPanel Margin="0,8,0,0" Visibility="{Binding HasRecycleBinStatus, Converter={StaticResource BoolToVis}}">
                                 <TextBlock Text="{Binding RecycleBinSummary}" Style="{StaticResource Muted}" Margin="0,0,8,0"
                                            VerticalAlignment="Center" />
                                 <Button Content="永久清空回收站…" Style="{StaticResource BtnDanger}" Command="{Binding EmptyRecycleBinCommand}" />
@@ -123,6 +123,14 @@
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
                                     <TextBlock Text="{Binding SizeText}" Style="{StaticResource CellText}" />
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+                        <DataGridTemplateColumn Header="扫描状态" Width="170" CanUserSort="False">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding ScanStatusText}" Style="{StaticResource CellMuted}"
+                                               ToolTip="{Binding ScanDetails}" />
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
@@ -186,8 +194,11 @@
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
 
-                    <TextBlock Grid.Row="0" Text="{Binding LargeSummaryText}" Style="{StaticResource Muted}"
-                               Margin="14,10,14,6" AutomationProperties.LiveSetting="Polite" />
+                    <StackPanel Grid.Row="0" Margin="14,10,14,6">
+                        <TextBlock Text="{Binding LargeSummaryText}" Style="{StaticResource Muted}" TextWrapping="Wrap"
+                                   AutomationProperties.LiveSetting="Polite" />
+                        <TextBlock Text="{Binding RecycleSafetyText}" Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,4,0,0" />
+                    </StackPanel>
 
                     <DataGrid Grid.Row="1" ItemsSource="{Binding LargeFiles}" Style="{StaticResource Grid}">
                         <DataGrid.Columns>
@@ -239,7 +250,9 @@
                                             <Button Content="复制路径" Style="{StaticResource BtnSmall}" Margin="0,0,6,0"
                                                     Command="{Binding DataContext.CopyLargeFilePathCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
                                                     CommandParameter="{Binding}" />
-                                            <Button Content="移入回收站…" Style="{StaticResource BtnSmall}"
+                                            <Button Content="自动回收已关闭" Style="{StaticResource BtnSmall}"
+                                                    ToolTip="{Binding DataContext.RecycleSafetyText, RelativeSource={RelativeSource AncestorType=DataGrid}}"
+                                                    ToolTipService.ShowOnDisabled="True"
                                                     Foreground="{DynamicResource Brush.Danger}"
                                                     Command="{Binding DataContext.RecycleLargeFileCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
                                                     CommandParameter="{Binding}" />

@@ -49,6 +49,7 @@ public sealed class InstalledAppItem : ObservableObject
     /// <summary>Scoop 包名（scoop update/uninstall 用），非 Scoop 应用为空。</summary>
     public string ScoopName { get; init; } = "";
     public bool ScoopIsGlobal { get; init; }
+    public string ScoopRoot { get; init; } = "";
 
     public string Version
     {
@@ -121,6 +122,9 @@ public sealed class AppResidualReport
 
 internal sealed record AppResidualEvidence(string Fingerprint, string ValueName, string SourceValue, bool IsModule);
 
+internal delegate Task<(int ExitCode, string StdOut, string? StdErr)> PackageCommandRunner(
+    string executable, IReadOnlyList<string> arguments, TimeSpan timeout);
+
 public sealed class AppManagerService
 {
     private static readonly string[] InfraMarkers =
@@ -144,6 +148,7 @@ public sealed class AppManagerService
     private readonly InstalledSoftwareSnapshotCache _snapshot;
     private readonly bool _refreshSnapshotOnRead;
     private readonly Func<List<ScoopPackage>> _readScoopPackages;
+    private readonly PackageCommandRunner _runPackage;
 
     public AppManagerService(ChangeJournal journal) : this(journal, new InstalledSoftwareSnapshotCache())
         => _refreshSnapshotOnRead = true;
@@ -152,11 +157,12 @@ public sealed class AppManagerService
         : this(journal, snapshot, () => new ScoopService().Load()) { }
 
     internal AppManagerService(ChangeJournal journal, InstalledSoftwareSnapshotCache snapshot,
-        Func<List<ScoopPackage>> readScoopPackages)
+        Func<List<ScoopPackage>> readScoopPackages, PackageCommandRunner? runPackage = null)
     {
         _journal = journal;
         _snapshot = snapshot;
         _readScoopPackages = readScoopPackages;
+        _runPackage = runPackage ?? ((exe, args, timeout) => RunProcessAsync(exe, args, timeout));
     }
 
     public List<InstalledAppItem> LoadAll()
@@ -244,19 +250,9 @@ public sealed class AppManagerService
         {
             foreach (var pkg in _readScoopPackages())
             {
-                // 同名桌面软件已列出时标注来源即可，避免一行两遍
-                var existing = list.FirstOrDefault(a =>
-                    a.Name.Equals(pkg.Name, StringComparison.OrdinalIgnoreCase));
-
-                if (existing is not null)
-                {
-                    // 桌面软件的版本信息来自 Uninstall 登记，通常比 scoop 目录新，保留原行
-                    continue;
-                }
-
                 list.Add(new InstalledAppItem
                 {
-                    Id = $"scoop:{pkg.Name}",
+                    Id = $"scoop:{pkg.Root}:{pkg.IsGlobal}:{pkg.Name}",
                     Name = pkg.Name,
                     Publisher = pkg.Bucket,
                     Version = pkg.Version,
@@ -264,6 +260,7 @@ public sealed class AppManagerService
                     Kind = AppSourceKind.Scoop,
                     ScoopName = pkg.Name,
                     ScoopIsGlobal = pkg.IsGlobal,
+                    ScoopRoot = pkg.Root,
                     InstallLocation = pkg.InstallPath,
                     SizeText = "Scoop 包"
                 });
@@ -313,20 +310,25 @@ public sealed class AppManagerService
     public async Task<(int MatchedCount, List<WingetUpgradeEntry> RawUpgrades, string? Error)> CheckUpdatesAsync(
         List<InstalledAppItem> apps)
     {
-        var (exitCode, output, error) = await RunProcessAsync(
+        var (exitCode, output, error) = await _runPackage(
             "winget",
-            "upgrade --include-unknown --accept-source-agreements --disable-interactivity",
+            ["upgrade", "--source", "winget", "--include-unknown", "--accept-source-agreements", "--disable-interactivity"],
             TimeSpan.FromSeconds(60));
 
-        if (exitCode == -1 && !string.IsNullOrWhiteSpace(error))
-            return (0, new List<WingetUpgradeEntry>(), error);
+        // APPINSTALLER_CLI_ERROR_UPDATE_NOT_APPLICABLE is the documented empty-upgrade result.
+        const int noApplicableUpgrade = unchecked((int)0x8A15002B);
+        if (exitCode != 0 && exitCode != noApplicableUpgrade)
+            return (0, [], $"winget 检查失败（错误码 {exitCode}）：{ExtractLastMeaningfulLine(output, error)}；保留上次结果。");
+        if (exitCode == 0 && !HasWingetTable(output))
+            return (0, [], "winget 输出不完整或格式未知；保留上次结果。");
 
-        var upgrades = ParseWingetUpgradeTable(output);
+        var upgrades = exitCode == noApplicableUpgrade ? new List<WingetUpgradeEntry>() : ParseWingetUpgradeTable(output);
+        if (exitCode == 0 && upgrades.Count == 0 && HasWingetDataRows(output))
+            return (0, [], "winget 包表包含无法解析的行；保留上次结果。");
         apps.RemoveAll(a => a.Id.StartsWith("winget:", StringComparison.OrdinalIgnoreCase));
         foreach (var app in apps)
         {
-            app.LatestVersion = "";
-            app.WingetId = "";
+            if (app.Kind != AppSourceKind.Scoop) { app.LatestVersion = ""; app.WingetId = ""; }
         }
 
         var matched = 0;
@@ -361,11 +363,13 @@ public sealed class AppManagerService
         // Scoop：用本地 bucket 清单比对版本（离线，不调用 scoop.exe；先 scoop update 才能拿到最新清单）
         try
         {
-            foreach (var pkg in new ScoopService().Load().Where(p => p.HasUpdate))
+            foreach (var pkg in _readScoopPackages().Where(p => p.HasUpdate))
             {
                 var target = apps.FirstOrDefault(a =>
                     a.Kind == AppSourceKind.Scoop
-                    && a.ScoopName.Equals(pkg.Name, StringComparison.OrdinalIgnoreCase));
+                    && a.ScoopName.Equals(pkg.Name, StringComparison.OrdinalIgnoreCase)
+                    && a.ScoopIsGlobal == pkg.IsGlobal
+                    && a.ScoopRoot.Equals(pkg.Root, StringComparison.OrdinalIgnoreCase));
 
                 if (target is null) continue;
 
@@ -381,21 +385,30 @@ public sealed class AppManagerService
         return (matched, upgrades, null);
     }
 
-    private static InstalledAppItem? MatchApp(IReadOnlyList<InstalledAppItem> apps, WingetUpgradeEntry up)
+    internal static InstalledAppItem? MatchApp(IReadOnlyList<InstalledAppItem> apps, WingetUpgradeEntry up)
+        // Display names and AppX prefixes do not establish a package-manager identity.
+        // Unverified inventory entries remain separate from a source-bound winget result.
+        => apps.FirstOrDefault(a => a.Id.Equals("winget:" + up.Id, StringComparison.OrdinalIgnoreCase));
+
+    private static bool HasWingetTable(string output)
     {
-        // 1. 名称精确匹配
-        var exact = apps.FirstOrDefault(a => a.Name.Equals(up.Name, StringComparison.OrdinalIgnoreCase));
-        if (exact is not null) return exact;
+        var lines = output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+        var separator = Array.FindIndex(lines, line => line.TrimStart().StartsWith("---", StringComparison.Ordinal) && line.Trim().Length >= 20);
+        if (separator <= 0) return false;
+        var header = lines[separator - 1];
+        return (header.Contains("Name", StringComparison.OrdinalIgnoreCase) || header.Contains("名称", StringComparison.Ordinal))
+            && (header.Contains("Id", StringComparison.OrdinalIgnoreCase) || header.Contains("标识", StringComparison.Ordinal));
+    }
 
-        // 2. 包名或名称包含匹配
-        var byId = apps.FirstOrDefault(a =>
-            !string.IsNullOrWhiteSpace(a.PackageFullName)
-            && a.PackageFullName.StartsWith(up.Id, StringComparison.OrdinalIgnoreCase));
-        if (byId is not null) return byId;
-
-        return apps.FirstOrDefault(a =>
-            (a.Name.Length >= 3 && up.Name.Contains(a.Name, StringComparison.OrdinalIgnoreCase))
-            || (up.Name.Length >= 3 && a.Name.Contains(up.Name, StringComparison.OrdinalIgnoreCase)));
+    private static bool HasWingetDataRows(string output)
+    {
+        var lines = output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).Select(line => line.Trim()).ToArray();
+        var separator = Array.FindIndex(lines, line => line.StartsWith("---", StringComparison.Ordinal) && line.Length >= 20);
+        if (separator < 0) return false;
+        return lines.Skip(separator + 1).Any(line => !line.StartsWith("---", StringComparison.Ordinal)
+            && !line.EndsWith("upgrades available.", StringComparison.OrdinalIgnoreCase)
+            && !line.Contains("个可用升级", StringComparison.Ordinal)
+            && !line.Contains("包具有无法确定的版本号"));
     }
 
     public static List<WingetUpgradeEntry> ParseWingetUpgradeTable(string rawOutput)
@@ -427,6 +440,7 @@ public sealed class AppManagerService
             if (tokens.Length < 4) continue;
 
             var idx = tokens.Length - 1;
+            if (tokens[idx].Equals("msstore", StringComparison.OrdinalIgnoreCase)) continue;
             if (tokens[idx].Equals("winget", StringComparison.OrdinalIgnoreCase)
                 || tokens[idx].Equals("msstore", StringComparison.OrdinalIgnoreCase))
             {
@@ -467,15 +481,12 @@ public sealed class AppManagerService
         // Scoop 包走 scoop update，不能交给 winget
         if (app.Kind == AppSourceKind.Scoop)
         {
-            if (!ScoopService.CommandAvailable())
-                return (false, "找不到 scoop.cmd，请确认 Scoop 已安装并加入 PATH");
-
             var name = string.IsNullOrWhiteSpace(app.ScoopName) ? app.Name : app.ScoopName;
 
             // 不指定 App 的 scoop update 会顺带更新 bucket 清单；这里只更新目标包，
             // 用 scoop update <name> 即可（scoop 自己会刷新 bucket）
             progress?.Invoke($"正在通过 scoop 更新「{app.Name}」→ {app.LatestVersion}…");
-            var (ok, message) = await new ScoopService().RunScoopAsync($"update {name}", TimeSpan.FromMinutes(10));
+            var (ok, message) = await new ScoopService().RunPackageAsync(app.ScoopRoot, name, app.ScoopIsGlobal, "update", TimeSpan.FromMinutes(10));
 
             if (!ok) return (false, $"scoop 更新「{app.Name}」失败：{message}");
 
@@ -483,34 +494,28 @@ public sealed class AppManagerService
             return (true, $"「{app.Name}」已更新至 {app.LatestVersion}");
         }
 
-        var selector = !string.IsNullOrWhiteSpace(app.WingetId)
-            ? $"--id \"{app.WingetId}\" --exact"
-            : $"--name \"{app.Name}\"";
-
+        if (string.IsNullOrWhiteSpace(app.WingetId) || !app.Id.Equals("winget:" + app.WingetId, StringComparison.OrdinalIgnoreCase))
+            return (false, "缺少已核验的 winget 包标识，请先检查更新并选中独立的 winget 包条目。");
         progress?.Invoke($"正在后台更新「{app.Name}」→ {app.LatestVersion}…");
+        var args = WingetArguments("upgrade", app.WingetId);
+        var (code, output, err) = await _runPackage("winget", args, TimeSpan.FromMinutes(10));
+        return code == 0
+            ? (true, $"「{app.Name}」更新命令已完成；刷新后核验实际版本")
+            : (false, $"更新「{app.Name}」未完成（错误码 {code}）：{ExtractLastMeaningfulLine(output, err)}");
+    }
 
-        var args = $"upgrade {selector} --accept-package-agreements --accept-source-agreements --disable-interactivity";
-        var (code, output, err) = await RunProcessAsync("winget", args, TimeSpan.FromMinutes(10));
+    internal static CleanupPathState UninstallCompletion(Reg.OpenStatus registry, CleanupPathState executable)
+        => registry == Reg.OpenStatus.Denied || executable == CleanupPathState.Unknown ? CleanupPathState.Unknown
+            : registry == Reg.OpenStatus.NotFound || executable == CleanupPathState.Missing ? CleanupPathState.Missing : CleanupPathState.Exists;
 
-        if (code == 0 || output.Contains("成功安装", StringComparison.OrdinalIgnoreCase)
-                      || output.Contains("Successfully installed", StringComparison.OrdinalIgnoreCase))
-        {
-            return (true, $"「{app.Name}」已更新至 {app.LatestVersion}");
-        }
-
-        // 如果静默模式因安装器要求界面交互失败，自动回退交互模式再试一次
-        progress?.Invoke($"「{app.Name}」需要交互式安装，正在切换交互模式…");
-        var interactiveArgs = $"upgrade {selector} --accept-package-agreements --accept-source-agreements --interactive";
-        var (code2, output2, err2) = await RunProcessAsync("winget", interactiveArgs, TimeSpan.FromMinutes(10));
-
-        if (code2 == 0 || output2.Contains("成功安装", StringComparison.OrdinalIgnoreCase)
-                       || output2.Contains("Successfully installed", StringComparison.OrdinalIgnoreCase))
-        {
-            return (true, $"「{app.Name}」已更新至 {app.LatestVersion}");
-        }
-
-        var tail = ExtractLastMeaningfulLine(string.IsNullOrWhiteSpace(output2) ? output : output2, err2 ?? err);
-        return (false, $"更新「{app.Name}」未完成：{tail}");
+    internal static CleanupPathState InspectUninstallCompletion(InstalledAppItem app)
+    {
+        var (key, status) = Reg.TryOpen(RegPath.Of(app.Hive, app.SubKey), false);
+        key?.Dispose();
+        var exe = ContextMenuService.ExtractExecutable(app.UninstallString);
+        var check = string.IsNullOrWhiteSpace(exe) || exe.EndsWith("msiexec.exe", StringComparison.OrdinalIgnoreCase)
+            ? CleanupPathState.Exists : CleanupSafety.InspectCommand(app.UninstallString).State;
+        return UninstallCompletion(status, check);
     }
 
     public async Task<(bool Success, string Message)> UninstallStoreAppAsync(InstalledAppItem app)
@@ -683,58 +688,94 @@ public sealed class AppManagerService
         }
     }
 
-    public static async Task<(int ExitCode, string StdOut, string? StdErr)> RunProcessAsync(
-        string fileName,
-        string arguments,
-        TimeSpan timeout,
-        Encoding? encoding = null)
+    internal static string[] WingetArguments(string verb, string id, bool force = false)
     {
-        // 中文 Windows 上 pnputil/sc/net 这类原生工具按 OEM 代码页输出，
-        // 固定 UTF-8 会把“正在使用”“一个或多个设备”解成替换字符，导致后续判定永远不命中。
-        var enc = encoding ?? Encoding.UTF8;
+        if (verb is not ("install" or "upgrade") || string.IsNullOrWhiteSpace(id) || id.StartsWith('-') || id.Any(char.IsControl))
+            throw new ArgumentException("winget 动作或包标识无效。");
+        return [verb, "--id", id, "--exact", "--source", "winget", "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity", .. (force ? new[] { "--force" } : Array.Empty<string>())];
+    }
 
+    internal const int ProcessOutputLimit = 256 * 1024;
+
+    public static Task<(int ExitCode, string StdOut, string? StdErr)> RunProcessAsync(
+        string fileName, string arguments, TimeSpan timeout, Encoding? encoding = null)
+        => RunProcessCoreAsync(CreateStartInfo(fileName, encoding, arguments), timeout);
+
+    public static Task<(int ExitCode, string StdOut, string? StdErr)> RunProcessAsync(
+        string fileName, IReadOnlyList<string> arguments, TimeSpan timeout, Encoding? encoding = null)
+    {
+        var start = CreateStartInfo(fileName, encoding);
+        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        return RunProcessCoreAsync(start, timeout);
+    }
+
+    private static ProcessStartInfo CreateStartInfo(string fileName, Encoding? encoding, string arguments = "")
+        => new(fileName) { Arguments = arguments, UseShellExecute = false, RedirectStandardOutput = true,
+            RedirectStandardError = true, CreateNoWindow = true,
+            StandardOutputEncoding = encoding ?? Encoding.UTF8, StandardErrorEncoding = encoding ?? Encoding.UTF8 };
+
+    private static async Task<(int ExitCode, string StdOut, string? StdErr)> RunProcessCoreAsync(ProcessStartInfo start, TimeSpan timeout)
+    {
+        if (timeout <= TimeSpan.Zero) return (-1, "", "命令执行预算无效");
+        var clock = Stopwatch.StartNew();
+        // Cleanup and inherited output pipes share the caller's total time budget.
+        var cleanupReserve = TimeSpan.FromMilliseconds(Math.Min(500, timeout.TotalMilliseconds / 10));
+        using var deadline = new CancellationTokenSource(timeout - cleanupReserve);
+        using var process = new Process { StartInfo = start };
+        var stdout = new BoundedOutput(); var stderr = new BoundedOutput();
+        Task? completion = null;
         try
         {
-            using var process = new Process
-            {
-                StartInfo = new ProcessStartInfo
-                {
-                    FileName = fileName,
-                    Arguments = arguments,
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    CreateNoWindow = true,
-                    StandardOutputEncoding = enc,
-                    StandardErrorEncoding = enc
-                }
-            };
-
-            process.Start();
-            var outTask = process.StandardOutput.ReadToEndAsync();
-            var errTask = process.StandardError.ReadToEndAsync();
-
-            using var cts = new CancellationTokenSource(timeout);
-            try
-            {
-                // ConfigureAwait(false) 不是性能优化，是必须的：调用方常常是
-                // RunProcessAsync(...).GetAwaiter().GetResult() 这种同步等待（sc.exe、netsh
-                // 这类一次性查询比把整条调用链改成 async 更划算）。若续体回到 UI 线程，
-                // 而 UI 线程正在 GetResult() 上阻塞，就会互等成死锁——v1.6.0 的 --maintain
-                // 正是栽在这个模式上。
-                await process.WaitForExitAsync(cts.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                try { process.Kill(true); } catch (Exception) { }
-                return (-1, await outTask.ConfigureAwait(false), "命令执行超时");
-            }
-
-            return (process.ExitCode, await outTask.ConfigureAwait(false), await errTask.ConfigureAwait(false));
+            if (!process.Start()) return (-1, "", "命令未启动");
+            completion = Task.WhenAll(process.WaitForExitAsync(deadline.Token),
+                stdout.ReadAsync(process.StandardOutput, deadline), stderr.ReadAsync(process.StandardError, deadline));
+            await completion.ConfigureAwait(false);
+            if (stdout.Truncated || stderr.Truncated) return (-1, stdout.Text, "命令输出超过上限，结果不完整");
+            return (process.ExitCode, stdout.Text, stderr.Text);
         }
         catch (Exception ex)
         {
-            return (-1, "", ex.Message);
+            deadline.Cancel();
+            try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
+            // Close local pipe ends when an orphan inherited a writer handle.
+            try { process.StandardOutput.Dispose(); } catch { }
+            try { process.StandardError.Dispose(); } catch { }
+            var remaining = timeout - clock.Elapsed;
+            if (remaining > TimeSpan.Zero)
+            {
+                try
+                {
+                    var stopped = process.WaitForExitAsync();
+                    await (completion is null ? stopped : Task.WhenAll(stopped, completion)).WaitAsync(remaining).ConfigureAwait(false);
+                }
+                catch { }
+            }
+            if (completion is not null) _ = completion.ContinueWith(t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
+            var reason = stdout.Truncated || stderr.Truncated ? "命令输出超过上限，结果不完整"
+                : ex is OperationCanceledException ? "命令执行或输出读取超时" : ex.Message;
+            return (-1, stdout.Text, reason);
+        }
+    }
+
+    private sealed class BoundedOutput
+    {
+        private readonly StringBuilder _text = new();
+        private readonly object _gate = new();
+        internal bool Truncated { get; private set; }
+        internal string Text { get { lock (_gate) return _text.ToString(); } }
+        internal async Task ReadAsync(StreamReader reader, CancellationTokenSource deadline)
+        {
+            var buffer = new char[4096]; int read;
+            while ((read = await reader.ReadAsync(buffer.AsMemory(), deadline.Token).ConfigureAwait(false)) != 0)
+            {
+                lock (_gate)
+                {
+                    var keep = Math.Min(read, ProcessOutputLimit - _text.Length);
+                    if (keep > 0) _text.Append(buffer, 0, keep);
+                    if (keep < read) Truncated = true;
+                }
+                if (Truncated) { deadline.Cancel(); return; }
+            }
         }
     }
 }

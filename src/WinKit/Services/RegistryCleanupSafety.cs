@@ -54,6 +54,10 @@ internal sealed class RegistryCleanupSafety
         if (IsLocalAbsolute(target))
         {
             var result = Probe(target, false);
+            // A module registration is a path only; malformed suffixes must never become missing-file evidence.
+            if (isModule && result.State == CleanupPathState.Missing
+                && !new[] { ".dll", ".ocx", ".cpl", ".sys", ".ax" }.Contains(Path.GetExtension(target), StringComparer.OrdinalIgnoreCase))
+                return new(CleanupPathState.Unknown, target);
             // Unquoted paths with spaces have ambiguous Windows executable-prefix resolution.
             if (result.State == CleanupPathState.Missing && (!Path.HasExtension(target) || (!isModule && !quoted && (command.Any(char.IsWhiteSpace) || command.Length != target.Length)))) return new(CleanupPathState.Unknown, target);
             return result;

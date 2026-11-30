@@ -1,9 +1,14 @@
 #Requires -Version 7.4
 [CmdletBinding()]
-param([string]$OutputDirectory = (Join-Path $PSScriptRoot 'dist/variants'), [switch]$SkipMotionSmoke)
+param(
+    [string]$OutputDirectory = (Join-Path $PSScriptRoot 'dist/variants'),
+    [switch]$SkipMotionSmoke,
+    [ValidateRange(1, 600)][int]$MotionSmokeTimeoutSeconds = 90
+)
 
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Building and launching these variants requires Windows.' }
+. (Join-Path $PSScriptRoot 'tools/StartupProbe/Invoke-BoundedProcess.ps1')
 
 $projectPath = Join-Path $PSScriptRoot 'src/WinKit/WinKit.csproj'
 [xml]$project = Get-Content -LiteralPath $projectPath -Raw
@@ -49,23 +54,26 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Ordinary startup for $($variant.Name) failed." }
         # CI validates motion through an isolated layout-only fixture; every delivered variant still passes ordinary startup.
         if (-not $SkipMotionSmoke) {
-        $smoke = Join-Path $scratch "$($variant.Name)-smoke"
-        $environment = @{ DOTNET_DISABLE_GUI_ERRORS = '1' }
-        if ($variant.SelfContained -eq 'true') {
-            # If the supposedly self-contained app consults a machine runtime, the empty root prevents fallback.
-            $emptyRuntime = Join-Path $scratch 'empty-dotnet'
-            [void][IO.Directory]::CreateDirectory($emptyRuntime)
-            $environment.DOTNET_ROOT_X64 = $emptyRuntime
-            $environment.DOTNET_ROOT = $emptyRuntime
-        }
-        $process = Start-Process -FilePath $variant.Staged -ArgumentList '--motion-smoke', "`"$smoke`"" `
-            -Environment $environment -PassThru -Wait
-        $log = Join-Path $smoke 'motion.log'
-        if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log }
-        if ($process.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $log) -or
-            (Get-Content -LiteralPath $log -Raw) -notmatch 'ux-motion: .*result=OK') {
-            throw "Motion smoke for $($variant.Name) failed ($($process.ExitCode))."
-        }
+            # Keep the report and streams outside scratch, including on a failed or timed-out run.
+            $smoke = Join-Path $output ("$($variant.Name)-smoke-" + [guid]::NewGuid().ToString('N'))
+            [void][IO.Directory]::CreateDirectory($smoke)
+            $environment = @{ DOTNET_DISABLE_GUI_ERRORS = '1' }
+            if ($variant.SelfContained -eq 'true') {
+                # If the supposedly self-contained app consults a machine runtime, the empty root prevents fallback.
+                $emptyRuntime = Join-Path $scratch 'empty-dotnet'
+                [void][IO.Directory]::CreateDirectory($emptyRuntime)
+                $environment.DOTNET_ROOT_X64 = $emptyRuntime
+                $environment.DOTNET_ROOT = $emptyRuntime
+            }
+            Write-Output "Motion smoke diagnostics: $smoke"
+            $process = Invoke-BoundedProcess -FilePath $variant.Staged -ArgumentList '--motion-smoke', "`"$smoke`"" `
+                -Environment $environment -TimeoutSeconds $MotionSmokeTimeoutSeconds -ReportPath (Join-Path $smoke 'process.json')
+            $log = Join-Path $smoke 'motion.log'
+            if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log }
+            if ($process.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $log) -or
+                (Get-Content -LiteralPath $log -Raw) -notmatch 'ux-motion: .*result=OK') {
+                throw "Motion smoke for $($variant.Name) failed ($($process.ExitCode)); diagnostics: $smoke"
+            }
         }
     }
 

@@ -9,7 +9,6 @@ namespace WinKit.Core;
 public static class Native
 {
     private const int SHCNE_ASSOCCHANGED = 0x08000000;
-    private const int SHCNE_UPDATEDIR = 0x00001000;
     private const uint SHCNF_IDLIST = 0x0000;
     private const uint SHCNF_FLUSH = 0x1000;
 
@@ -28,19 +27,6 @@ public static class Native
         catch (Exception)
         {
             // 通知失败不影响已完成的注册表改动
-        }
-    }
-
-    public static void NotifyFolderChanged(string? folder)
-    {
-        if (string.IsNullOrWhiteSpace(folder)) return;
-        try
-        {
-            SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_FLUSH, IntPtr.Zero, IntPtr.Zero);
-        }
-        catch (Exception)
-        {
-            // 忽略
         }
     }
 

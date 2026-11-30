@@ -18,7 +18,8 @@ public sealed class SecurityActionsViewModel : ObservableObject, IModule, IDispo
     private string _resultText = "先输入精确目标并预览；预览不会修改系统。没有自动封禁、自动停止或批量操作。";
     private RemediationPlan? _plan;
     private RemediationRecoveryRecord? _selectedRecovery;
-    private Task<IReadOnlyList<RemediationRecoveryRecord>>? _recoveryRead;
+    private Task<RemediationRecoveryRead>? _recoveryRead;
+    private string _recoveryReadSummary = "尚未读取恢复记录";
 
     public SecurityActionsViewModel(Action<string> status, Action<bool>? setBusy = null, RemediationService? service = null)
     {
@@ -56,6 +57,7 @@ public sealed class SecurityActionsViewModel : ObservableObject, IModule, IDispo
     public string PreviewText => _plan?.PreviewText ?? "尚无可执行预览。输入改变后需重新预览；预览5分钟后失效，每份仅可执行一次。";
     public string ExecuteText => _plan?.IsRecovery == true ? "确认并执行恢复…" : "确认并执行预览操作…";
     public string ResultText { get => _resultText; private set => Set(ref _resultText, value); }
+    public string RecoveryReadSummary { get => _recoveryReadSummary; private set => Set(ref _recoveryReadSummary, value); }
     private void InvalidatePlan() { _plan = null; OnPropertyChanged(nameof(PreviewText)); OnPropertyChanged(nameof(ExecuteText)); NotifyCommands(); }
     private void ShowPlan(RemediationPlan plan) { _plan = plan; OnPropertyChanged(nameof(PreviewText)); OnPropertyChanged(nameof(ExecuteText)); NotifyCommands(); ResultText = plan.CanExecute ? "只读预览完成。请核对目标、影响和证据，然后点击确认执行。" : "当前不能执行，请查看预览中的拒绝或不支持原因。"; }
     private void NotifyCommands()
@@ -118,13 +120,14 @@ public sealed class SecurityActionsViewModel : ObservableObject, IModule, IDispo
     {
         // Keep slow or unavailable storage off the dispatcher. A timed-out read is quarantined,
         // so repeated navigation/refresh cannot accumulate blocked worker threads.
-        _recoveryRead ??= Task.Run(_service.LoadRecoveries);
+        _recoveryRead ??= Task.Run(_service.LoadRecoveryReport);
         try
         {
             var records = await _recoveryRead.WaitAsync(TimeSpan.FromSeconds(8), cancellationToken);
             _recoveryRead = null;
             if (_disposed) return;
-            Recoveries.Clear(); foreach (var record in records) Recoveries.Add(record); SelectedRecovery = null;
+            Recoveries.Clear(); foreach (var record in records.Records) Recoveries.Add(record); SelectedRecovery = null;
+            RecoveryReadSummary = records.Summary;
         }
         catch (TimeoutException) { ResultText = "恢复记录读取超时；保留上次结果，后台读取结束前不会重复启动。可继续切换页面。"; }
         catch (OperationCanceledException) { throw; }

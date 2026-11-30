@@ -128,14 +128,15 @@ public sealed class AnomalyRuleEngine
         {
             if (security.FirewallEnabled == false) Add("security.firewall", "system", AnomalySeverity.Warning, "部分防火墙配置文件已关闭", "只读检查发现至少一个配置文件未启用；请结合当前网络配置确认。", "Security", ["Get-NetFirewallProfile: Enabled=false"]);
             if (security.DefenderEnabled == false) Add("security.defender", "system", AnomalySeverity.Warning, "Defender 实时防护未启用", "可能由其他杀毒软件或组织策略接管；状态本身不证明入侵。", "Security", ["Get-MpComputerStatus: RealTimeProtectionEnabled=false"]);
-            foreach (var disk in security.Disks.Where(d => d.TotalBytes > 0 && d.AvailableBytes >= 0))
+            foreach (var disk in security.Disks.Where(d => d.HasCapacity))
             {
                 var ratio = (double)disk.AvailableBytes / disk.TotalBytes;
-                if (ratio <= settings.DiskAvailableWarningRatio) Add("system.disk", Hash(disk.Name), ratio <= settings.DiskAvailableCriticalRatio ? AnomalySeverity.Critical : AnomalySeverity.Warning,
+                if (ratio <= settings.DiskAvailableWarningRatio) Add("system.disk", Hash(disk.Identity), ratio <= settings.DiskAvailableCriticalRatio ? AnomalySeverity.Critical : AnomalySeverity.Warning,
                     $"{Clip(disk.Name, 64)} 磁盘余量不足", $"可用 {ratio:P1}（{disk.AvailableBytes} 字节）", "Security", [$"volume={disk.Name}; available={disk.AvailableBytes}; total={disk.TotalBytes}"]);
             }
             var issues = security.Issues.Concat(security.FirewallEnabled is null ? ["防火墙状态未知，不能视为已开启"] : [])
-                .Concat(security.DefenderEnabled is null ? ["Defender 状态未知（可能不可用或权限不足）"] : []);
+                .Concat(security.DefenderEnabled is null ? ["Defender 状态未知（可能不可用或权限不足）"] : [])
+                .Concat(security.Disks.Where(d => !d.HasCapacity).Select(d => $"卷 {d.Name} 容量未知；不能据此解除旧告警"));
             Coverage("Security", issues);
         }
 
@@ -228,7 +229,9 @@ public sealed class AnomalyRuleEngine
             return alert.Id.StartsWith("system.commit:", StringComparison.Ordinal) && (snapshot.System?.CommitTotalBytes is null || snapshot.System.CommitLimitBytes is not > 0)
                 || alert.Id.StartsWith("system.physical:", StringComparison.Ordinal) && snapshot.System?.PhysicalAvailableBytes is null
                 || alert.Id.StartsWith("security.firewall:", StringComparison.Ordinal) && snapshot.Security?.FirewallEnabled is null
-                || alert.Id.StartsWith("security.defender:", StringComparison.Ordinal) && snapshot.Security?.DefenderEnabled is null;
+                || alert.Id.StartsWith("security.defender:", StringComparison.Ordinal) && snapshot.Security?.DefenderEnabled is null
+                // Absence, unreadable capacity and a replacement volume mounted at the same letter are not recovery evidence.
+                || alert.Id.StartsWith("system.disk:", StringComparison.Ordinal) && !(snapshot.Security?.Disks.Any(d => d.HasCapacity && alert.Id == "system.disk:" + Hash(d.Identity)) ?? false);
         }
 
         void Coverage(string source, IEnumerable<string> issues)

@@ -79,7 +79,8 @@ public sealed class SystemCleanViewModel : ObservableObject, IModule
         CancelLargeFilesCommand = new RelayCommand(CancelLargeFileScan, () => CanCancelLargeFileScan(null));
         OpenLargeFileFolderCommand = new RelayCommand(p => OpenLargeFileFolder((LargeFileItem)p!), CanUseLargeResult);
         CopyLargeFilePathCommand = new RelayCommand(p => CopyLargeFilePath((LargeFileItem)p!), CanUseLargeResult);
-        RecycleLargeFileCommand = new RelayCommand(p => RunWrite(() => RecycleLargeFileAsync((LargeFileItem)p!)), CanUseLargeResult);
+        RecycleLargeFileCommand = new RelayCommand(p => RunWrite(() => RecycleLargeFileAsync((LargeFileItem)p!)),
+            p => DuplicateFinderService.CanAutomaticallyRecycle && CanUseLargeResult(p));
     }
 
     public ObservableCollection<CleanupTargetItem> Targets { get; } = [];
@@ -182,8 +183,9 @@ public sealed class SystemCleanViewModel : ObservableObject, IModule
     }
 
     public bool HasJunkAction => JunkActionText.Length > 0;
-    public bool HasRecycleBinItems => _recycleBin.FileCount > 0;
-    public string RecycleBinSummary => $"回收站（所有分区）：{_recycleBin.FileCount} 项，约 {_recycleBin.SizeText}";
+    public bool HasRecycleBinItems => _recycleBin.ScanResult?.Complete == true && _recycleBin.FileCount > 0;
+    public bool HasRecycleBinStatus => _recycleBin.ScanResult is not null;
+    public string RecycleBinSummary => $"回收站（所有分区）：{_recycleBin.CountText}，{_recycleBin.SizeText}；{_recycleBin.ScanStatusText}";
     private IEnumerable<CleanupTargetItem> SelectedTargets => Targets.Where(t => t.CanSelect && t.IsSelected && t.FileCount > 0);
     public bool HasSelectedFiles => SelectedTargets.Any();
 
@@ -251,6 +253,7 @@ public sealed class SystemCleanViewModel : ObservableObject, IModule
 
         UpdateJunkSummary();
         OnPropertyChanged(nameof(HasRecycleBinItems));
+        OnPropertyChanged(nameof(HasRecycleBinStatus));
         OnPropertyChanged(nameof(RecycleBinSummary));
     }
 
@@ -260,6 +263,8 @@ public sealed class SystemCleanViewModel : ObservableObject, IModule
         JunkSummaryText = selectedCount > 0
             ? $"已选 {selectedCount} 类 · 预计释放 {ThisPcService.FormatSize(SelectedTargets.Sum(t => t.SizeBytes))}"
             : "没有选中可清理的文件";
+        var incomplete = _scanTargets.Where(target => target.ScanResult is { Complete: false }).ToList();
+        if (incomplete.Count > 0) JunkSummaryText += $"；{incomplete.Count} 类未读全，已显示体积只是下界，详见各行扫描状态";
         OnPropertyChanged(nameof(HasSelectedFiles));
         CommandManager.InvalidateRequerySuggested();
     }
@@ -438,24 +443,13 @@ public sealed class SystemCleanViewModel : ObservableObject, IModule
         catch (Exception ex) { SetError($"未能复制路径：{ex.Message}"); }
     }
 
-    private async Task RecycleLargeFileAsync(LargeFileItem item)
-    {
-        if (!File.Exists(item.FilePath)) { SetError("文件已找不到，请重新扫描。"); return; }
-        if (MessageBox.Show(
-            $"将此文件移入系统回收站：\n\n{item.FilePath}\n大小：{item.SizeText}\n\n文件仍在回收站时可从那里恢复。继续吗？",
-            "移入回收站", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel) != MessageBoxResult.OK) return;
+    public string RecycleSafetyText => DuplicateFinderService.AutomaticRecycleUnavailableReason;
 
-        await Task.Run(() =>
-        {
-            var current = new FileInfo(item.FilePath);
-            if (!current.Exists || current.Length != item.SizeBytes || current.LastWriteTime != item.LastModified ||
-                (current.Attributes & FileAttributes.ReparsePoint) != 0)
-                throw new IOException("文件自扫描后已变化或为链接，请重新扫描后再处理。");
-            FileSystem.DeleteFile(item.FilePath, UIOption.OnlyErrorDialogs, RecycleOption.SendToRecycleBin, UICancelOption.ThrowException);
-        });
-        _allLargeFiles.Remove(item);
-        ApplyLargeFilter();
-        _status($"已移入回收站：{item.FileName}");
+    private Task RecycleLargeFileAsync(LargeFileItem item)
+    {
+        SetError(RecycleSafetyText);
+        _status(RecycleSafetyText);
+        return Task.CompletedTask;
     }
 
     private string _errorText = "";

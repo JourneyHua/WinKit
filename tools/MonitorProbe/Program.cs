@@ -5,7 +5,7 @@ using System.Text;
 using System.Text.Json;
 using WinKit.Services;
 
-internal static class Program
+internal static partial class Program
 {
     private static readonly DateTimeOffset Epoch = new(2026, 11, 30, 0, 0, 0, TimeSpan.Zero);
     private static readonly List<ProbeResult> Results = [];
@@ -24,6 +24,10 @@ internal static class Program
         {
             Run("diagnostic guidance groups rules and preserves stale evidence", DiagnosticGuidanceGroups);
             Run("settings normalization and defensive copies", SettingsNormalization);
+            Run("R14 disk disappearance, unknown capacity and volume identity", DiskEvidenceRecovery);
+            Run("R16 event history preserves resolved time and state", HistoryEventState);
+            Run("R18 decrypted schema isolation and oversized segment accounting", HistoryInnerSchema);
+            await RunAsync("R17 export snapshot does not block append/clear and obeys budgets", HistorySnapshotConcurrency);
             Run("absolute/spike cause merge and notification upgrades", AbsoluteSpikeNotifications);
             Run("sustained trends require elapsed samples", SustainedTrend);
             Run("PID reuse and unavailable start identity do not inherit trends", IdentityIsolation);
@@ -446,18 +450,22 @@ internal static class Program
     }
     private static async Task ExposureTransportFailure()
     {
-        var now = Epoch; var phase = 0;
+        var now = Epoch; var phase = 0; var partialAttempts = 0;
         var listener = new NetworkConnectionItem { Protocol = "UDP", LocalAddress = "0.0.0.0", LocalPort = 5353 };
         var pending = new TaskCompletionSource<ExposureSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
         var collector = new FakeCollector
         {
-            Exposure = _ => phase switch
+            Exposure = _ =>
             {
-                0 => Task.FromResult(new ExposureSnapshot { CollectedAt = now, Connections = [listener] }),
-                1 => Task.FromException<ExposureSnapshot>(new UnauthorizedAccessException("private error")),
-                2 => pending.Task,
-                3 => Task.FromResult(new ExposureSnapshot { CollectedAt = now, Issues = ["unscoped partial collector"] }),
-                _ => Task.FromResult(new ExposureSnapshot { CollectedAt = now })
+                if (phase == 3) Interlocked.Increment(ref partialAttempts);
+                return phase switch
+                {
+                    0 => Task.FromResult(new ExposureSnapshot { CollectedAt = now, Connections = [listener] }),
+                    1 => Task.FromException<ExposureSnapshot>(new UnauthorizedAccessException("private error")),
+                    2 => pending.Task,
+                    3 => Task.FromResult(new ExposureSnapshot { CollectedAt = now, Issues = ["unscoped partial collector"] }),
+                    _ => Task.FromResult(new ExposureSnapshot { CollectedAt = now })
+                };
             }
         };
         await using var service = new MonitorService(_ => { }, collector, new() { ExposureIntervalSeconds = 5, CollectionTimeoutSeconds = 1, HistoryEnabled = false }, History("exposure-transport", new() { HistoryEnabled = false }), () => now);
@@ -468,7 +476,12 @@ internal static class Program
         phase = 2; now = now.AddSeconds(5); await service.RefreshAsync();
         Check(ExposureSources.All.All(s => service.Latest.StateFor(s) is { IsStale: true, TimedOut: true }) && service.Latest.Exposure!.Connections.Single() == listener, "outer timeout applies to every child and retains evidence");
         pending.SetResult(new() { CollectedAt = now });
-        phase = 3; now = now.AddSeconds(5); await service.RefreshAsync();
+        phase = 3; now = now.AddSeconds(5);
+        // SetResult queues the Task.Run unwrapping continuation: wait for the actual quarantined work to exit
+        // before asserting a later capture. Repeated requests keep the same fixture clock and cannot fabricate cadence.
+        for (var attempt = 0; attempt < 100 && Volatile.Read(ref partialAttempts) == 0; attempt++)
+        { await service.RefreshAsync(); if (Volatile.Read(ref partialAttempts) == 0) await Task.Delay(10); }
+        Check(partialAttempts == 1, "partial recovery phase actually executes after quarantined work exits");
         Check(service.Latest.Exposure!.Connections.Single() == listener && service.Latest.Alerts.Any(a => a.Id == established.Id && a.IsStale) && ExposureSources.All.All(s => !service.Latest.IsSourceFresh(s)), "unscoped partial result cannot clear last success after ignored late result");
         phase = 4; now = now.AddSeconds(5); await service.RefreshAsync();
         Check(service.Latest.IsSourceFresh("Exposure") && ExposureSources.All.All(service.Latest.IsSourceFresh) && service.Latest.Alerts.All(a => a.Id != established.Id), "complete empty transport recovery legitimately resolves retained fact");

@@ -13,8 +13,9 @@ internal static class Program
     private const BindingFlags InstancePrivate = BindingFlags.Instance | BindingFlags.NonPublic;
 
     [STAThread]
-    private static int Main()
+    private static int Main(string[] arguments)
     {
+        if (arguments.FirstOrDefault() == "--collector-fixture") return CollectorChecks.RunChild(arguments);
         var dispatcher = Dispatcher.CurrentDispatcher;
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(dispatcher));
         var frame = new DispatcherFrame();
@@ -36,6 +37,10 @@ internal static class Program
 
     private static async Task RunAsync()
     {
+        await CheckAsync("port scan identity and launcher outcomes stay safe", CollectorChecks.PortAndLauncherAsync);
+        await CheckAsync("all event groups score before truncation and missing sources suppress scoring", CollectorChecks.ReportCoverageAsync);
+        await CheckAsync("installed history explicitly refuses online COM searches", CollectorChecks.OfflineSearchAsync);
+        await CheckAsync("isolated workers stop and confirm exit on timeout, cancellation and overflow", CollectorChecks.WorkerLifecycleAsync);
         await CheckAsync("network state parsing, provider-specific events and safe report export", () => Task.FromResult(DiagnosticFixtures()));
         await CheckAsync("update cache lifecycle refuses uncertain state and restores only originally running services", () => Task.FromResult(UpdateLifecycleFixtures()));
         await CheckAsync("first read stays asynchronous; repeated entries share in-flight work and completed snapshot", FirstReadAsync);

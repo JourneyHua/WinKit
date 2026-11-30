@@ -704,15 +704,9 @@ public sealed class AppManagerViewModel : ObservableObject, IModule, IModuleActi
 
         if (app.Kind == AppSourceKind.Scoop)
         {
-            if (!ScoopService.CommandAvailable())
-            {
-                SetError("找不到 scoop.cmd，请确认 Scoop 已安装并加入 PATH。");
-                return;
-            }
-
             var scoopArguments = $"uninstall {app.ScoopName}{(app.ScoopIsGlobal ? " --global" : "")}";
             var confirmScoop = MessageBox.Show(
-                $"将通过 scoop 卸载「{app.Name}」：\n\nscoop {scoopArguments}\n\n" +
+                $"将通过 scoop 卸载「{app.Name}」：\n\nscoop {scoopArguments}\n根目录：{app.ScoopRoot}\n\n" +
                 "默认保留 Scoop persist 目录；本工具不传 -p（清除持久数据）参数。卸载脚本仍可能修改其它数据。确定继续吗？",
                 "卸载 Scoop 包", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
 
@@ -722,7 +716,7 @@ public sealed class AppManagerViewModel : ObservableObject, IModule, IModuleActi
             try
             {
                 _status($"正在卸载 Scoop 包「{app.Name}」…");
-                var (ok, msg) = await new ScoopService().RunScoopAsync(scoopArguments, TimeSpan.FromMinutes(3));
+                var (ok, msg) = await new ScoopService().RunPackageAsync(app.ScoopRoot, app.ScoopName, app.ScoopIsGlobal, "uninstall", TimeSpan.FromMinutes(3));
                 _status(ok ? $"已卸载 Scoop 包：{app.Name}" : $"卸载失败：{msg}");
                 if (!ok)
                 {
@@ -820,13 +814,15 @@ public sealed class AppManagerViewModel : ObservableObject, IModule, IModuleActi
             if (IsBusy) return;
             try
             {
-                var regGone = !Reg.Exists(RegPath.Of(app.Hive, app.SubKey));
-                var exe = ContextMenuService.ExtractExecutable(app.UninstallString);
-                var exeGone = !string.IsNullOrWhiteSpace(exe)
-                              && !exe.EndsWith("msiexec.exe", StringComparison.OrdinalIgnoreCase)
-                              && !File.Exists(Environment.ExpandEnvironmentVariables(exe));
-
-                if (regGone || exeGone)
+                var state = AppManagerService.InspectUninstallCompletion(app);
+                if (state == CleanupPathState.Unknown)
+                {
+                    StopWatch();
+                    SetResidualResult(app, "无法确认卸载状态：登记项或程序路径不可读。未自动扫描或清理残留，请检查权限后手动复查。");
+                    _status($"「{app.Name}」卸载状态未知；未触发残留操作。");
+                    return;
+                }
+                if (state == CleanupPathState.Missing)
                 {
                     StopWatch();
                     InvalidateSoftware();

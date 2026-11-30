@@ -12,6 +12,7 @@ public sealed class SystemTweakViewModel : ObservableObject, IModule
     private readonly SystemTweakService _service;
     private readonly Action<string> _status;
     private readonly Action<bool>? _setBusy;
+    private readonly Func<string, string, bool> _openPath;
 
     private List<PortProcessItem> _allPorts = new();
     private string _subView = "tweaks"; // tweaks | ports | panels
@@ -21,7 +22,14 @@ public sealed class SystemTweakViewModel : ObservableObject, IModule
     private string _portSummaryText = "";
 
     public SystemTweakViewModel(ChangeJournal journal, Action<string> status, Action<bool>? setBusy = null)
+        : this(journal, status, setBusy, (file, arguments) => Native.OpenPath(file, arguments))
     {
+    }
+
+    internal SystemTweakViewModel(ChangeJournal journal, Action<string> status, Action<bool>? setBusy,
+        Func<string, string, bool> openPath)
+    {
+        _openPath = openPath;
         _service = new SystemTweakService(journal);
         _status = status;
         _setBusy = setBusy;
@@ -351,7 +359,13 @@ public sealed class SystemTweakViewModel : ObservableObject, IModule
 
         try
         {
-            Native.OpenPath("notepad.exe", $"\"{hostsPath}\"");
+            if (!_openPath("notepad.exe", $"\"{hostsPath}\""))
+            {
+                SetError("打开 hosts 文件失败：系统未接受启动请求。");
+                _status(ErrorText);
+                return;
+            }
+            SetError("");
             _status($"已在记事本中打开：{hostsPath}");
         }
         catch (Exception ex)
@@ -365,7 +379,13 @@ public sealed class SystemTweakViewModel : ObservableObject, IModule
         if (shortcut is null) return;
         try
         {
-            Native.OpenPath(shortcut.FileName, shortcut.Arguments);
+            if (!_openPath(shortcut.FileName, shortcut.Arguments))
+            {
+                SetError($"打开「{shortcut.Title}」失败：系统未接受启动请求。");
+                _status(ErrorText);
+                return;
+            }
+            SetError("");
             _status($"已打开：{shortcut.Title} ({shortcut.CommandLabel})");
         }
         catch (Exception ex)

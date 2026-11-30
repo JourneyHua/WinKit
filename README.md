@@ -5,6 +5,8 @@ Windows 11 上的一站式轻量系统管家：**体检与维护（一键体检�
 
 仓库：https://github.com/JourneyHua/WinKit
 
+本轮审查的 R01–R45 已全部处理并合并到本地 master；逐项处理、验证证据和真实平台验收边界见 [项目审查完成记录](PROJECT_REVIEW.md)。
+
 ## 能力边界（先读这段，避免预期落空）
 
 | 你能做的 | 你做不到的（系统限制，不是 bug） |
@@ -19,10 +21,10 @@ Windows 11 上的一站式轻量系统管家：**体检与维护（一键体检�
 | 卸载传统桌面软件与商店/打包应用、清理卸载注册表残留、通过系统内置 `winget` 检查并一键更新软件 | 强制静默卸载没有提供静默参数的第三方安装器 |
 | 拖入文件夹或快捷方式反查卸载入口、扫描目录/快捷方式/服务/计划任务/启动项/文件关联六类残留并一键清理（进回收站 + 可撤销） | 精确判断「这个目录属于哪个软件」——同名/发布者名相同的目录只能列为「可能」，需人工确认 |
 | 按类别管理第三方驱动包（`oem*.inf`）、卸载前自动备份驱动包、通过 Windows Update 或本地 `.inf` 更新驱动 | 删除微软系统内置的核心基础驱动 |
-| 对比两个文件夹/文件的差异（大小、时间、可选哈希），校验备份完整性 | 跨机器同步或三方合并（这是比对，不是同步工具） |
-| 按内容查找重复文件并按组清理（进回收站） | 恢复回收站里被其它程序删掉的文件 |
+| 对比两个文件夹/文件的差异（大小、时间、可选哈希），校验备份完整性；每侧显示扫描、跳过、失败覆盖，无法比较的项目标为未知 | 跨机器同步或三方合并（这是比对，不是同步工具） |
+| 按内容查找重复文件、估算可省空间并定位；自动回收关闭，需在资源管理器核查处理 | 恢复回收站里被其它程序删掉的文件 |
 | 查看每个扩展名当前关联到哪个程序、跳转系统设置更改、清理失效关联 | 绕过 `UserChoice` 哈希保护直接改默认程序（系统会判定篡改并重置） |
-| 读 S.M.A.R.T. 预测失败位、SSD 磨损度、温度、通电时长 | 读机械硬盘的实时转速或环境温度传感器（要厂商专用驱动） |
+| 读取控制器提供的 S.M.A.R.T. 与可靠性数据；不同属性和控制器的含义与覆盖范围不同 | 读机械硬盘的实时转速或环境温度传感器（要厂商专用驱动） |
 | 可视化编辑用户/系统环境变量与 PATH 顺序 | 让已经在运行的程序立刻拿到新环境变量（Windows 机制限制，需重启进程） |
 | 生成体检报告、注册每周自动维护任务 | 让维护任务在睡眠/关机时也照常运行（Windows 计划任务本身不保证） |
 | 查出是哪个进程锁着某个文件并结束它（Restart Manager） | 结束受保护进程（系统关键进程、反作弊驱动保护的进程） |
@@ -64,7 +66,7 @@ Windows 11 上的一站式轻量系统管家：**体检与维护（一键体检�
 - **权限与反馈**：页面内说明按需提权；支持快照的改动显示可撤销反馈，撤销/回滚失败保留记录供重试。只读采集不锁导航；写入限制重复执行并保护退出，更新准备阶段才冻结导航。受保护操作未完成时，关闭请求会延迟，也可取消关闭。
 - **残留与还原**：应用和右键菜单的卸载残留在页内展示；备份还原先预览全部目标，确认时重新核对快照内容哈希。
 - **PATH 草稿**：用户与系统分别保留未应用更改，刷新、切换作用域不会悄悄丢稿；发现外部更改时先解决冲突。
-- **文件工具**：对比结果绑定本次输入范围；重复文件在回收前按扫描指纹再次核验，失败项保留路径和原因。具体操作见下方各模块说明。
+- **文件工具**：对比结果绑定本次输入范围，并显示两侧扫描覆盖；重复文件和大文件的自动回收已关闭，定位后需在资源管理器核查处理。具体操作见下方各模块说明。
 
 ## 各模块怎么用
 
@@ -114,10 +116,10 @@ Windows 11 上的一站式轻量系统管家：**体检与维护（一键体检�
 ### 系统还原点
 
 - 列出本机全部还原点（序号、创建时间、说明、类型：应用安装/应用卸载/驱动安装/设置修改/已取消），可直接删除、也可**恢复到这之前的某个还原点**。
-- 「创建还原点」用 `Checkpoint-Computer` 手动打点，说明文字可自定义；「开启/关闭系统保护」用 `Enable-/Disable-ComputerRestore`。
-- 恢复与关闭保护都有二次确认，提示「会立即重启」「个人文件不会被回退」——这两件事必须让用户知道后再动手。
+- 「创建还原点」用 `Checkpoint-Computer` 手动打点，说明文字可自定义。公开读取接口不能可靠确认每卷保护状态，因此保护开关保持不可用；请打开 Windows「系统保护」设置核对与调整。
+- 删除与恢复都有二次确认；恢复会立即重启并回退系统设置与程序，个人文件不会回退。创建按钮仅在还原点列表、策略和全局配置成功读取且未被禁止时启用；每卷保护状态未知时仍可发起创建尝试，由 Windows 最终验证。
 - 删除走 `SRRemoveRestorePoint`（`srclient.dll`），返回 0 才算成功；读列表走 `Get-CimInstance root/default:SystemRestore`，**两条路径都比 WMI 的 `SystemRestore.Create` 老接口可靠**。
-- 读不到时如实说明「需要管理员权限」或「系统保护没开」，不假装有数据。系统保护的频率设置也会显示出来（`SystemRestorePointCreationFrequency`：负数=系统默认 24 小时、0=不限制）。
+- 还原点列表、策略与全局配置分别读取；每卷保护状态未知时不会以列表为空推断保护关闭。`DisableSR` 未配置会明确显示为「未配置」；读取失败保留未知。创建频率会显示（`SystemRestorePointCreationFrequency`：负数=系统默认 24 小时、0=不限制）。
 
 ### 进程管理
 
@@ -130,8 +132,8 @@ Windows 11 上的一站式轻量系统管家：**体检与维护（一键体检�
 ### SMART 属性
 
 - 按磁盘列出 **S.M.A.R.T. 原始属性表**：属性 ID、名称、当前值、最差值、阈值、原始值、判定（正常/注意/临界）。走 `MSStorageDriver_FailurePredictData` + `FailurePredictThresholds`，比「磁盘健康」页的汇总结论细一档。
-- 判定规则：当前值 ≤ 阈值 → 临界（≤ 阈值一半）或注意；重映射扇区、待映射扇区、无法校正错误、离线不可校正这类属性的原始值只要大于 0 就直接标注意——**这几项非零就是硬盘在说实话**。
-- 原始值按属性语义翻译：通电时间换算成小时、温度属性取低字节标 °C、重映射/待映射标个数、寿命类属性换算成「剩余 N%」，其余原样显示十进制。
+- 判定规则：当前值 ≤ 阈值 → 临界（≤ 阈值一半）或注意；重映射扇区、待映射扇区、无法校正错误、离线不可校正这类属性的原始值大于 0 会标注意。属性解释依赖设备实现，提示不能单独作为故障诊断。
+- 原始值按有限的已知语义翻译：通电时间换算成小时、温度属性取低字节标 °C、部分错误计数标个数。SMART ID 173/177/231/233 显示厂商原始值并标注「厂商定义；寿命含义未知」，不换算剩余寿命百分比。
 - 「导出 CSV」写到 `%LOCALAPPDATA%\WinKit\Exports\`，带 UTF-8 BOM（否则 Excel 打开中文乱码），写完可直接打开所在目录。
 - 只有控制器愿意透传的盘才读得到：USB 外置盘、部分 RAID/虚拟盘会明确显示「这块盘的控制器没有透传 SMART 原始数据，只能看『磁盘健康』页的汇总结论」。
 
@@ -179,7 +181,7 @@ Windows 11 上的一站式轻量系统管家：**体检与维护（一键体检�
 ### 文件与文件夹对比
 
 - 左右各选一个**文件夹**（递归或只看顶层），或选同类型的**两个文件**，点「开始对比」。
-- 默认按「大小 + 最后写入时间」比较，几万个文件也很快；勾选「比对内容哈希」后，对参数完全相同的文件再算 SHA-256，能识别**大小和时间都相同但内容被改过**的情况。
+- 默认按「大小 + 最后写入时间」比较，几万个文件也很快；勾选「比对内容哈希」后，对参数完全相同的文件再算 SHA-256，能识别**大小和时间都相同但内容被改过**的情况。每侧单独报告扫描、跳过与失败数；遇到重解析点或读取失败会列出未知项并标记覆盖不完整，不把无法读取误报成仅存在于另一侧。
 - 结果按差异分类：内容不同、仅左侧、仅右侧、左侧较新、右侧较新；「只看差异」可过滤掉相同项。
 - **结果绑定本次范围**：对比中锁定路径与比较选项；更改路径、递归或哈希选项后清空旧结果。每行定位/复制只使用产出该结果时捕获的路径，不会把旧行套到新输入上。
 - 每行可一键定位到左侧/右侧资源管理器并选中，或复制路径。
@@ -187,12 +189,12 @@ Windows 11 上的一站式轻量系统管家：**体检与维护（一键体检�
 
 ### 重复文件检测
 
-- 添加扫描目录（「加入常用文件夹」可加入图片/视频/音乐/文档/下载），可设最小体积（如 `500 KB` / `1 MB` / `2 GB`）及是否包含隐藏/系统文件。
+- 添加扫描目录（「加入常用文件夹」可加入图片/视频/音乐/文档/下载），可设最小体积（如 `500 KB` / `1 MB` / `2 GB`）及是否包含隐藏/系统文件；修改任一条件会清空旧结果并提示重新扫描。
 - **三级校验**：按大小分组 → 头部 64KB 哈希 → 全文件 SHA-256，只有三级都相同才列为重复。
-- 按「可节省空间」排序，每组显示份数、单份体积与可省空间；结果默认折叠，展开时才创建文件列表，并使用虚拟化减少界面对象；可清空结果释放本次列表。可「保留首份，其余移入回收站」，也可处理单个副本。
-- **回收前复核**：按扫描记录的大小和完整 SHA-256 核验保留副本及每个目标。保留副本缺失、变化或无法读取/锁定时整批不清理；目标核验或回收失败会逐项列出路径与原因，其它通过核验的目标可继续。内容已变时请重新扫描。
-- 清理使用系统回收站；是否还能恢复取决于回收站中是否仍保留文件，不承诺永久可还原。
-- 后台扫描可取消；扫描与清理忙时锁定范围、条件和再次执行入口。结果使用启动时捕获的范围，范围变化后不沿用旧扫描结果。
+- 按逻辑可省空间估算排序，每组显示份数、单份体积与估算值；硬链接及身份未知的文件不计入估算，因此它不是实际磁盘释放承诺。结果默认折叠，展开时才创建文件列表，并使用虚拟化减少界面对象；可清空结果释放本次列表。
+- **自动回收已关闭**：公开 Shell 回收接口无法绑定到已验证的文件句柄，因此重复文件和大文件均不会从 WinKit 自动移入回收站。可定位文件后在资源管理器复核并自行处理；重复文件内容发生变化时请先重新扫描。
+- 同一卷上完整 128 位文件 ID 相同的硬链接只作为同一物理文件处理，不会作为独立副本重复列出。
+- 后台扫描可取消；扫描忙时锁定范围、条件和再次执行入口。结果使用启动时捕获的范围，范围变化或最小体积/隐藏文件条件改变后不沿用旧扫描结果。
 
 ### 默认打开方式
 
@@ -347,8 +349,8 @@ Windows 11 上的一站式轻量系统管家：**体检与维护（一键体检�
 
 ### 系统清理（垃圾缓存清理与大文件扫描）
 
-- **垃圾与缓存清理**：默认勾选系统临时文件 (`%TEMP%`、`C:\Windows\Temp`)、Windows Update 下载缓存、程序崩溃转储 (`CrashDumps` / `Minidump` / `WER`)、显卡着色器缓存、CBS 日志与缩略图缓存；并提供回收站清空、最近文档快捷方式与开发包缓存（NuGet / npm / pip）等可选清理项，支持一键调用 `DISM /StartComponentCleanup` 清理 WinSxS 旧组件存储。
-- **大文件扫描**：支持按用户目录或任意磁盘分区扫描 `> 100 MB` 的大文件，扫描过程中仅维护最大的 300 个候选，按真实字节数排序；可主动取消，切换页面后已发起的扫描继续。支持定位文件、复制路径与安全移入系统回收站。
+- **垃圾与缓存清理**：默认勾选系统临时文件 (`%TEMP%`、`C:\Windows\Temp`)、Windows Update 下载缓存、程序崩溃转储 (`CrashDumps` / `Minidump` / `WER`)、显卡着色器缓存、CBS 日志与缩略图缓存；并提供回收站清空、最近文档快捷方式与开发包缓存（NuGet / npm / pip）等可选清理项，支持一键调用 `DISM /StartComponentCleanup` 清理 WinSxS 旧组件存储。扫描分别保留已扫描、跳过、失败和不存在的路径；访问不全时体积/数量标为未知或至少值，不把查询失败的回收站当成空。
+- **大文件扫描**：支持按用户目录或任意磁盘分区扫描 `> 100 MB` 的大文件，扫描过程中仅维护最大的 300 个候选，按真实字节数排序；可主动取消，切换页面后已发起的扫描继续。支持定位文件、复制路径；自动回收入口关闭，需在资源管理器核查后手动处理。
 
 ### 系统调优与百宝箱
 
@@ -383,6 +385,7 @@ Windows 11 上的一站式轻量系统管家：**体检与维护（一键体检�
 
 - 支持快照的写操作会先把**受影响的注册表键**（含子键、值、类型）及**发送到快捷方式文件**存成 JSON 快照：`%LOCALAPPDATA%\WinKit\Backups`
 - 只存改动涉及的部分，几十 KB 一份，保留最近 50 份
+- 文件快照仅还原主数据流。已有普通、非只读、未加密的单链接文件通过同目录暂存、落盘刷新和原子替换保留目标现有 ACL、命名数据流（ADS）与创建时间；这些元数据不是历史快照的一部分。符号链接、目录链接、多硬链接、只读/EFS 文件及命名流目标会明确拒绝，目标保持不变；写入或替换失败不会先截断原文件。
 - 「撤销上一步」在完整还原成功后移除对应会话记录并尝试清理备份；「回滚本次会话」按相反顺序执行，遇到失败停止并保留未完成记录供重试
 - 还原是**差量写回**：先删掉快照里没有的值/子键，再写回快照中的值，不会整树删除重建，键的安全描述符保持不动
 - **快照不完整时拒绝破坏性还原**：子键数超过上限（20000）会标记 `Truncated`，还原直接报错，而不是删掉没记下来的子树
@@ -410,11 +413,14 @@ dotnet publish src/WinKit/WinKit.csproj -c Release -r win-x64 --self-contained t
 .\build.cmd
 
 # 界面自检：用发布的单 EXE 渲染各模块，并短时打开窗口验证真实交互
-dist\WinKit-v1.15.0-win-x64.exe --smoke C:\temp\smoke
+[xml]$project = Get-Content -LiteralPath src/WinKit/WinKit.csproj -Raw
+$version = $project.SelectSingleNode('/Project/PropertyGroup/Version').InnerText
+$releaseExe = Join-Path (Get-Location) ("dist/WinKit-v$version-win-x64.exe")
+& $releaseExe --smoke C:\temp\smoke
 
 # 动效专项：真实 WPF 窗口、普通/减少动态效果、6000 行滚动、窄/宽和浅/深截图
 # motion.log 的帧间隔是 WPF 渲染回调，不是显示器实际呈现间隔。
-dist\WinKit-v1.15.0-win-x64.exe --motion-smoke C:\temp\smoke-motion
+& $releaseExe --motion-smoke C:\temp\smoke-motion
 
 # 只读探测：枚举全部菜单项/节点/驱动器/快速访问，落一份报告
 dotnet run --project tools/Probe -- report.txt
@@ -431,6 +437,14 @@ dotnet run --project tools/Probe -- --journal-selftest
 # 需要测试进程可写的 TEMP；隔离目录通过不能替代默认环境的通过证据
 dotnet run --project tools/Probe -- --ui-settings-selftest
 
+# 文件原子恢复/备份枚举：仅专用文件夹具，读取 ACL 并验证现有 ADS/创建时间保留，不写真实用户文件或注册表
+dotnet run --project tools/Probe -- --recovery-selftest
+# 也可独立构建同组恢复夹具，无需构建 WPF 主应用
+dotnet run --project tools/RecoveryProbe -c Release
+
+# 自测异常清理：故意抛错后核对 finally 清除专用 GUID 文件及 HKCU 夹具
+dotnet run --project tools/Probe -- --selftest-cleanup-selftest
+
 # 应用图标只读校验（需 Python + Pillow）：ICO 各尺寸、Windows 原生加载及项目资源声明
 python tools/Generate-AppIcon.py --verify-only
 
@@ -438,6 +452,9 @@ python tools/Generate-AppIcon.py --verify-only
 dotnet run --project tools/NpmProbe -c Release
 dotnet run --project tools/AppDataProbe -c Release
 dotnet run --project tools/ResultsProbe -c Release
+
+# 注册表剩余审查回归：内存边界替身，不读写真实注册表或控制真实服务
+dotnet run --project tools/RegistryRemainingProbe -c Release
 
 # 新模块夹具专项：假采集/命令/存储，不连接远端、不修改真实防火墙/服务/frp/软件
 # 编译链接相应源码，运行只使用隔离夹具；不代表真实平台、DPAPI或安装流程已验收
@@ -461,6 +478,30 @@ dotnet run --project tools/UpdateInstallerProbe -- --fixture dist/publish/WinKit
 
 `build.cmd` 在 `dist/` 生成 `WinKit-v<版本>-win-x64.exe` 与 `WinKit-v<版本>-win-x64.update.json`。这是内置更新使用的默认 EXE 和配套元数据；普通 solution build 与 Probe 仍使用框架依赖构建，避免项目引用受自包含设置影响。
 
+### 本地输出盘点与清理
+
+[工作区维护脚本](tools/Clean-Workspace.ps1) 需要 Windows PowerShell 5.1+ 和 Git。无参数仅将 `dist/`、`publish/`、`.workbuddy/`、根目录 `-m` 与日志的文件数/字节数输出为 JSON，不落盘、不删除；重解析点不跟随。
+
+```powershell
+# 仅盘点；不需要更改本机执行策略
+& ./tools/Clean-Workspace.ps1
+
+# 核实具体副本可重建或已有相同 SHA-256 的保留副本后，先预览精确文件
+& ./tools/Clean-Workspace.ps1 -Path 'dist/old-validation/tmp/bundle/WinKit/runtime.dll'
+
+# 只有明确授权清理时才执行；使用新的清单名，绝不覆盖先前清单
+& ./tools/Clean-Workspace.ps1 -Path 'dist/old-validation/tmp/bundle/WinKit/runtime.dll' -Apply `
+    -Reason '已确认是旧验证运行时解包副本；原发布包保留' `
+    -ManifestPath '.workbuddy/workspace-cleanup/reviewed-copies.json'
+
+# 隔离回归：只写/删本次 .workbuddy/cleanup-probe-<GUID> 文件夹具，保留清单；不改 ACL 或注册表
+& ./tools/WorkspaceCleanupProbe/Test-Cleanup.ps1
+```
+
+示例路径须替换为实际已审核的文件；脚本不会按年龄推断用途。`-Apply` 必须同时提供精确文件列表、用途理由和新清单路径；全列表先校验，再逐个核对绝对目标、祖先无重解析点、Git 未跟踪/已忽略状态、大小、时间和 SHA-256。只接受授权输出目录中的 EXE/DLL/PDB 副本与仍为空的根目录 `-m`；不递归删除目录，不更改权限。清单记录原路径、字节、用途、哈希和逐项结果，释放量按已删除文件的逻辑长度统计。
+
+保留唯一哈希的发布/比较基线及其元数据；所有 `publish/`、顶层发行 EXE/ZIP、变体包目录、`dist/WinKit-upgrade/`、`.workbuddy/audit-integration/`、日志/截图/报告/补丁、`.agents/` 工作树和所有 `bin/obj` 都不由该脚本删除。停止相关构建/探针后再清理，其他维护者无法确定用途的文件继续保留。脚本调用被签名或执行策略拒绝时，保留错误并在符合现有策略的宿主中验证；不要为通过检查修改用户/主机执行策略或 ACL。
+
 ### 无人值守维护（真实操作）
 
 `WinKit.exe --maintain` 是计划任务使用的实际维护入口：会按默认清理规则删除满足 120 分钟年龄限制的文件，生成体检报告并写入日志。只在明确需要维护的机器上执行，不要把它作为构建或探针自测命令。它不会自行提权。
@@ -473,7 +514,9 @@ dotnet run --project tools/UpdateInstallerProbe -- --fixture dist/publish/WinKit
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/StartupProbe/Set-ArtifactIntegrity.ps1 -ExecutablePath dist/publish/WinKit.exe
-powershell -NoProfile -ExecutionPolicy Bypass -File tools/StartupProbe/Invoke-StartupProbe.ps1 -ExecutablePath dist/publish/WinKit.exe -ExpectedVersion 1.15.0 -ReportPath dist/startup.json -RequireMediumIntegrity
+[xml]$project = Get-Content -LiteralPath src/WinKit/WinKit.csproj -Raw
+$version = $project.SelectSingleNode('/Project/PropertyGroup/Version').InnerText
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/StartupProbe/Invoke-StartupProbe.ps1 -ExecutablePath dist/publish/WinKit.exe -ExpectedVersion $version -ReportPath dist/startup.json -RequireMediumIntegrity
 ```
 
 `-RequireMediumIntegrity` 用于普通桌面本地验收，要求观察器本身为 Medium。发布入口还显式指定 `-ExpectedProcessIntegrity Medium`，严格要求应用进程为同一用户的 Medium：这也支持 High CI 观察器启动已标记 Medium 的交付文件。默认模式仍要求观察器与应用同级，不接受任意级别变化。探针记录预期与实际完整性、EXE 路径、SHA-256、版本、UI Automation 交互、标准错误和关闭结果，失败返回非零。详见 [普通启动探针](tools/StartupProbe/README.md)。
@@ -502,7 +545,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/StartupProbe/Invoke-St
 
 GitHub Actions 对 `master` 推送、面向 `master` 的 pull request、`v*` 标签及手动触发运行构建与检查；只有标签触发创建 Release。手动触发还会构建并验收两个可选 EXE，便于打 tag 前完成全部产物预检，不创建 Release。以工作流中的断言和本次运行日志为准，以下不是当前工作树已通过测试的声明。
 
-1. **服务层自测**：`tools/Probe --selftest`、`--ui-settings-selftest` 与 npm、软件快照、结果集、导航生命周期、报告缓存专项返回非零即失败；用例数随代码变化，不固定为某个总数。`--selftest` 属于 Probe，不是 `WinKit.exe` 的参数。
+1. **服务层自测**：`tools/Probe --selftest`、`--ui-settings-selftest`、`--recovery-selftest`、`--selftest-cleanup-selftest` 与 npm、软件快照、结果集、注册表剩余审查、导航生命周期、报告缓存专项返回非零即失败；另检查有时限的进程等待与工作区清理隔离夹具。用例数随代码变化，不固定为某个总数。上述自测参数属于 Probe，不是 `WinKit.exe` 的参数。
 2. **界面离屏自检**：直接运行 `asInvoker`、win-x64 自包含单 EXE；通过自检的同一个 EXE 才用于 Release。检查进程退出码、`SMOKE OK`、模块渲染数量达到工作流要求及关键模块数据、空态/错误原因。另检查列宽拖动、子视图隐藏、应用操作列未挤压或横向溢出、拖放放行、非模态导航/可撤销反馈，以及 15 页错误提示均不遮挡操作按钮。
 3. **更新协议与替换事务**：更新探针检查正式版筛选、来源及重定向限制、24 小时节流、流式进度、取消/失败清理、版本与自包含单文件校验，并拒绝同版本的框架依赖 EXE；事务探针验证原路径替换、占用、取消、硬链接/目录重解析点防护、失败时保留原文件与成功后的临时保护清理。
 4. **发布清单与普通启动核对**：直接读取 exe 中嵌入的清单，要求 `level="asInvoker"`，拒绝 `level="requireAdministrator"`；最终命名的 EXE 还必须无参数、默认环境通过真实主窗口交互和正常关闭检查，并核对进程 SID 与完整性。这用于验证启动权限模型，不用于保证 SmartScreen 行为。
@@ -570,9 +613,9 @@ tools/ExposureProbe/、MonitorProbe/、ProcessProbe/、EnvironmentProbe/、Remed
 12. 默认扫描深度 3 层（约 1.4 万个目录、4 秒左右）；装得很深的残留（`scoop\persist\<app>` 这类）必须用「深度扫描」，那是递归全扫，耗时按分钟计
 13. 文件关联残留只提示不清理：`UserChoice` 带哈希签名，删了会被系统判定篡改并自动重置
 14. 拖放依赖 UIPI 放行生效；若第三方安全软件/组策略额外拦截跨完整性级别的拖放，就改用「粘贴路径」按钮，功能等价
-15. 系统还原点管理只调用 `SRClient`/`WMI` 的公开接口：创建、列出、删除、恢复到本机已有还原点。**不能跨机器、不能恢复单个文件**，且必须开着「系统保护」才有还原点可用
+15. 系统还原点管理只调用 `SRClient`/`WMI` 的公开接口：创建、列出、删除、恢复到本机已有还原点。**不能跨机器、不能恢复单个文件**；公开读取接口无法可靠确认每卷系统保护状态，需到 Windows「系统保护」设置核对，WinKit 不会猜测
 16. 进程管理提供工作集、句柄数、私有提交量、线程数与趋势注释，不枚举逐句柄对象、线程调用栈或模块级详情；结束操作需重新核对 PID + 启动身份，不绕过受保护进程限制
-17. SMART 属性依赖硬盘控制器透传：USB 外置盘、部分 RAID/虚拟盘读不到，只能在基准里显示「不支持」
+17. SMART 属性依赖硬盘控制器透传；USB 外置盘、部分 RAID/虚拟盘读不到。部分属性为厂商定义，尤其 ID 173/177/231/233 不作寿命百分比解释
 18. 普通权限可浏览页面并执行允许的用户级操作；需要管理员的系统操作会给出权限说明，点击「以管理员身份重新启动」后由 Windows 处理 UAC。浏览页面本身不弹模态提权确认（见上一节「权限模型」）
 19. 持续监测不是完整抓包、审计或恶意软件检测；监听、磁盘 frp 配置和时间关联都不能证明公网可达、入侵或因果关系，未知/过期不等于正常
 20. 安全处置严格拒绝证据不全与不支持格式；恢复不能复原服务内存状态，也不会覆盖外部修改的 frp 配置。请保留原账户及恢复记录，不把备份等同于无条件可还原

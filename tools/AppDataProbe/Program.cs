@@ -4,13 +4,14 @@ using System.Reflection;
 using WinKit.Core;
 using WinKit.Services;
 
-internal static class Program
+internal static partial class Program
 {
     private static int _checks;
     private static string _fixtureRoot = "";
 
-    private static int Main()
+    private static int Main(string[] args)
     {
+        if (args.Length > 0) return Child(args);
         _fixtureRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "fixtures-" + Guid.NewGuid().ToString("N")));
         Directory.CreateDirectory(_fixtureRoot);
         try
@@ -22,6 +23,9 @@ internal static class Program
             CheckExecutableSearch();
             CheckUninstallBoundaries();
             CheckServiceQueryFixtures();
+            CheckPackagePoliciesAsync().GetAwaiter().GetResult();
+            CheckProcessBudgetAsync().GetAwaiter().GetResult();
+            CheckRuntimeIdentityAndVersions();
             Console.WriteLine($"PASS: {_checks} deterministic application-data checks; no installed-software scan or package command ran.");
             return 0;
         }

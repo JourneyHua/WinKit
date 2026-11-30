@@ -10,10 +10,12 @@ internal static class Program
 {
     public static async Task<int> Main(string[] args)
     {
+        if (args is ["--preferences-only"]) return await PreferenceFixtures.RunAsync();
         if (args.Length is not (2 or 4) || args[0] != "--fixture"
             || (args.Length == 4 && args[2] != "--framework-dependent-fixture"))
         {
             Console.Error.WriteLine("Usage: dotnet run --project tools/UpdateProbe/UpdateProbe.csproj -- --fixture <published self-contained WinKit.exe> [--framework-dependent-fixture <FDD WinKit.exe>]");
+            Console.Error.WriteLine("Or: WinKit.UpdateProbe --preferences-only (isolated clock, lock and persistence fixtures; no EXE required)");
             Console.Error.WriteLine("The fixture is read only; all downloads use a fake HTTP handler and are never executed.");
             return 2;
         }
@@ -339,8 +341,12 @@ internal static class Program
         disabled.AutomaticChecksEnabled = true;
         using var enabledAgain = w.NewService();
         Assert.True(enabledAgain.AutomaticChecksEnabled, "Re-enabling automatic checks persists.");
-        w.Now -= TimeSpan.FromHours(1);
-        Assert.True(!enabledAgain.IsAutomaticCheckDue(), "A backwards clock must not cause repeated automatic checks.");
+        w.Now -= TimeSpan.FromMinutes(5);
+        Assert.True(!enabledAgain.IsAutomaticCheckDue(), "A clock rollback of at most five minutes must remain throttled.");
+        w.Now -= TimeSpan.FromTicks(1);
+        Assert.True(enabledAgain.IsAutomaticCheckDue(), "A timestamp over five minutes in the future must recover.");
+        Assert.NotNull(await enabledAgain.CheckAsync(w.Current, false), "A recovered future timestamp must allow an automatic request.");
+        Assert.True(!enabledAgain.IsAutomaticCheckDue(), "A recovered request must reserve the ordinary 24-hour interval.");
 
         using var manualOnly = new World(root, fixture);
         await manualOnly.CheckAsync();

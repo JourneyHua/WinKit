@@ -161,10 +161,12 @@ public sealed class BackupViewModel : ObservableObject, IModule
             var journal = _journal;
 
             // 单个快照最多可含两万个键或整个文件的 Base64，逐个读盘+反序列化放在 UI 线程会明显卡顿
-            var rows = await Task.Run(() =>
+            var result = await Task.Run(() =>
             {
+                var listing = journal.ListBackupsWithStatus();
+                var errors = listing.Errors.ToList();
                 var list = new List<BackupRow>();
-                foreach (var file in journal.ListBackups())
+                foreach (var file in listing.Files)
                 {
                     var title = file.Name;
                     var keyCountText = "";
@@ -172,42 +174,48 @@ public sealed class BackupViewModel : ObservableObject, IModule
 
                     try
                     {
-                        var snapshot = JsonSerializer.Deserialize<OperationSnapshot>(File.ReadAllText(file.FullName));
-                        if (snapshot is not null)
-                        {
-                            title = snapshot.Title;
-                            keyCount = snapshot.KeyCount;
-                            keyCountText = snapshot.Files.Count > 0 && snapshot.Keys.Count == 0
-                                ? $"{snapshot.Files.Count} 个文件"
-                                : snapshot.Files.Count > 0
-                                    ? $"{snapshot.KeyCount} 项"
-                                    : $"{snapshot.KeyCount} 个键";
-                        }
+                        var snapshot = JsonSerializer.Deserialize<OperationSnapshot>(File.ReadAllText(file.FullName))
+                            ?? throw new InvalidDataException("快照内容为空");
+                        if (snapshot.Files is null || snapshot.Keys is null) throw new InvalidDataException("快照清单无效");
+                        title = snapshot.Title;
+                        keyCount = snapshot.KeyCount;
+                        keyCountText = snapshot.Files.Count > 0 && snapshot.Keys.Count == 0
+                            ? $"{snapshot.Files.Count} 个文件"
+                            : snapshot.Files.Count > 0
+                                ? $"{snapshot.KeyCount} 项"
+                                : $"{snapshot.KeyCount} 个键";
                     }
-                    catch (Exception)
+                    catch (Exception ex)
                     {
-                        // 解析失败就用文件名
+                        errors.Add($"{file.Name}：无法读取快照内容（{ex.Message}）");
                     }
 
-                    list.Add(new BackupRow
+                    try
                     {
-                        FilePath = file.FullName,
-                        Title = title,
-                        CreatedTime = file.CreationTime,
-                        TimeText = file.CreationTime.ToString("yyyy-MM-dd HH:mm:ss"),
-                        SizeBytes = file.Length,
-                        SizeText = ThisPcService.FormatSize(file.Length),
-                        KeyCount = keyCount,
-                        KeyCountText = keyCountText
-                    });
+                        list.Add(new BackupRow
+                        {
+                            FilePath = file.FullName,
+                            Title = title,
+                            CreatedTime = file.CreationTime,
+                            TimeText = file.CreationTime.ToString("yyyy-MM-dd HH:mm:ss"),
+                            SizeBytes = file.Length,
+                            SizeText = ThisPcService.FormatSize(file.Length),
+                            KeyCount = keyCount,
+                            KeyCountText = keyCountText
+                        });
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    { errors.Add($"{file.Name}：无法读取文件信息（{ex.Message}）"); }
                 }
 
-                return list;
+                return (Rows: list, Errors: errors);
             });
 
             var selectedPath = SelectedBackup?.FilePath;
             Backups.Clear();
-            foreach (var row in rows) Backups.Add(row);
+            foreach (var row in result.Rows) Backups.Add(row);
+            ErrorText = result.Errors.Count == 0 ? "" : $"备份读取不完整，已保留 {result.Rows.Count} 条记录：\n" + string.Join("\n", result.Errors.Take(10));
+            if (result.Errors.Count > 0) _status($"备份读取不完整：{result.Errors.Count} 项错误");
             SelectedBackup = Backups.FirstOrDefault(row => string.Equals(row.FilePath, selectedPath, StringComparison.OrdinalIgnoreCase));
 
             OnPropertyChanged(nameof(SessionText));

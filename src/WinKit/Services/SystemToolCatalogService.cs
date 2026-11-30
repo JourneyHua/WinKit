@@ -100,11 +100,15 @@ public sealed class SystemToolCatalogService
 {
     private readonly InstalledSoftwareSnapshotCache _snapshot;
     private readonly bool _refreshSnapshotOnRead;
+    private readonly PackageCommandRunner _run;
+    private readonly Func<string, bool> _launch;
 
     public SystemToolCatalogService() : this(new InstalledSoftwareSnapshotCache())
         => _refreshSnapshotOnRead = true;
 
-    public SystemToolCatalogService(InstalledSoftwareSnapshotCache snapshot) => _snapshot = snapshot;
+    public SystemToolCatalogService(InstalledSoftwareSnapshotCache snapshot) : this(snapshot, null, null) { }
+    internal SystemToolCatalogService(InstalledSoftwareSnapshotCache snapshot, PackageCommandRunner? run, Func<string, bool>? launch = null)
+    { _snapshot = snapshot; _run = run ?? ((exe, args, timeout) => AppManagerService.RunProcessAsync(exe, args, timeout)); _launch = launch ?? (path => Native.OpenPath(path)); }
 
     private sealed record ToolSpec(
         string Id,
@@ -454,36 +458,11 @@ public sealed class SystemToolCatalogService
         var verb = tool.IsInstalled ? "upgrade" : "install";
         progress?.Invoke($"正在通过 winget {(tool.IsInstalled ? "更新/重装" : "安装")}「{tool.Name}」({tool.WingetId})…");
 
-        var args = $"{verb} --id \"{tool.WingetId}\" --exact --accept-package-agreements --accept-source-agreements --disable-interactivity";
-        var (code, output, err) = await AppManagerService.RunProcessAsync("winget", args, TimeSpan.FromMinutes(10));
-
-        if (code == 0
-            || output.Contains("成功安装", StringComparison.OrdinalIgnoreCase)
-            || output.Contains("Successfully installed", StringComparison.OrdinalIgnoreCase)
-            || output.Contains("找不到可用的升级", StringComparison.OrdinalIgnoreCase)
-            || output.Contains("No available upgrade", StringComparison.OrdinalIgnoreCase))
-        {
-            return (true, $"「{tool.Name}」已安装/更新就绪");
-        }
-
-        // 若 upgrade 提示未受 winget 跟踪，自动回退 install --force
-        var fallbackArgs = $"install --id \"{tool.WingetId}\" --exact --accept-package-agreements --accept-source-agreements";
-        var (code2, output2, err2) = await AppManagerService.RunProcessAsync("winget", fallbackArgs, TimeSpan.FromMinutes(10));
-        if (code2 == 0
-            || output2.Contains("成功安装", StringComparison.OrdinalIgnoreCase)
-            || output2.Contains("Successfully installed", StringComparison.OrdinalIgnoreCase))
-        {
-            return (true, $"「{tool.Name}」已安装就绪");
-        }
-
-        var combined = $"{output2}\n{err2}\n{output}\n{err}";
-        var lastLine = combined
-            .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
-            .Select(l => l.Trim())
-            .LastOrDefault(l => l.Length > 2 && !l.All(c => c is '-' or '\\' or '|' or '/'))
-            ?? "请检查网络或 winget 源状态";
-
-        return (false, $"操作未完成：{lastLine}");
+        var args = AppManagerService.WingetArguments(verb, tool.WingetId);
+        var (code, output, err) = await _run("winget", args, TimeSpan.FromMinutes(10));
+        if (code == 0) return (true, $"「{tool.Name}」{(tool.IsInstalled ? "更新" : "安装")}命令已完成；刷新后核验实际状态");
+        var detail = string.IsNullOrWhiteSpace(err) ? output : err;
+        return (false, $"操作未完成（错误码 {code}）：{detail.Trim()}");
     }
 
     public (bool Success, string Message) LaunchTool(SystemToolItem tool)
@@ -493,8 +472,9 @@ public sealed class SystemToolCatalogService
 
         try
         {
-            Native.OpenPath(tool.ExecutablePath);
-            return (true, $"已启动：{tool.Name}");
+            return _launch(tool.ExecutablePath)
+                ? (true, $"已启动：{tool.Name}")
+                : (false, "启动失败：系统未接受启动请求，请检查路径和权限。");
         }
         catch (Exception ex)
         {

@@ -11,7 +11,7 @@ public sealed class ReportViewModel : ObservableObject, IModule
 {
     private readonly HealthReportService _service = new();
     private readonly MaintenanceService _maintenance = new();
-    private readonly Func<Action<string>, HealthReport> _buildReport;
+    private readonly Func<Action<string>, Task<HealthReport>> _buildReport;
     private readonly Func<MaintenanceStatus> _loadMaintenanceStatus;
     private readonly Action<string> _status;
     private readonly Action<bool>? _setBusy;
@@ -44,7 +44,9 @@ public sealed class ReportViewModel : ObservableObject, IModule
         {
             if (p is ReportSection section) _navigate?.Invoke(section.ModuleKey);
         }, p => _navigate is not null && p is ReportSection { ModuleKey.Length: > 0 });
-        _buildReport = buildReport ?? (progress => _service.Build(progress));
+        _buildReport = buildReport is null
+            ? progress => _service.BuildAsync(progress)
+            : progress => Task.Run(() => buildReport(progress));
         _loadMaintenanceStatus = loadMaintenanceStatus ?? _maintenance.LoadStatus;
         GenerateCommand = new RelayCommand(Regenerate, () => !_generating && !_saving);
         ExportMarkdownCommand = new RelayCommand(() => _ = ExportAsync(true), CanSave);
@@ -159,7 +161,7 @@ public sealed class ReportViewModel : ObservableObject, IModule
 
         try
         {
-            var report = await Task.Run(() => _buildReport(((IProgress<string>)progress).Report));
+            var report = await _buildReport(((IProgress<string>)progress).Report);
             _report = report;
             Sections.Clear();
             foreach (var section in report.Sections) Sections.Add(section);

@@ -18,6 +18,7 @@ public sealed class SmartAttributeItem
     {
         "bad" => "临界",
         "warn" => "注意",
+        "unknown" => "含义未知",
         _ => "正常"
     };
 }
@@ -35,7 +36,7 @@ public sealed class SmartDiskItem
 
     public string SummaryText => Attributes.Count == 0
         ? Error ?? "这块盘没有可读的 SMART 属性"
-        : $"{Attributes.Count} 条属性，其中 {Attributes.Count(a => a.Level != "ok")} 条需要注意";
+        : $"{Attributes.Count} 条属性，其中 {Attributes.Count(a => a.Level is "warn" or "bad")} 条需要注意，{Attributes.Count(a => a.Level == "unknown")} 条含义未映射";
 }
 
 /// <summary>
@@ -227,7 +228,7 @@ public sealed class SmartAttributeService
                 Value = value,
                 Worst = worst,
                 Threshold = threshold,
-                RawText = FormatRaw(id, raw, value, data[offset + 5]),
+                RawText = FormatRaw(id, raw, data[offset + 5]),
                 Level = LevelOf(id, value, threshold, raw)
             });
         }
@@ -245,16 +246,17 @@ public sealed class SmartAttributeService
         {
             5 or 197 or 198 when raw > 0 => "warn",
             187 or 199 when raw > 0 => "warn",
+            173 or 177 or 231 or 233 => "unknown",
             _ => "ok"
         };
     }
 
-    private static string FormatRaw(int id, long raw, int value, byte lowByte) => id switch
+    private static string FormatRaw(int id, long raw, byte lowByte) => id switch
     {
         9 => $"{raw & 0xFFFFFFFF} 小时",
         194 or 190 => $"{lowByte} °C",
         5 or 197 or 198 or 199 or 187 => $"{raw} 个",
-        231 or 177 or 173 or 233 => $"剩余 {value}%",
+        173 or 177 or 231 or 233 => $"{raw}（厂商定义；寿命含义未知）",
         _ => raw.ToString()
     };
 
@@ -284,7 +286,7 @@ public sealed class SmartAttributeService
         197 => "当前待映射扇区",
         198 => "脱机不可纠正扇区",
         199 => "UDMA CRC 错误",
-        231 => "SSD 剩余寿命",
+        173 or 177 or 231 or 233 => $"厂商属性 {id}（未映射）",
         241 => "主机写入总量",
         242 => "主机读取总量",
         _ => $"属性 {id}"

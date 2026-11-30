@@ -13,11 +13,18 @@ public sealed class EnvironmentTargetRegistry
     public EnvironmentTargetRegistry(string? path = null) => _path = path ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WinKit", "environment-targets.json");
     public IReadOnlyList<EnvironmentTarget> Load()
     {
-        if (!File.Exists(_path)) return [];
-        if (new FileInfo(_path).Length > 256 * 1024) throw new InvalidDataException("登记文件超过 256 KiB 上限。");
-        var targets = JsonSerializer.Deserialize<List<EnvironmentTarget>>(File.ReadAllText(_path), Options) ?? [];
+        List<EnvironmentTarget> targets;
+        try
+        {
+            using var file = new FileStream(_path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (file.Length > 256 * 1024) throw new InvalidDataException("登记文件超过 256 KiB 上限。");
+            targets = JsonSerializer.Deserialize<List<EnvironmentTarget>>(file, Options) ?? throw new InvalidDataException("目标登记必须是列表，不能为 null；未覆盖原文件。");
+        }
+        catch (FileNotFoundException) { return []; }
+        catch (DirectoryNotFoundException) { return []; }
         if (targets.Count > 128) throw new InvalidDataException("登记目标超过 128 项。");
         foreach (var target in targets) ValidateRegistration(target);
+        if (targets.Select(t => t.Id).Distinct(StringComparer.Ordinal).Count() != targets.Count) throw new InvalidDataException("目标标识重复；未覆盖原文件。");
         return targets.Select(t => t with { State = EnvironmentState.Unknown, Message = "用户登记，尚未连接；使用已有认证" }).ToArray();
     }
     public void Save(IEnumerable<EnvironmentTarget> targets)
@@ -33,10 +40,11 @@ public sealed class EnvironmentTargetRegistry
     }
     public static void ValidateRegistration(EnvironmentTarget target)
     {
+        if (target is null) throw new InvalidDataException("目标登记包含 null 项；未覆盖原文件。");
         EnvironmentTransport.ValidateTarget(target);
         if (target.Id == "local" || target.Channel is EnvironmentChannel.Local or EnvironmentChannel.None)
             throw new ArgumentException("只登记已有 WSL/容器/SSH/WinRM 通道；虚拟机请登记客体通道。");
-        if (target.Name.Length == 0 || target.Name.Any(char.IsControl)) throw new ArgumentException("请输入目标名称。");
+        if (string.IsNullOrWhiteSpace(target.Name) || target.Name.Any(char.IsControl)) throw new ArgumentException("请输入目标名称。");
         if (target.Kind == EnvironmentTargetKind.LocalWindows || target.Kind == EnvironmentTargetKind.Wsl && target.Channel != EnvironmentChannel.Wsl || target.Kind is EnvironmentTargetKind.Docker or EnvironmentTargetKind.Podman && target.Channel != EnvironmentChannel.Container || target.Kind == EnvironmentTargetKind.Ssh && target.Channel != EnvironmentChannel.Ssh || target.Kind == EnvironmentTargetKind.WinRm && target.Channel != EnvironmentChannel.WinRm || target.Kind is EnvironmentTargetKind.HyperV or EnvironmentTargetKind.Vmware or EnvironmentTargetKind.VirtualBox && target.Channel is not (EnvironmentChannel.Ssh or EnvironmentChannel.WinRm)) throw new ArgumentException("请选择与目标类型匹配的通道；VM 需已有 SSH/WinRM。");
     }
 }
@@ -51,7 +59,7 @@ public sealed class EnvironmentTargetService
     {
         var targets = new List<EnvironmentTarget> { EnvironmentTarget.Local };
         try { targets.AddRange(_registry.Load()); }
-        catch (Exception ex) when (ex is IOException or JsonException or ArgumentException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or JsonException or ArgumentException or UnauthorizedAccessException or InvalidDataException)
         { targets.Add(new("registry-error", "目标登记文件", EnvironmentTargetKind.Ssh, EnvironmentChannel.None, EnvironmentPlatform.Posix, State: EnvironmentState.NotConfigured, Message: "登记文件无效或不可读；未覆盖原文件。")); }
         var discovered = await Task.WhenAll(DiscoverWslAsync(cancellationToken), DiscoverContainersAsync("docker", cancellationToken), DiscoverContainersAsync("podman", cancellationToken)).ConfigureAwait(false);
         foreach (var group in discovered) targets.AddRange(group);

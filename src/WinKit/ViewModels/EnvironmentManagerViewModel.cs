@@ -194,9 +194,23 @@ public sealed class EnvironmentManagerViewModel : ObservableObject, IModule, IMo
     private async Task BackupAsync()
     {
         if (SelectedConfig is not { } config) return;
-        var dialog = new SaveFileDialog { Filter = "WinKit 脱敏配置 (*.json)|*.json", FileName = "winkit-" + config.AgentId + "-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".json", OverwritePrompt = true };
+        var dialog = new SaveFileDialog { Filter = "WinKit 脱敏配置 (*.json)|*.json", FileName = "winkit-" + config.AgentId + "-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".json", Title = "另存为新备份文件", OverwritePrompt = false };
+        dialog.FileOk += (_, args) =>
+        {
+            if (IsNewBackupPath(dialog.FileName)) return;
+            args.Cancel = true;
+            ErrorText = "备份必须使用新文件名；请选择尚不存在且可写的路径。";
+            MessageBox.Show(ErrorText, "另存为新备份", MessageBoxButton.OK, MessageBoxImage.Information);
+        };
         if (dialog.ShowDialog() != true) return;
         await RunAsync(async ct => SummaryText = await _configs.CreateBackupAsync([config], dialog.FileName, ct), writing: true);
+    }
+    internal static bool IsNewBackupPath(string path)
+    {
+        try { _ = File.GetAttributes(path); return false; }
+        catch (FileNotFoundException) { return true; }
+        catch (DirectoryNotFoundException) { return false; }
+        catch { return false; }
     }
     private async Task RestoreAsync()
     {

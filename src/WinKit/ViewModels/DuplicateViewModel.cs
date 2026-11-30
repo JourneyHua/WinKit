@@ -41,10 +41,10 @@ public sealed class DuplicateViewModel : ObservableObject, IModule
         ClearRootsCommand = new RelayCommand(ClearRoots, () => !IsBusy && Roots.Count > 0);
         ClearResultsCommand = new RelayCommand(ClearResults, () => !IsBusy && Groups.Count > 0);
         DeleteGroupDuplicatesCommand = new RelayCommand(p => _ = DeleteGroupDuplicatesAsync(p as DuplicateGroup),
-            p => !IsBusy && p is DuplicateGroup group && group.Count > 1 && Groups.Contains(group));
+            p => DuplicateFinderService.CanAutomaticallyRecycle && !IsBusy && p is DuplicateGroup group && group.Count > 1 && Groups.Contains(group));
         OpenFileFolderCommand = new RelayCommand(p => OpenFileFolder(p as DuplicateFile));
         DeleteFileCommand = new RelayCommand(p => _ = DeleteFileAsync(p as DuplicateFile),
-            p => !IsBusy && p is DuplicateFile file && Groups.Any(g => g.Count > 1 && g.Files.Contains(file)));
+            p => DuplicateFinderService.CanAutomaticallyRecycle && !IsBusy && p is DuplicateFile file && Groups.Any(g => g.Count > 1 && g.Files.Contains(file)));
         SelectCommonRootsCommand = new RelayCommand(AddCommonRoots, () => !IsBusy);
 
         Groups.CollectionChanged += (_, _) =>
@@ -98,13 +98,13 @@ public sealed class DuplicateViewModel : ObservableObject, IModule
     public bool IncludeHidden
     {
         get => _includeHidden;
-        set { if (!IsBusy) Set(ref _includeHidden, value); }
+        set { if (!IsBusy && Set(ref _includeHidden, value)) InvalidateScanResults(); }
     }
 
     public string MinSizeText
     {
         get => _minSizeText;
-        set { if (!IsBusy) Set(ref _minSizeText, value); }
+        set { if (!IsBusy && Set(ref _minSizeText, value)) InvalidateScanResults(); }
     }
 
     public string SummaryText
@@ -125,6 +125,8 @@ public sealed class DuplicateViewModel : ObservableObject, IModule
     public bool HasError => !string.IsNullOrWhiteSpace(_errorText);
 
     public bool HasGroups => Groups.Count > 0;
+
+    public string RecycleSafetyText => DuplicateFinderService.AutomaticRecycleUnavailableReason;
 
     public void Refresh()
     {
@@ -217,6 +219,14 @@ public sealed class DuplicateViewModel : ObservableObject, IModule
 
         error = $"无法识别的最小体积：{text}";
         return 1024;
+    }
+
+    private void InvalidateScanResults()
+    {
+        _rootsVersion++;
+        _groups.ReplaceAll(Array.Empty<DuplicateGroup>());
+        ErrorText = "";
+        SummaryText = "扫描条件已更改，请重新扫描";
     }
 
     private void ClearResults()
@@ -344,106 +354,11 @@ public sealed class DuplicateViewModel : ObservableObject, IModule
         return DeleteFilesAsync(group, new[] { file }, keep.FullPath);
     }
 
-    private async Task DeleteFilesAsync(DuplicateGroup group, IEnumerable<DuplicateFile> files, string keepPath)
+    private Task DeleteFilesAsync(DuplicateGroup group, IEnumerable<DuplicateFile> files, string keepPath)
     {
-        if (IsBusy || !Groups.Contains(group)) return;
-
-        var keep = DuplicateFinderService.NormalizePath(keepPath);
-        if (keep is null)
-        {
-            ErrorText = "无法确认保留文件路径，已取消清理";
-            _status(ErrorText);
-            return;
-        }
-
-        var paths = files.Select(f => DuplicateFinderService.NormalizePath(f.FullPath))
-            .OfType<string>()
-            .Where(path => !StringComparer.OrdinalIgnoreCase.Equals(path, keep))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        if (paths.Count == 0)
-        {
-            ErrorText = "没有可安全移入回收站的其它文件";
-            _status(ErrorText);
-            return;
-        }
-
-        var confirm = MessageBox.Show(
-            $"将保留：\n{keep}\n\n把以下 {paths.Count} 份移入回收站：\n• " +
-            string.Join("\n• ", paths) +
-            "\n\n操作前会按扫描时的大小和完整 SHA-256 重新复核，变化或无法确认的文件会跳过。" +
-            "\n移入回收站后仍可还原。确定继续吗？",
-            "清理重复文件", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
-        if (confirm != MessageBoxResult.OK || IsBusy || !Groups.Contains(group)) return;
-
-        var expectedSize = group.Size;
-        var expectedHash = group.Hash;
-        if (!TryBeginCleanup()) return;
-        IsBusy = true;
-        ErrorText = "";
-        SummaryText = "正在重新核验内容并移入回收站…";
-        try
-        {
-            var result = await Task.Run(() =>
-                DuplicateFinderService.MoveToRecycleBin(paths, keep, expectedSize, expectedHash));
-            RemoveRecycledFiles(result.MovedPaths);
-            SummaryText = result.Message;
-            ErrorText = string.Join("\n\n", result.Failures);
-            _status(result.Message);
-        }
-        catch (Exception ex)
-        {
-            ErrorText = $"{ex.Message}\n请重新扫描以确认当前文件状态";
-            SummaryText = "清理未能完成";
-            _status(SummaryText);
-        }
-        finally
-        {
-            IsBusy = false;
-            _setBusy?.Invoke(false);
-        }
-    }
-
-    private bool TryBeginCleanup()
-    {
-        if (!MutationGuard.CanWrite(this))
-        {
-            ErrorText = "当前有其他系统操作正在进行，未执行清理。请稍后重试。";
-            _status(ErrorText);
-            return false;
-        }
-        _setBusy?.Invoke(true);
-        return true;
-    }
-
-    private void RemoveRecycledFiles(IReadOnlyList<string> movedPaths)
-    {
-        if (movedPaths.Count == 0) return;
-        var moved = new HashSet<string>(movedPaths, StringComparer.OrdinalIgnoreCase);
-        var updated = new List<DuplicateGroup>(Groups.Count);
-        var changed = false;
-        foreach (var group in Groups)
-        {
-            var remaining = group.Files.Where(f =>
-                DuplicateFinderService.NormalizePath(f.FullPath) is not { } path || !moved.Contains(path)).ToList();
-            if (remaining.Count == group.Files.Count)
-            {
-                updated.Add(group);
-                continue;
-            }
-
-            changed = true;
-            if (remaining.Count >= 2)
-                updated.Add(new DuplicateGroup
-                {
-                    Hash = group.Hash,
-                    Size = group.Size,
-                    Files = remaining,
-                    IsExpanded = group.IsExpanded
-                });
-        }
-
-        if (changed) _groups.ReplaceAll(updated);
+        ErrorText = DuplicateFinderService.AutomaticRecycleUnavailableReason;
+        _status(ErrorText);
+        return Task.CompletedTask;
     }
 
     private void OpenFileFolder(DuplicateFile? file)

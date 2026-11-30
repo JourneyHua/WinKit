@@ -1,5 +1,7 @@
 using System.IO;
 using System.Security.Cryptography;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using WinKit.Core;
 
 namespace WinKit.Services;
@@ -9,6 +11,8 @@ public sealed class DuplicateFile
     public string FullPath { get; init; } = "";
     public long Size { get; init; }
     public DateTime Modified { get; init; }
+    public string? PhysicalIdentity { get; init; }
+    public uint? HardLinkCount { get; init; }
     public string SizeText => ThisPcService.FormatSize(Size);
     public string ModifiedText => Modified == default ? "" : Modified.ToString("yyyy-MM-dd HH:mm");
     public string Folder => Path.GetDirectoryName(FullPath) ?? "";
@@ -30,11 +34,13 @@ public sealed class DuplicateGroup : ObservableObject
 
     public int Count => Files.Count;
 
-    /// <summary>保留一份后可以省下的空间（重复份数 - 1）× 单份体积。</summary>
-    public long WastedBytes => Size * Math.Max(0, Files.Count - 1);
+    /// <summary>保留排序首份后的逻辑体积估计；额外硬链接或身份未知的文件不计入。实际磁盘释放还受压缩/稀疏文件影响。</summary>
+    public long WastedBytes => Files.Skip(1)
+        .Where(file => file.PhysicalIdentity is not null && file.HardLinkCount == 1)
+        .Sum(file => file.Size);
 
     public string SizeText => ThisPcService.FormatSize(Size);
-    public string WastedText => ThisPcService.FormatSize(WastedBytes);
+    public string WastedText => $"逻辑估计 {ThisPcService.FormatSize(WastedBytes)}";
     public string CountText => $"{Files.Count} 份";
 }
 
@@ -62,6 +68,7 @@ public sealed class DuplicateFinderService
         CancellationToken token = default)
     {
         var groups = new List<DuplicateGroup>();
+        var identityUnavailable = 0;
 
         var validRoots = roots
             .Where(r => !string.IsNullOrWhiteSpace(r))
@@ -77,6 +84,8 @@ public sealed class DuplicateFinderService
         {
             var bySize = new Dictionary<long, List<string>>();
             var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var seenIdentities = new HashSet<string>(StringComparer.Ordinal);
+            var identities = new Dictionary<string, FileIdentity?>(StringComparer.OrdinalIgnoreCase);
 
             foreach (var root in validRoots)
             {
@@ -90,6 +99,11 @@ public sealed class DuplicateFinderService
                     long size;
                     try { size = file.Length; } catch (Exception) { continue; }
                     if (size < minSize) continue;
+                    var identity = ReadIdentity(path);
+                    if (identity is null) { identityUnavailable++; continue; }
+                    // 相同卷/文件 ID 的路径只是同一物理文件的别名，不是独立副本。
+                    if (!seenIdentities.Add(identity.Key)) continue;
+                    identities[path] = identity;
 
                     if (!bySize.TryGetValue(size, out var list))
                     {
@@ -136,8 +150,11 @@ public sealed class DuplicateFinderService
                     foreach (var path in group)
                     {
                         token.ThrowIfCancellationRequested();
-                        var full = DiffService.HashFile(path, token);
-                        if (full is null) continue;
+                        // 身份和完整内容来自同一只禁止写入/替换的句柄；扫描后被替换的路径不参与分组。
+                        var verified = HashVerified(path, size, identities[path], token);
+                        if (verified is null) continue;
+                        var (full, identity) = verified.Value;
+                        identities[path] = identity;
 
                         if (!byFull.TryGetValue(full, out var list))
                         {
@@ -163,7 +180,9 @@ public sealed class DuplicateFinderService
                             {
                                 FullPath = path,
                                 Size = size,
-                                Modified = modified
+                                Modified = modified,
+                                PhysicalIdentity = identities[path]?.Key,
+                                HardLinkCount = identities[path]?.LinkCount
                             });
                         }
 
@@ -190,7 +209,7 @@ public sealed class DuplicateFinderService
         return (groups
             .OrderByDescending(g => g.WastedBytes)
             .ThenByDescending(g => g.Size)
-            .ToList(), null);
+            .ToList(), identityUnavailable == 0 ? null : $"{identityUnavailable} 个文件无法确认卷/文件 ID，未计入独立副本与体积估计");
     }
 
     internal static string? NormalizePath(string? path)
@@ -283,96 +302,99 @@ public sealed class DuplicateFinderService
         var files = groups.Sum(g => g.Count);
         var wasted = groups.Sum(g => g.WastedBytes);
 
-        return $"发现 {groups.Count} 组重复，涉及 {files} 个文件，最多可释放 {ThisPcService.FormatSize(wasted)}";
+        return $"发现 {groups.Count} 组内容重复，涉及 {files} 个独立文件；保留每组首份的逻辑体积估计 {ThisPcService.FormatSize(wasted)}（不计额外硬链接/身份未知项，实际磁盘释放可能更少）";
     }
 
-    /// <summary>按扫描指纹复核后移入回收站；保留副本在整批操作中禁止写入和删除。</summary>
+    internal sealed record FileIdentity(string Key, uint LinkCount);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileIdInfo
+    {
+        public ulong VolumeSerialNumber;
+        public ulong FileIdLow;
+        public ulong FileIdHigh;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct HandleFileInfo
+    {
+        public uint Attributes;
+        public System.Runtime.InteropServices.ComTypes.FILETIME CreationTime;
+        public System.Runtime.InteropServices.ComTypes.FILETIME LastAccessTime;
+        public System.Runtime.InteropServices.ComTypes.FILETIME LastWriteTime;
+        public uint VolumeSerialNumber;
+        public uint FileSizeHigh;
+        public uint FileSizeLow;
+        public uint NumberOfLinks;
+        public uint FileIndexHigh;
+        public uint FileIndexLow;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandleEx(SafeFileHandle handle, int informationClass,
+        out FileIdInfo information, uint size);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandle(SafeFileHandle handle, out HandleFileInfo information);
+
+    internal static FileIdentity? ReadIdentity(string path)
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            return ReadIdentity(stream.SafeFileHandle);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            return null;
+        }
+    }
+
+    private static FileIdentity? ReadIdentity(SafeFileHandle handle)
+    {
+        // FILE_ID_INFO 保留完整 128 位 ID，不能用路径或截断 ID 猜 ReFS/NTFS 的物理身份。
+        if (!GetFileInformationByHandleEx(handle, 18, out var id, (uint)Marshal.SizeOf<FileIdInfo>()) ||
+            !GetFileInformationByHandle(handle, out var info) || info.NumberOfLinks == 0 ||
+            (info.Attributes & (uint)(FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) return null;
+        return new FileIdentity($"{id.VolumeSerialNumber:X16}:{id.FileIdHigh:X16}{id.FileIdLow:X16}", info.NumberOfLinks);
+    }
+
+    internal static (string Hash, FileIdentity Identity)? HashVerified(string path, long expectedSize,
+        FileIdentity? expectedIdentity, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!OperatingSystem.IsWindows()) return null;
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+                64 * 1024, FileOptions.SequentialScan);
+            var identity = ReadIdentity(stream.SafeFileHandle);
+            if (identity is null || expectedIdentity is null || identity.Key != expectedIdentity.Key || stream.Length != expectedSize) return null;
+            return (DiffService.HashStream(stream, token), identity);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            return null;
+        }
+    }
+
+    public const string AutomaticRecycleUnavailableReason =
+        "自动回收已关闭：系统回收接口按路径操作，无法保证回收的仍是已验证文件。请定位文件，在资源管理器中核查后手动处理。";
+
+    public static bool CanAutomaticallyRecycle => false;
+
+    /// <summary>公开 Shell 回收接口不能绑定已验证的句柄；在有可靠身份约束前一律拒绝自动回收。</summary>
     public static DuplicateCleanupResult MoveToRecycleBin(
         IEnumerable<string> paths, string keepPath, long expectedSize, string expectedHash)
     {
-        var moved = new List<string>();
-        var failures = new List<string>();
-        var result = new DuplicateCleanupResult(moved, failures);
-        if (expectedSize < 0 || string.IsNullOrWhiteSpace(expectedHash) ||
-            expectedHash.Length != 64 || expectedHash.Any(c => !Uri.IsHexDigit(c)))
-        {
-            failures.Add("扫描指纹无效，已取消清理，请重新扫描");
-            return result;
-        }
-
-        var keep = NormalizePath(keepPath);
-        if (keep is null)
-        {
-            failures.Add("无法确认保留文件路径，已取消清理");
-            return result;
-        }
-
-        FileStream keepStream;
-        try
-        {
-            keepStream = OpenVerifiedFile(keep, expectedSize, expectedHash);
-        }
-        catch (Exception ex)
-        {
-            failures.Add($"保留文件无法通过复核，整组未清理：{keep}\n{ex.Message}");
-            return result;
-        }
-
-        using (keepStream)
-        {
-            var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { keep };
-            foreach (var candidate in paths)
-            {
-                var path = NormalizePath(candidate);
-                if (path is null)
-                {
-                    failures.Add($"无法确认目标路径，未清理：{candidate}");
-                    continue;
-                }
-                if (!seenPaths.Add(path)) continue;
-
-                try
-                {
-                    // 每个目标在回收前重新计算完整哈希；不允许读取正在写入的文件。
-                    using (var target = OpenVerifiedFile(path, expectedSize, expectedHash)) { }
-
-                    // Shell 按路径回收，需先释放目标的禁止删除句柄；保留副本仍被锁定。
-                    Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(
-                        path,
-                        Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,
-                        Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
-                    moved.Add(path);
-                }
-                catch (Exception ex)
-                {
-                    failures.Add($"未移入回收站：{path}\n{ex.Message}");
-                }
-            }
-        }
-
-        if (moved.Count == 0 && failures.Count == 0)
-            failures.Add("没有可安全移入回收站的其它文件，保留副本未改动");
-        return result;
+        var failures = paths.Select(path => NormalizePath(path) ?? path)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(path => $"未处理：{path}\n{AutomaticRecycleUnavailableReason}").ToList();
+        if (failures.Count == 0) failures.Add(AutomaticRecycleUnavailableReason);
+        return new DuplicateCleanupResult(Array.Empty<string>(), failures);
     }
 
-    private static FileStream OpenVerifiedFile(string path, long expectedSize, string expectedHash)
-    {
-        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
-            HeadBytes, FileOptions.SequentialScan);
-        try
-        {
-            if (stream.Length != expectedSize)
-                throw new IOException("文件大小已与扫描结果不同，请重新扫描");
-
-            var hash = Convert.ToHexString(SHA256.HashData(stream));
-            if (stream.Length != expectedSize || !StringComparer.OrdinalIgnoreCase.Equals(hash, expectedHash))
-                throw new IOException("文件内容已与扫描结果不同，请重新扫描");
-            return stream;
-        }
-        catch
-        {
-            stream.Dispose();
-            throw;
-        }
-    }
 }

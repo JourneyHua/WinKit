@@ -225,17 +225,19 @@ public sealed class DiffViewModel : ObservableObject, IModule
 
         try
         {
-            var (entries, error, scope) = await Task.Run(() =>
+            var (result, scope) = await Task.Run(() =>
             {
                 var fullLeft = Path.GetFullPath(left);
                 var fullRight = Path.GetFullPath(right);
                 var capturedScope = new ComparisonScope(fullLeft, fullRight, recursive, compareHash,
                     File.Exists(fullLeft) && File.Exists(fullRight));
-                var result = _service.Compare(capturedScope.LeftPath, capturedScope.RightPath, capturedScope.Recursive,
+                var result = _service.CompareDetailed(capturedScope.LeftPath, capturedScope.RightPath, capturedScope.Recursive,
                     capturedScope.CompareHash, s => _status(s), token);
-                return (result.Entries, result.Error, capturedScope);
+                return (result, capturedScope);
             }, token);
 
+            var entries = result.Entries;
+            var error = result.Error;
             _resultScope = scope;
             _resultEntries.UnionWith(entries);
             OnPropertyChanged(nameof(ResultScopeText));
@@ -251,11 +253,12 @@ public sealed class DiffViewModel : ObservableObject, IModule
                 SummaryText = cancelled
                     ? $"对比已取消，结果不完整（已返回 {entries.Count} 项）"
                     : $"对比结果不完整（已返回 {entries.Count} 项）；请查看说明后重新对比";
+                SummaryText += $"；{result.CoverageText}";
                 _status(SummaryText);
                 return;
             }
 
-            SummaryText = DiffService.Summarize(entries, compareHash);
+            SummaryText = DiffService.Summarize(entries, compareHash) + $"；{result.CoverageText}";
             _status($"对比完成：{entries.Count} 项");
         }
         catch (OperationCanceledException)

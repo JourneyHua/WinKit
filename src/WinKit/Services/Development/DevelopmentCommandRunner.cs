@@ -71,6 +71,7 @@ public static class EnvironmentTransport
     }
     public static void ValidateTarget(EnvironmentTarget target)
     {
+        if (target is null || target.Id is null || target.Name is null || target.Address is null || target.Instance is null || target.Context is null || target.Message is null || !Enum.IsDefined(target.State)) throw new ArgumentException("目标登记包含 null 字段或无效状态；未覆盖原文件。");
         if (!Enum.IsDefined(target.Kind) || !Enum.IsDefined(target.Channel) || !Enum.IsDefined(target.Platform) || target.Id.Length is 0 or > 512 || target.Id.Any(char.IsControl) || target.Name.Length > 200) throw new ArgumentException("目标标识无效。");
         if (target.Channel == EnvironmentChannel.Wsl && (target.Kind != EnvironmentTargetKind.Wsl || target.Platform != EnvironmentPlatform.Posix) || target.Channel == EnvironmentChannel.Container && target.Kind is not (EnvironmentTargetKind.Docker or EnvironmentTargetKind.Podman)) throw new ArgumentException("目标类型与客体通道不匹配。");
         if (target.Channel is EnvironmentChannel.Ssh or EnvironmentChannel.WinRm && !IsSafeAddress(target.Address))

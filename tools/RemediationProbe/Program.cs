@@ -2,7 +2,7 @@ using System.Text;
 using System.Text.Json;
 using WinKit.Services;
 
-internal static class Program
+internal static partial class Program
 {
     private static int Assertions;
     private static readonly List<object> Results = [];
@@ -29,6 +29,7 @@ internal static class Program
         await Group("frp target-only reload and byte-perfect recovery", FrpLifecycle);
         await Group("frp external modification and partial failure retain recovery", FrpConflicts);
         await Group("Viewmodel local reads and balanced global write busy", ViewModelBusy);
+        await Group("R15 isolated recovery-file failures and visible partial summary", RecoveryReadIsolation);
         var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../.."));
         var artifacts = Path.Combine(root, "artifacts"); Directory.CreateDirectory(artifacts);
         var failed = Results.Count(result => JsonSerializer.Serialize(result).Contains("\"passed\":false", StringComparison.Ordinal));

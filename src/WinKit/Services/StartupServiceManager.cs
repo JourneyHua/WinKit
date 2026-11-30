@@ -51,10 +51,12 @@ public sealed class StartupEntryItem : ObservableObject
     public string SearchBlob => $"{Name} {Publisher} {Command} {LocationTitle}".ToLowerInvariant();
 }
 
+public enum ServiceRunState { Unknown, Stopped, StartPending, StopPending, Running, ContinuePending, PausePending, Paused }
+
 public sealed class WinServiceItem : ObservableObject
 {
     private int _startType;
-    private bool _isRunning;
+    private ServiceRunState _state;
 
     public string ServiceName { get; init; } = "";
     public string DisplayName { get; init; } = "";
@@ -76,18 +78,21 @@ public sealed class WinServiceItem : ObservableObject
         }
     }
 
-    public bool IsRunning
+    public ServiceRunState State
     {
-        get => _isRunning;
+        get => _state;
         set
         {
-            if (Set(ref _isRunning, value))
-            {
-                OnPropertyChanged(nameof(StateText));
-                OnPropertyChanged(nameof(RunToggleText));
-            }
+            if (!Set(ref _state, value)) return;
+            OnPropertyChanged(nameof(IsRunning));
+            OnPropertyChanged(nameof(StateText));
+            OnPropertyChanged(nameof(RunToggleText));
+            OnPropertyChanged(nameof(CanToggle));
         }
     }
+
+    public bool IsRunning { get => State == ServiceRunState.Running; set => State = value ? ServiceRunState.Running : ServiceRunState.Stopped; }
+    public bool CanToggle => State is ServiceRunState.Running or ServiceRunState.Stopped;
 
     public string StartTypeText => StartType switch
     {
@@ -97,9 +102,19 @@ public sealed class WinServiceItem : ObservableObject
         _ => $"其他({StartType})"
     };
 
-    public string StateText => IsRunning ? "正在运行" : "已停止";
+    public string StateText => State switch
+    {
+        ServiceRunState.Running => "正在运行",
+        ServiceRunState.Stopped => "已停止",
+        ServiceRunState.StartPending => "正在启动",
+        ServiceRunState.StopPending => "正在停止",
+        ServiceRunState.Paused => "已暂停",
+        ServiceRunState.ContinuePending => "正在继续",
+        ServiceRunState.PausePending => "正在暂停",
+        _ => "状态未知"
+    };
 
-    public string RunToggleText => IsRunning ? "停止" : "启动";
+    public string RunToggleText => CanToggle ? IsRunning ? "停止" : "启动" : "状态未就绪";
 
     public string SearchBlob => $"{ServiceName} {DisplayName} {Publisher} {ImagePath} {Description}".ToLowerInvariant();
 }
@@ -141,7 +156,20 @@ public sealed class StartupServiceManager
 {
     private readonly ChangeJournal _journal;
 
-    public StartupServiceManager(ChangeJournal journal) => _journal = journal;
+    private readonly Func<string, string, TimeSpan, Task<(int Code, string Output, string? Error)>> _runProcess;
+    private readonly Func<TimeSpan, Task> _delay;
+    public string ServiceQueryError { get; private set; } = "";
+
+    public StartupServiceManager(ChangeJournal journal)
+        : this(journal, (exe, args, timeout) => AppManagerService.RunProcessAsync(exe, args, timeout), Task.Delay) { }
+
+    internal StartupServiceManager(ChangeJournal journal,
+        Func<string, string, TimeSpan, Task<(int Code, string Output, string? Error)>> runProcess, Func<TimeSpan, Task> delay)
+    {
+        _journal = journal;
+        _runProcess = runProcess;
+        _delay = delay;
+    }
 
     public List<StartupEntryItem> LoadStartupEntries() => LoadStartupEntriesCore(null);
 
@@ -363,7 +391,9 @@ public sealed class StartupServiceManager
 
     public async Task<List<WinServiceItem>> LoadServicesAsync()
     {
-        var runningSet = await GetRunningServiceNamesAsync();
+        var (code, output, error) = await _runProcess("sc.exe", "query type= service state= all bufsize= 262144", TimeSpan.FromSeconds(10));
+        var states = ParseServiceStates(code, output);
+        ServiceQueryError = states is null ? $"服务状态查询失败，运行状态标为未知：{ProcessDetail(code, output, error)}" : "";
         return await Task.Run(() =>
         {
             var list = new List<WinServiceItem>();
@@ -411,7 +441,7 @@ public sealed class StartupServiceManager
                     Publisher = publisher,
                     IsMicrosoft = isMs,
                     StartType = start,
-                    IsRunning = runningSet.Contains(svcName)
+                    State = states?.GetValueOrDefault(svcName) ?? ServiceRunState.Unknown
                 });
             }
 
@@ -422,20 +452,76 @@ public sealed class StartupServiceManager
         });
     }
 
-    private static async Task<HashSet<string>> GetRunningServiceNamesAsync()
+    internal static Dictionary<string, ServiceRunState>? ParseServiceStates(int exitCode, string output)
     {
-        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var (_, stdout, _) = await AppManagerService.RunProcessAsync("sc.exe", "query type= service state= active", TimeSpan.FromSeconds(10));
-        foreach (var line in stdout.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+        if (exitCode != 0) return null;
+        var states = new Dictionary<string, ServiceRunState>(StringComparer.OrdinalIgnoreCase);
+        string? name = null;
+        var stateSeen = false;
+        foreach (var line in output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
         {
             var trimmed = line.Trim();
             if (trimmed.StartsWith("SERVICE_NAME:", StringComparison.OrdinalIgnoreCase))
             {
-                var name = trimmed["SERVICE_NAME:".Length..].Trim();
-                if (!string.IsNullOrWhiteSpace(name)) set.Add(name);
+                if (name is not null && !stateSeen) return null;
+                var next = trimmed["SERVICE_NAME:".Length..].Trim();
+                if (next.Length == 0 || states.ContainsKey(next)) return null;
+                name = next;
+                states.Add(name, ServiceRunState.Unknown);
+                stateSeen = false;
+                continue;
             }
+
+            if (name is null) continue;
+            var colon = trimmed.IndexOf(':');
+            if (colon <= 0) continue;
+            var field = trimmed[..colon].Trim();
+            if (!field.Equals("STATE", StringComparison.OrdinalIgnoreCase)
+                && field != "状态" && field != "狀態") continue;
+            if (stateSeen) return null;
+            var parts = trimmed[(colon + 1)..].Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 2 || !int.TryParse(parts[0], out var numeric) || numeric is < 1 or > 7) return null;
+            var symbol = parts[1];
+            if (!ServiceStateLabelMatches(numeric, symbol)) return null;
+            states[name] = (ServiceRunState)numeric;
+            stateSeen = true;
         }
-        return set;
+        if (name is null || !stateSeen || states.Count == 0 || states.Values.Any(s => s == ServiceRunState.Unknown)) return null;
+        return states;
+    }
+
+    private static bool ServiceStateLabelMatches(int numeric, string symbol)
+    {
+        var labels = numeric switch
+        {
+            1 => new[] { "STOPPED", "停止", "已停止" },
+            2 => new[] { "START_PENDING", "启动中", "正在启动" },
+            3 => new[] { "STOP_PENDING", "停止中", "正在停止" },
+            4 => new[] { "RUNNING", "运行", "正在运行" },
+            5 => new[] { "CONTINUE_PENDING", "继续中", "正在继续" },
+            6 => new[] { "PAUSE_PENDING", "暂停中", "正在暂停" },
+            7 => new[] { "PAUSED", "已暂停", "暂停" },
+            _ => Array.Empty<string>()
+        };
+        return labels.Any(label => string.Equals(label, symbol, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static string ProcessDetail(int code, string output, string? error)
+    {
+        var detail = string.IsNullOrWhiteSpace(error) ? output.Trim() : error.Trim();
+        return detail.Length == 0 ? $"错误码 {code}，未取得可确认状态" : detail[..Math.Min(detail.Length, 800)];
+    }
+
+    private async Task<(ServiceRunState State, string Error)> QueryServiceStateAsync(string name, TimeSpan timeout)
+    {
+        try
+        {
+            var (code, output, error) = await _runProcess("sc.exe", $"query \"{name}\"", timeout);
+            var states = ParseServiceStates(code, output);
+            return states is not null && states.TryGetValue(name, out var state)
+                ? (state, "") : (ServiceRunState.Unknown, ProcessDetail(code, output, error));
+        }
+        catch (Exception ex) { return (ServiceRunState.Unknown, ex.Message); }
     }
 
     public void SetServiceStartType(WinServiceItem item, int newStartType)
@@ -453,20 +539,40 @@ public sealed class StartupServiceManager
 
     public async Task<(bool Success, string Message)> StartOrStopServiceAsync(WinServiceItem item, bool start)
     {
+        if (string.IsNullOrWhiteSpace(item.ServiceName) || item.ServiceName.Any(c => c == '"' || char.IsControl(c)))
+            return (false, "服务名称无效，未执行操作。");
+        var target = start ? ServiceRunState.Running : ServiceRunState.Stopped;
+        var before = await QueryServiceStateAsync(item.ServiceName, TimeSpan.FromSeconds(3));
+        item.State = before.State;
+        if (!item.CanToggle) return (false, $"服务状态未就绪，未执行操作：{before.Error}{item.StateText}");
+        if (item.State == target) return (true, $"已确认服务状态：{item.DisplayName}（{item.StateText}）");
         var verb = start ? "start" : "stop";
-        var (code, output, err) = await AppManagerService.RunProcessAsync(
-            "sc.exe", $"{verb} \"{item.ServiceName}\"", TimeSpan.FromSeconds(25));
-
-        // 只认退出码：sc 失败时也会把 `STATE : 4 RUNNING` 打到 stdout，
-        // 按子串判定会把“停止失败”报成已停止，界面与实际状态相反。
-        if (code == 0)
+        try
         {
-            item.IsRunning = start;
-            return (true, $"已{(start ? "启动" : "停止")}服务：{item.DisplayName}");
+            var (code, output, error) = await _runProcess("sc.exe", $"{verb} \"{item.ServiceName}\"", TimeSpan.FromSeconds(25));
+            if (code != 0)
+            {
+                item.State = (await QueryServiceStateAsync(item.ServiceName, TimeSpan.FromSeconds(3))).State;
+                return (false, $"服务命令失败：{ProcessDetail(code, output, error)}");
+            }
+            // A successful command accepts a request; only a subsequent SCM query proves completion.
+            var elapsed = Stopwatch.StartNew();
+            for (var attempt = 0; attempt < 12 && elapsed.Elapsed < TimeSpan.FromSeconds(12); attempt++)
+            {
+                var remaining = TimeSpan.FromSeconds(12) - elapsed.Elapsed;
+                var observed = await QueryServiceStateAsync(item.ServiceName, remaining < TimeSpan.FromSeconds(2) ? remaining : TimeSpan.FromSeconds(2));
+                item.State = observed.State;
+                if (item.State == target) return (true, $"已确认{(start ? "启动" : "停止")}服务：{item.DisplayName}");
+                if (item.State == ServiceRunState.Unknown) return (false, $"命令已提交，但无法确认最终状态：{observed.Error}");
+                if (attempt < 11) await _delay(TimeSpan.FromMilliseconds(250));
+            }
+            return (false, $"命令已提交，等待最终状态超时；当前为{item.StateText}，请重新扫描确认。");
         }
-
-        var detail = string.IsNullOrWhiteSpace(err) ? output.Trim() : err.Trim();
-        return (false, detail.Length == 0 ? $"sc {verb} 返回失败（错误码 {code}）" : detail);
+        catch (Exception ex)
+        {
+            item.State = ServiceRunState.Unknown;
+            return (false, $"服务操作未能确认：{ex.Message}");
+        }
     }
 
     public async Task<List<ScheduledTaskItem>> LoadScheduledTasksAsync()

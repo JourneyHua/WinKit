@@ -30,6 +30,12 @@ public partial class App : Application
         base.OnStartup(e);
 
         var arguments = e.Args;
+        // 只读 worker 在配置、更新互斥、单实例与监测启动前退出。
+        if (Services.ReportCollectionWorker.IsInvocation(arguments))
+        {
+            Shutdown(Services.ReportCollectionWorker.Run(arguments));
+            return;
+        }
         if (Services.AppUpdateInstaller.IsHelperInvocation(arguments))
         {
             try { Shutdown(Services.AppUpdateInstaller.RunHelperAsync(arguments).GetAwaiter().GetResult()); }

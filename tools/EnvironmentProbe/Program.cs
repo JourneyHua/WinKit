@@ -235,7 +235,29 @@ internal static class Program
         Throws<ArgumentException>(() => paths.Save([new("local", "python", @"\\server\share\python.exe")]), "UNC path registration rejected");
         Throws<ArgumentException>(() => paths.Save([new("local", "python", "../python")]), "relative path rejected");
         Throws<ArgumentException>(() => paths.Save([new("local", "python", "//server/share/python.exe")]), "slash UNC path rejected");
-        Console.WriteLine("PASS: offline target discovery, state rechecks and registration boundaries");
+        var corruptTargetsFile = Path.Combine(_root, "corrupt-targets.json");
+        var corruptRegistry = new EnvironmentTargetRegistry(corruptTargetsFile);
+        var validTarget = JsonSerializer.Serialize(Ssh);
+        foreach (var damaged in new[] { "null", "[null]", "[" + validTarget + "," + validTarget + "]", "[" + validTarget.Replace("Fake guest", "") + "]", "[{\"Id\":null}]" })
+        {
+            File.WriteAllText(corruptTargetsFile, damaged);
+            try { corruptRegistry.Load(); throw new InvalidOperationException("corrupt target fixture accepted"); }
+            catch (Exception ex) when (ex is IOException or ArgumentException or JsonException or InvalidDataException) { Check(true, "corrupt target rejected deterministically"); }
+            Check(File.ReadAllText(corruptTargetsFile) == damaged, "corrupt target bytes preserved");
+            var damagedService = new EnvironmentTargetService(r, corruptRegistry);
+            Check((await damagedService.DiscoverAsync()).Any(t => t.Id == "registry-error" && t.Message.Contains("未覆盖")), "corrupt target gets explicit discovery error row");
+        }
+        var corruptPathsFile = Path.Combine(_root, "corrupt-paths.json"); var corruptPaths = new DevelopmentPathRegistry(corruptPathsFile);
+        var validPath = JsonSerializer.Serialize(new RegisteredToolPath("local", "python", Path.Combine(_root, "python.exe")));
+        foreach (var damaged in new[] { "null", "[null]", "[" + validPath + "," + validPath + "]", "[{\"TargetId\":\"local\",\"ToolId\":\"python\",\"Path\":null}]" })
+        {
+            File.WriteAllText(corruptPathsFile, damaged);
+            try { corruptPaths.Load(); throw new InvalidOperationException("corrupt path fixture accepted"); }
+            catch (Exception ex) when (ex is IOException or ArgumentException or JsonException or InvalidDataException) { Check(true, "corrupt paths rejected deterministically"); }
+            Check(File.ReadAllText(corruptPathsFile) == damaged, "corrupt path bytes preserved");
+        }
+        Throws<InvalidDataException>(() => paths.Save([new("local", "python", "/fixture/python"), new("local", "PYTHON", "/fixture/python2")]), "duplicate target/tool path blocked before save");
+        Console.WriteLine("PASS: offline target discovery, state rechecks, corrupt metadata and registration boundaries");
     }
     private static async Task ConfigurationAsync()
     {
@@ -247,7 +269,10 @@ internal static class Program
         var inventory = await configs.ScanAsync(EnvironmentTarget.Local); var row = inventory.Items.Single(x => x.AgentId == "claude-settings");
         Check(row.McpServers.SequenceEqual(new[] { "safe-server" }) && row.Plugins.Contains("safe-plugin") && row.ContainsSensitiveData, "only MCP/plugin names and secret indicator");
         Check(!JsonSerializer.Serialize(inventory).Contains("sk-secret") && inventory.Items.Single(x => x.AgentId == "claude-auth").Message.Contains("未读取"), "credentials existence only and no values in inventory");
-        var backup = Path.Combine(_root, "config-backup.json"); await configs.CreateBackupAsync([row], backup);
+        var backup = Path.Combine(_root, "config-backup.json");
+        Check(EnvironmentManagerViewModel.IsNewBackupPath(backup), "new backup path accepted before creation");
+        await configs.CreateBackupAsync([row], backup);
+        Check(!EnvironmentManagerViewModel.IsNewBackupPath(backup) && !EnvironmentManagerViewModel.IsNewBackupPath(_root), "existing file/directory rejected by backup dialog policy");
         var text = await File.ReadAllTextAsync(backup);
         Check(!new[] { "private-model", "sk-secret", "custom-secret-command", "secret-arg", "hidden-env", "credential-must-not-be-read" }.Any(text.Contains), "backup strips arbitrary string/array/env and credentials");
         Check(text.Contains("[WINKIT_REDACTED]") && text.Contains("safe-server"), "backup explicitly preserves structure not secret values");

@@ -116,7 +116,7 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
 
             _status("更新状态已刷新");
 
-            var (installed, error) = await Task.Run(() => _service.LoadInstalled(40));
+            var (installed, error) = await _service.LoadInstalledAsync(40);
             Installed.Clear();
             foreach (var item in installed) Installed.Add(item);
 

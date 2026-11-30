@@ -206,6 +206,7 @@
                                 <DataTemplate>
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                         <Button Content="{Binding RunToggleText}" Style="{StaticResource BtnSmall}" Margin="0,0,6,0"
+                                                IsEnabled="{Binding CanToggle}"
                                                 Command="{Binding DataContext.ToggleServiceRunCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
                                                 CommandParameter="{Binding}" />
                                         <Button Content="改自启" Style="{StaticResource BtnSmall}" Margin="0,0,6,0"

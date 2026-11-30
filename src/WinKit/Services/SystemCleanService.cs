@@ -4,6 +4,13 @@ using WinKit.Core;
 
 namespace WinKit.Services;
 
+public sealed record CleanupScanResult(long Bytes, int Count, int Scanned,
+    IReadOnlyList<string> SkippedPaths, IReadOnlyList<string> FailedPaths, IReadOnlyList<string> MissingPaths)
+{
+    public bool Complete => SkippedPaths.Count == 0 && FailedPaths.Count == 0;
+    public string CoverageText => $"已扫 {Scanned} · 跳过 {SkippedPaths.Count} · 失败 {FailedPaths.Count}";
+}
+
 public sealed class CleanupTargetItem : ObservableObject
 {
     private bool _isSelected;
@@ -53,8 +60,28 @@ public sealed class CleanupTargetItem : ObservableObject
         }
     }
 
-    public string SizeText => SizeBytes > 0 ? ThisPcService.FormatSize(SizeBytes) : "0 B";
-    public string CountText => FileCount > 0 ? $"{FileCount} 个文件" : "—";
+    private CleanupScanResult? _scanResult;
+    public CleanupScanResult? ScanResult
+    {
+        get => _scanResult;
+        internal set
+        {
+            if (!Set(ref _scanResult, value)) return;
+            OnPropertyChanged(nameof(SizeText));
+            OnPropertyChanged(nameof(CountText));
+            OnPropertyChanged(nameof(ScanStatusText));
+            OnPropertyChanged(nameof(ScanDetails));
+        }
+    }
+    public string SizeText => ScanResult is null ? "未扫描"
+        : !ScanResult.Complete && SizeBytes == 0 ? "未知 / 未读全"
+        : $"{(!ScanResult.Complete ? "至少 " : "")}{ThisPcService.FormatSize(SizeBytes)}";
+    public string CountText => ScanResult is null ? "未扫描"
+        : !ScanResult.Complete && FileCount == 0 ? "未知 / 未读全" : $"{FileCount} 个文件";
+    public string ScanStatusText => ScanResult is null ? "未扫描" :
+        $"{(ScanResult.Complete ? (ScanResult.MissingPaths.Count > 0 ? "完整（部分目录不存在）" : "完整") : "结果不完整")}；{ScanResult.CoverageText}";
+    public string ScanDetails => ScanResult is null ? "" : string.Join("\n",
+        ScanResult.SkippedPaths.Concat(ScanResult.FailedPaths).Concat(ScanResult.MissingPaths));
     public string PrimaryPath => Paths.FirstOrDefault() ?? "";
     public bool HasDirectory => !IsRecycleBin && !string.IsNullOrWhiteSpace(PrimaryPath) && Directory.Exists(PrimaryPath);
     public bool CanSelect { get; internal set; } = true;
@@ -243,24 +270,54 @@ public sealed class SystemCleanService
     public async Task ScanTargetsAsync(IReadOnlyList<CleanupTargetItem> targets)
     {
         var cutoff = CutoffUtc(DefaultMinAgeMinutes);
-        var measured = await Task.Run(() => targets.Select(item =>
-        {
-            if (item.IsRecycleBin) return QueryRecycleBin();
-
-            long bytes = 0;
-            var count = 0;
-            foreach (var dir in item.Paths)
-            {
-                if (!IsCleanupRoot(dir)) continue;
-                var (b, c, _) = MeasureDirectory(dir, item.FilePattern, item.Recursive, cutoff);
-                bytes += b;
-                count += c;
-            }
-            return (bytes, count);
-        }).ToArray());
-
+        var measured = await Task.Run(() => targets.Select(item => item.IsRecycleBin
+            ? QueryRecycleBin() : MeasureTarget(item, cutoff)).ToArray());
         for (var i = 0; i < measured.Length; i++)
-            (targets[i].SizeBytes, targets[i].FileCount) = measured[i];
+        {
+            targets[i].SizeBytes = measured[i].Bytes;
+            targets[i].FileCount = measured[i].Count;
+            targets[i].ScanResult = measured[i];
+        }
+    }
+
+    internal static CleanupScanResult MeasureTarget(CleanupTargetItem target, DateTime cutoff)
+    {
+        long bytes = 0;
+        var count = 0;
+        var scanned = 0;
+        var skipped = new List<string>();
+        var failed = new List<string>();
+        var missing = new List<string>();
+        foreach (var path in target.Paths)
+        {
+            try
+            {
+                if (!Path.IsPathFullyQualified(path)) throw new IOException("清理路径不是绝对路径");
+                var directory = new DirectoryInfo(path);
+                if (directory.Parent is null) throw new IOException("整块盘不是缓存清理范围");
+                var attributes = File.GetAttributes(path); // 不用 Exists 把拒绝访问伪装成目录不存在。
+                if ((attributes & FileAttributes.Directory) == 0) throw new IOException("目标不是目录");
+                var linked = false;
+                for (DirectoryInfo? part = directory; part is not null; part = part.Parent)
+                    if ((part.Attributes & FileAttributes.ReparsePoint) != 0) { linked = true; break; }
+                if (linked) { skipped.Add($"{path}：路径包含链接，未展开"); continue; }
+                var result = MeasureDirectory(path, target.FilePattern, target.Recursive, cutoff);
+                bytes += result.Bytes;
+                count += result.Count;
+                scanned += result.Scanned;
+                skipped.AddRange(result.SkippedPaths);
+                failed.AddRange(result.FailedPaths);
+            }
+            catch (Exception ex) when (ex is DirectoryNotFoundException or FileNotFoundException)
+            {
+                missing.Add($"{path}：目录不存在");
+            }
+            catch (Exception ex)
+            {
+                failed.Add($"{path}：{ex.Message}");
+            }
+        }
+        return new(bytes, count, scanned, skipped, failed, missing);
     }
 
     public async Task<(long FreedBytes, int DeletedFiles, int SkippedItems)> CleanTargetsAsync(
@@ -340,19 +397,20 @@ public sealed class SystemCleanService
     private static bool IsOlderThan(FileSystemInfo entry, DateTime cutoff) => cutoff == DateTime.MinValue ||
         (entry.CreationTimeUtc < cutoff && entry.LastWriteTimeUtc < cutoff);
 
-    private static (long Bytes, int Count) QueryRecycleBin()
+    private static CleanupScanResult QueryRecycleBin()
     {
         try
         {
             var info = new SHQUERYRBINFO { cbSize = Marshal.SizeOf<SHQUERYRBINFO>() };
             var hr = SHQueryRecycleBin(null, ref info);
-            if (hr == 0)
-            {
-                return (Math.Max(0, info.i64Size), (int)Math.Clamp(info.i64NumItems, 0, int.MaxValue));
-            }
+            if (hr != 0) throw new IOException($"回收站查询错误 0x{hr:X8}");
+            return new(Math.Max(0, info.i64Size), (int)Math.Clamp(info.i64NumItems, 0, int.MaxValue),
+                1, Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>());
         }
-        catch (Exception) { }
-        return (0, 0);
+        catch (Exception ex)
+        {
+            return new(0, 0, 0, Array.Empty<string>(), new[] { $"回收站：{ex.Message}" }, Array.Empty<string>());
+        }
     }
 
     /// <summary>
@@ -367,56 +425,55 @@ public sealed class SystemCleanService
     /// 2. 跳过项要计数，而不是只 catch 掉——被跳过的基本都是「访问被拒」，
     ///    静默吞掉会让用户以为体积已经算全了。
     /// </summary>
-    private static (long Bytes, int Count, int Skipped) MeasureDirectory(
+    private static CleanupScanResult MeasureDirectory(
         string rootDir, string pattern, bool recursive, DateTime cutoff)
     {
         long bytes = 0;
         var count = 0;
-        var skipped = 0;
-
+        var scanned = 0;
+        var skipped = new List<string>();
+        var failed = new List<string>();
         var stack = new Stack<(string Path, int Depth)>();
         stack.Push((rootDir, 0));
-
-        while (stack.Count > 0)
+        var options = new EnumerationOptions { IgnoreInaccessible = false, AttributesToSkip = 0 };
+        while (stack.TryPop(out var currentEntry))
         {
-            var (current, depth) = stack.Pop();
+            var (current, depth) = currentEntry;
             try
             {
-                if (!CanTraverse(current, depth, cutoff)) continue;
-                foreach (var file in Directory.EnumerateFiles(current, pattern))
+                if (!CanTraverse(current, depth, cutoff))
+                {
+                    skipped.Add($"{current}：链接或近期目录未展开");
+                    continue;
+                }
+                foreach (var file in Directory.EnumerateFiles(current, pattern, options))
                 {
                     try
                     {
                         var fi = new FileInfo(file);
+                        var attributes = fi.Attributes;
+                        if ((attributes & FileAttributes.ReparsePoint) != 0)
+                        {
+                            skipped.Add($"{file}：文件链接未读取");
+                            continue;
+                        }
+                        scanned++;
                         if (!CanDelete(fi, cutoff)) continue;
                         bytes += fi.Length;
                         count++;
                     }
-                    catch (Exception)
-                    {
-                        skipped++;
-                    }
+                    catch (Exception ex) { failed.Add($"{file}：{ex.Message}"); }
                 }
-
                 if (!recursive) continue;
-
-                if (depth >= MaxTraverseDepth)
+                foreach (var sub in Directory.EnumerateDirectories(current, "*", options))
                 {
-                    skipped++;
-                    continue;
+                    if (depth >= MaxTraverseDepth) skipped.Add($"{sub}：超过最大扫描深度 {MaxTraverseDepth}");
+                    else stack.Push((sub, depth + 1));
                 }
-
-                foreach (var sub in Directory.EnumerateDirectories(current))
-                    stack.Push((sub, depth + 1));
             }
-            catch (Exception)
-            {
-                // 枚举本层就失败（权限/设备不可读），计一次跳过
-                skipped++;
-            }
+            catch (Exception ex) { failed.Add($"{current}：{ex.Message}"); }
         }
-
-        return (bytes, count, skipped);
+        return new(bytes, count, scanned, skipped, failed, Array.Empty<string>());
     }
 
     /// <summary>只清理超过时间阈值的文件；不修改只读属性，不跟随重解析点。</summary>

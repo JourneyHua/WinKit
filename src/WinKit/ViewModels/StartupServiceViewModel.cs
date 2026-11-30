@@ -23,6 +23,9 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
     private bool _onlyThirdParty = true;
     private bool _isBusy;
     private string _summaryText = "";
+    private readonly HashSet<string> _pendingLoads = new(StringComparer.Ordinal);
+    private bool _servicesLoaded;
+    private bool _tasksLoaded;
 
     public StartupServiceViewModel(ChangeJournal journal, Action<string> status, Action<bool>? setBusy = null)
     {
@@ -85,12 +88,13 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
             OnPropertyChanged(nameof(ShowServices));
             OnPropertyChanged(nameof(ShowTasks));
 
-            if (value == "services" && _allServices.Count == 0)
+            ApplyFilter();
+            if (value == "services" && !_servicesLoaded)
             {
                 _ = LoadServicesAsync();
                 return;
             }
-            if (value == "tasks" && _allTasks.Count == 0)
+            if (value == "tasks" && !_tasksLoaded)
             {
                 _ = LoadTasksAsync();
                 return;
@@ -126,8 +130,18 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
         get => _isBusy;
         private set
         {
-            Set(ref _isBusy, value);
+            if (Set(ref _isBusy, value) && !value) DrainPendingLoads();
         }
+    }
+
+    private void DrainPendingLoads()
+    {
+        if (IsBusy || _pendingLoads.Count == 0) return;
+        var next = _pendingLoads.Contains(SubView) ? SubView : _pendingLoads.First();
+        _pendingLoads.Remove(next);
+        if (next == "services") _ = LoadServicesAsync();
+        else if (next == "tasks") _ = LoadTasksAsync();
+        else LoadStartups();
     }
 
     private void RunGlobalWrite(Action action)
@@ -164,7 +178,8 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
 
     private void LoadStartups()
     {
-        if (IsBusy) return;
+        if (IsBusy) { _pendingLoads.Add("startup"); return; }
+        _pendingLoads.Remove("startup");
         IsBusy = true;
 
         try
@@ -189,19 +204,23 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
 
     private async Task LoadServicesAsync()
     {
-        if (IsBusy) return;
+        if (IsBusy) { _pendingLoads.Add("services"); return; }
+        _pendingLoads.Remove("services");
         IsBusy = true;
 
         try
         {
             _status("正在扫描本机后台服务…");
             _allServices = await _service.LoadServicesAsync();
+            _servicesLoaded = true;
+            SetError(_service.ServiceQueryError);
             ApplyFilter();
-            _status($"已加载 {_allServices.Count} 个后台服务");
+            _status(_service.ServiceQueryError.Length == 0 ? $"已加载 {_allServices.Count} 个后台服务" : _service.ServiceQueryError);
         }
         catch (Exception ex)
         {
-            _status($"加载服务失败：{ex.Message}");
+            SetError($"加载服务失败：{ex.Message}");
+            _status(ErrorText);
         }
         finally
         {
@@ -211,13 +230,15 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
 
     private async Task LoadTasksAsync()
     {
-        if (IsBusy) return;
+        if (IsBusy) { _pendingLoads.Add("tasks"); return; }
+        _pendingLoads.Remove("tasks");
         IsBusy = true;
 
         try
         {
             _status("正在枚举系统计划任务…");
             _allTasks = await _service.LoadScheduledTasksAsync();
+            _tasksLoaded = true;
             ApplyFilter();
             _status($"已加载 {_allTasks.Count} 个计划任务");
         }
@@ -255,7 +276,8 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
             foreach (var item in query) Services.Add(item);
 
             var runningCount = Services.Count(s => s.IsRunning);
-            SummaryText = $"系统服务共 {_allServices.Count} 个 · 当前显示 {Services.Count} 个（运行中 {runningCount} 个）";
+            var unknownCount = Services.Count(s => s.State == ServiceRunState.Unknown);
+            SummaryText = $"系统服务共 {_allServices.Count} 个 · 当前显示 {Services.Count} 个（运行中 {runningCount} 个，状态未知 {unknownCount} 个）";
         }
         else
         {
@@ -366,7 +388,7 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
 
     private async Task ToggleServiceRunAsync(WinServiceItem? item)
     {
-        if (item is null || IsBusy || !MutationGuard.CanWrite(this)) return;
+        if (item is null || !item.CanToggle || IsBusy || !MutationGuard.CanWrite(this)) return;
         if (Native.RequireAdmin("启动或停止服务") is { } adminNeeded)
         {
             SetError(adminNeeded);

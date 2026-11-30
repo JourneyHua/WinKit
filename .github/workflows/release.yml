@@ -88,11 +88,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Diff/disk uncertainty regression failed with exit code $LASTEXITCODE" }
           dotnet run --project tools/Probe/Probe.csproj -c Release --no-build -- --ui-settings-selftest
           if ($LASTEXITCODE -ne 0) { throw "UI settings regression failed with exit code $LASTEXITCODE" }
+          foreach ($mode in @("--recovery-selftest", "--selftest-cleanup-selftest")) {
+            dotnet run --project tools/Probe/Probe.csproj -c Release --no-build -- $mode
+            if ($LASTEXITCODE -ne 0) { throw "$mode failed with exit code $LASTEXITCODE" }
+          }
 
       - name: Package management and page-cache regression tests
         shell: pwsh
         run: |
-          foreach ($probe in @("AppDataProbe", "NpmProbe", "ResultsProbe", "NavigationProbe", "ReportProbe")) {
+          foreach ($probe in @("AppDataProbe", "NpmProbe", "ResultsProbe", "RegistryRemainingProbe", "NavigationProbe", "ReportProbe")) {
             dotnet run --project "tools/$probe/$probe.csproj" -c Release
             if ($LASTEXITCODE -ne 0) { throw "$probe failed with exit code $LASTEXITCODE" }
           }
@@ -128,6 +132,16 @@ jobs:
       - name: Startup identity policy regression
         shell: pwsh
         run: ./tools/StartupProbe/Test-StartupIdentity.ps1
+
+      - name: Bounded packaging process regression
+        timeout-minutes: 2
+        shell: pwsh
+        run: ./tools/StartupProbe/Test-BoundedProcess.ps1
+
+      - name: Workspace cleanup safety fixtures
+        timeout-minutes: 2
+        shell: pwsh
+        run: ./tools/WorkspaceCleanupProbe/Test-Cleanup.ps1
 
       - name: Publish single EXE for smoke and release (asInvoker)
         shell: pwsh

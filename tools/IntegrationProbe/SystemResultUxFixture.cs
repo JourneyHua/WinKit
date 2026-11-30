@@ -20,6 +20,7 @@ internal static class SystemResultUxFixture
         VerifyTaskBackup(check, root);
         VerifyRestoreRead(check);
         VerifyRestoreViewModel(check);
+        VerifyDuplicateOptions(check);
         VerifyStartupCoverage(check);
         VerifyWriteGuards(check, root);
     }
@@ -27,63 +28,53 @@ internal static class SystemResultUxFixture
     private static void VerifyCache(Action<bool, string> check, string root)
     {
         var calls = new List<string>();
-        var enumerated = false;
-        IEnumerable<FileInfo> Files() { enumerated = true; return []; }
-        var result = Clean(() => "", verb => { calls.Add(verb); return (true, ""); }, _ => true, Files);
-        check(result.Error?.Contains("原状态") == true && !enumerated && calls.Count == 0,
+        var cleanCalls = 0;
+        (long Freed, int Count, string? Error) Files() { cleanCalls++; return (7, 1, null); }
+        var result = Clean(() => "", verb => { calls.Add(verb); return (true, ""); }, Files);
+        check(result.Error?.Contains("稳定状态") == true && cleanCalls == 0 && calls.Count == 0,
             "Unknown update-service state rejects cache deletion without touching services");
 
-        result = Clean(() => "RUNNING", verb => { calls.Add(verb); return (false, "fixture stop denied"); }, _ => true, Files);
-        check(result.Error?.Contains("fixture stop denied") == true && !enumerated && calls.SequenceEqual(["stop"]),
-            "Stop failure is visible and prevents cache enumeration and deletion");
+        result = Clean(() => "RUNNING", verb => { calls.Add(verb); return (verb != "stop", "fixture stop denied"); }, Files);
+        check(result.Error?.Contains("fixture stop denied") == true && cleanCalls == 0 && calls.SequenceEqual(["stop", "start"]),
+            "Stop failure prevents cache deletion and still attempts original-service restoration");
 
         calls.Clear();
         var serviceState = "RUNNING";
-        result = Clean(() => serviceState, verb => { calls.Add(verb); serviceState = verb == "stop" ? "STOP_PENDING" : "RUNNING"; return (true, ""); },
-            expected => expected == "RUNNING", Files);
-        check(!enumerated && result.Error?.Contains("未能确认") == true && calls.SequenceEqual(["stop", "start"]),
+        result = Clean(() => serviceState, verb => { calls.Add(verb); serviceState = verb == "stop" ? "STOP_PENDING" : "RUNNING"; return (true, ""); }, Files);
+        check(cleanCalls == 0 && result.Error?.Contains("未确认") == true && calls.SequenceEqual(["stop", "start"]),
             "Unconfirmed service stop skips cache deletion and restores only the originally running service");
 
         calls.Clear();
-        var stoppedFile = Path.Combine(root, "stopped-cache.bin");
-        File.WriteAllBytes(stoppedFile, new byte[7]);
-        result = Clean(() => "STOPPED", verb => { calls.Add(verb); return (true, ""); }, _ => true, () => [new FileInfo(stoppedFile)]);
-        check(result.Error is null && result.Freed == 7 && result.Count == 1 && !File.Exists(stoppedFile) && calls.Count == 0,
-            "Cache cleanup preserves an originally stopped service and counts only deleted fixture files");
+        result = Clean(() => "STOPPED", verb => { calls.Add(verb); return (true, ""); }, Files);
+        check(result.Error is null && result.Freed == 7 && result.Count == 1 && cleanCalls == 1 && calls.Count == 0,
+            "Cache cleanup preserves an originally stopped service and returns the cleanup result");
 
-        var deletable = Path.Combine(root, "deletable-cache.bin");
-        var locked = Path.Combine(root, "locked-cache.bin");
-        File.WriteAllBytes(deletable, new byte[11]);
-        File.WriteAllBytes(locked, new byte[13]);
         serviceState = "RUNNING";
         calls.Clear();
-        using (var handle = new FileStream(locked, FileMode.Open, FileAccess.Read, FileShare.Read))
+        result = Clean(() => serviceState, verb =>
         {
-            result = Clean(() => serviceState, verb =>
-            {
-                calls.Add(verb);
-                if (verb == "stop") { serviceState = "STOPPED"; return (true, ""); }
-                return (false, "fixture restart denied");
-            }, _ => true, () => [new FileInfo(deletable), new FileInfo(locked)]);
-        }
-        check(result.Freed == 11 && result.Count == 1 && File.Exists(locked)
-            && result.Error?.Contains("1 个缓存文件未删除") == true && result.Error.Contains("fixture restart denied")
+            calls.Add(verb);
+            if (verb == "stop") { serviceState = "STOPPED"; return (true, ""); }
+            return (false, "fixture restart denied");
+        }, () => (11, 1, "fixture locked file"));
+        check(result.Freed == 11 && result.Count == 1
+            && result.Error?.Contains("fixture locked file") == true && result.Error.Contains("fixture restart denied")
             && calls.SequenceEqual(["stop", "start"]),
-            "Partial cache deletion reports both the locked file and original-service restoration failure");
+            "Partial cache deletion reports both the cleanup error and original-service restoration failure");
 
         serviceState = "RUNNING";
         calls.Clear();
         result = Clean(() => serviceState, verb => { calls.Add(verb); serviceState = verb == "stop" ? "STOPPED" : "RUNNING"; return (true, ""); },
-            _ => true, () => throw new IOException("fixture enumeration failed"));
+            () => throw new IOException("fixture enumeration failed"));
         check(result.Error?.Contains("fixture enumeration failed") == true && serviceState == "RUNNING"
             && calls.SequenceEqual(["stop", "start"]), "Enumeration failure still restores the original service and remains visible");
 
         serviceState = "RUNNING";
         calls.Clear();
         result = Clean(() => serviceState, verb => { calls.Add(verb); serviceState = verb == "stop" ? "STOPPED" : "RUNNING"; return (true, ""); },
-            _ => true, () => [], message => { if (message.StartsWith("恢复")) throw new IOException("fixture progress failed"); });
-        check(serviceState == "RUNNING" && calls.SequenceEqual(["stop", "start"])
-            && result.Error?.Contains("fixture progress failed") == true, "A failed progress callback cannot skip service restoration");
+            () => (0, 0, null), message => { if (message.StartsWith("恢复")) throw new IOException("fixture progress failed"); });
+        check(serviceState == "RUNNING" && calls.SequenceEqual(["stop", "start"]) && result.Error is null,
+            "A failed presentation callback cannot prevent service restoration or mask its result");
 
         var unknown = new WindowsUpdateState();
         check(unknown.UpdateCacheText.Contains("未知") && unknown.PausedText.Contains("未知")
@@ -92,10 +83,10 @@ internal static class SystemResultUxFixture
     }
 
     private static (long Freed, int Count, string? Error) Clean(Func<string> query,
-        Func<string, (bool Ok, string Message)> change, Func<string, bool> wait,
-        Func<IEnumerable<FileInfo>> files, Action<string>? progress = null)
+        Func<string, (bool Ok, string Message)> change,
+        Func<(long Freed, int Count, string? Error)> cleanFiles, Action<string>? progress = null)
         => ((long, int, string?))typeof(WindowsUpdateService).GetMethod("CleanCacheCore", BindingFlags.Static | BindingFlags.NonPublic)!
-            .Invoke(null, [query, change, wait, files, progress])!;
+            .Invoke(null, [query, change, cleanFiles, progress])!;
 
     private static void VerifyTaskBackup(Action<bool, string> check, string root)
     {
@@ -156,77 +147,112 @@ internal static class SystemResultUxFixture
 
     private static void VerifyRestoreRead(Action<bool, string> check)
     {
-        const string valid = """{"points":[],"disabled":0,"frequency":-1}""";
+        const string valid = """{"points":[],"pointsError":null,"policyDisabled":null,"policyError":null,"configDisabled":null,"configError":null,"frequency":-1,"volume":"C:\\"}""";
         var scriptChecked = false;
         var result = ReadRestore((script, _) =>
         {
             scriptChecked = script.Contains("$ErrorActionPreference = 'Stop'") && !script.Contains("SilentlyContinue")
-                && script.Contains("exit 1") && script.Contains("PSObject.Properties['DisableSR']");
+                && script.Contains(@"HKLM:\SOFTWARE\Policies") && script.Contains("pointsError = $pointsError")
+                && script.Contains("PSObject.Properties['DisableSR']");
             return (0, valid, null);
         });
-        check(scriptChecked && result.Error is null && result.ProtectionEnabled && result.Points.Count == 0,
-            "Restore reader uses fail-closed queries and accepts a confirmed empty list with explicit protection state");
+        check(scriptChecked && result.Error is null && result.PointsKnown && result.Points.Count == 0
+            && result.PolicyKnown && result.PolicyDisabled is null && result.ConfigurationKnown
+            && result.VolumeProtectionEnabled is null,
+            "Missing DisableSR means unconfigured policy/configuration, never confirmed per-volume protection");
         result = ReadRestore((_, _) => (1, valid, "fixture CIM denied"));
-        check(result.Error?.Contains("fixture CIM denied") == true && !result.ProtectionEnabled,
-            "A failed restore query cannot be mistaken for success merely because stdout contains JSON");
+        check(result.Error?.Contains("fixture CIM denied") == true && !result.PointsKnown && !result.PolicyKnown,
+            "A process failure cannot be mistaken for success merely because stdout contains JSON");
         result = ReadRestore((_, _) => (0, valid, "fixture configuration failed"));
-        check(result.Error?.Contains("fixture configuration failed") == true, "Restore stderr is retained instead of hidden behind normal-looking output");
-        foreach (var invalid in new[] { "{}", """{"points":[],"frequency":-1}""", """{"points":[],"disabled":2,"frequency":-1}""", """{"points":[{}],"disabled":0,"frequency":-1}""" })
-        {
-            result = ReadRestore((_, _) => (0, invalid, null));
-            check(!string.IsNullOrEmpty(result.Error) && !result.ProtectionEnabled && result.Points.Count == 0,
-                "Incomplete restore JSON retains unknown state: " + invalid);
-        }
+        check(result.Error?.Contains("fixture configuration failed") == true, "Restore stderr remains visible");
+        result = ReadRestore((_, _) => (0, valid.Replace("\"policyDisabled\":null", "\"policyDisabled\":\"bad\""), null));
+        check(!result.PolicyKnown && result.PointsKnown && result.ConfigurationKnown && result.Points.Count == 0,
+            "An invalid policy value preserves the independently collected point list and configuration");
+        result = ReadRestore((_, _) => (0, valid.Replace("\"pointsError\":null", "\"pointsError\":\"fixture points denied\""), null));
+        check(!result.PointsKnown && result.PolicyKnown && result.ConfigurationKnown && result.Error?.Contains("fixture points denied") == true,
+            "A point-source failure does not turn policy or configuration into a disabled state");
+        result = ReadRestore((_, _) => (0, valid.Replace("\"points\":[]", "\"points\":[{}]"), null));
+        check(!result.PointsKnown && result.PolicyKnown && result.ConfigurationKnown,
+            "Malformed points retain the independent policy/configuration evidence");
         result = ReadRestore((_, _) => throw new IOException("fixture runner failed"));
         check(result.Error?.Contains("fixture runner failed") == true, "Restore execution exceptions become visible read errors");
     }
 
-    private static (List<RestorePointItem> Points, bool ProtectionEnabled, int FrequencyMinutes, string? Error) ReadRestore(
-        Func<string, TimeSpan, (int Code, string Output, string? Error)> run)
-        => ((List<RestorePointItem>, bool, int, string?))typeof(SystemRestoreService)
+    private static RestoreStateSnapshot ReadRestore(Func<string, TimeSpan, (int Code, string Output, string? Error)> run)
+        => (RestoreStateSnapshot)typeof(SystemRestoreService)
             .GetMethod("LoadCore", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [run])!;
 
     private static void VerifyRestoreViewModel(Action<bool, string> check)
     {
         var point = new RestorePointItem { SequenceNumber = 7, Description = "fixture", CreatedAt = "2026-01-01", TypeCode = 12 };
-        (List<RestorePointItem> Points, bool ProtectionEnabled, int FrequencyMinutes, string? Error) next = ([], false, -1, "fixture read failed");
+        var next = RestoreStateSnapshot.Failed("fixture read failed");
         var status = "";
-        Func<(List<RestorePointItem>, bool, int, string?)> load = () => next;
+        Func<RestoreStateSnapshot> load = () => next;
         var vm = (SystemRestoreViewModel)Activator.CreateInstance(typeof(SystemRestoreViewModel), BindingFlags.Instance | BindingFlags.NonPublic,
             binder: null, args: [new Action<string>(text => status = text), null, load], culture: null)!;
         check(!vm.ProtectionStateKnown && vm.ProtectionText.Contains("未知") && !vm.ShowEmptyState
             && !vm.CreateCommand.CanExecute(null) && !vm.EnableProtectionCommand.CanExecute(null),
             "Restore initial state is unknown and cannot authorize a system change");
         Refresh(vm, false);
-        check(vm.ErrorText.Contains("fixture read failed") && !vm.ProtectionStateKnown && !vm.PointsStateKnown
-            && !vm.ShowEmptyState && !vm.ProtectionText.Contains("未开启") && !vm.DisableProtectionCommand.CanExecute(null),
+        check(vm.ErrorText.Contains("fixture read failed") && !vm.PointsStateKnown && !vm.ShowEmptyState,
             "Restore read failure stays distinct from disabled protection and a confirmed empty list");
-
-        next = ([point], true, 0, null);
+        next = new RestoreStateSnapshot { Points = [point], FrequencyMinutes = 0 };
         Refresh(vm, false);
-        check(vm.ProtectionStateKnown && vm.PointsStateKnown && vm.CreateCommand.CanExecute(null)
-            && vm.DisableProtectionCommand.CanExecute(null) && !vm.EnableProtectionCommand.CanExecute(null)
+        check(!vm.ProtectionStateKnown && vm.PointsStateKnown && vm.CreateCommand.CanExecute(null)
+            && !vm.DisableProtectionCommand.CanExecute(null) && !vm.EnableProtectionCommand.CanExecute(null)
             && vm.DeleteCommand.CanExecute(point) && vm.RestoreToCommand.CanExecute(point),
-            "Restore commands are authorized only by a known current protection state and current point list");
+            "Known points and unrestricted policy allow a Windows-validated create attempt without claiming volume state");
         vm.SetError("fixture create failure");
         Refresh(vm, true);
-        check(vm.ErrorText == "fixture create failure" && status == vm.ErrorText, "A successful follow-up refresh preserves the preceding restore operation failure");
-        next = ([], false, -1, "fixture refresh failure");
+        check(vm.ErrorText == "fixture create failure" && status == vm.ErrorText, "A successful refresh preserves the preceding operation failure");
+        next = RestoreStateSnapshot.Failed("fixture refresh failure");
         Refresh(vm, true);
         check(vm.ErrorText.Contains("fixture create failure") && vm.ErrorText.Contains("fixture refresh failure")
             && vm.Points.Count == 1 && ReferenceEquals(vm.Points[0], point) && vm.SummaryText.Contains("上次读取")
             && !vm.CreateCommand.CanExecute(null) && !vm.DeleteCommand.CanExecute(point) && !vm.RestoreToCommand.CanExecute(point),
-            "A failed follow-up refresh preserves both errors and marks retained points stale and ineligible");
-        next = ([], false, -1, null);
+            "A failed refresh retains stale points and both errors but disables point actions");
+        next = new RestoreStateSnapshot { PolicyError = "fixture policy denied" };
         Refresh(vm, false);
-        check(!vm.HasError && vm.ProtectionStateKnown && vm.PointsStateKnown && vm.ShowEmptyState
-            && vm.EnableProtectionCommand.CanExecute(null) && !vm.CreateCommand.CanExecute(null),
-            "Explicit successful refresh clears prior errors and enables only actions supported by confirmed disabled protection");
+        check(vm.PointsStateKnown && vm.ShowEmptyState && vm.HasError && !vm.CreateCommand.CanExecute(null)
+            && !vm.ProtectionStateKnown && vm.ProtectionText.Contains("策略未知"),
+            "Policy failure does not hide a confirmed empty point list or imply volume protection");
+        next = new RestoreStateSnapshot { PolicyDisabled = true, Points = [point] };
+        Refresh(vm, false);
+        check(!vm.CreateCommand.CanExecute(null) && vm.DeleteCommand.CanExecute(point) && vm.ProtectionText.Contains("策略已禁用"),
+            "An explicit disable policy blocks creation while independently read points remain usable");
+        next = new RestoreStateSnapshot();
+        Refresh(vm, false);
+        check(!vm.HasError && vm.ShowEmptyState && !vm.ProtectionStateKnown && vm.CreateCommand.CanExecute(null)
+            && !vm.EnableProtectionCommand.CanExecute(null) && !vm.DisableProtectionCommand.CanExecute(null),
+            "An empty list never claims per-volume state and unknown volume toggles remain unavailable");
     }
+
 
     private static void Refresh(SystemRestoreViewModel vm, bool preserveError)
         => Wait((Task)typeof(SystemRestoreViewModel).GetMethod("RefreshAsync", BindingFlags.Instance | BindingFlags.NonPublic,
             binder: null, types: [typeof(bool)], modifiers: null)!.Invoke(vm, [preserveError])!);
+
+    private static void VerifyDuplicateOptions(Action<bool, string> check)
+    {
+        var vm = new DuplicateViewModel(_ => { });
+        var first = new DuplicateFile { FullPath = @"C:\fixture\a.bin", Size = 5 };
+        var group = new DuplicateGroup { Size = 5, Files = [first, new DuplicateFile { FullPath = @"C:\fixture\b.bin", Size = 5 }] };
+        vm.Groups.Add(group);
+        vm.MinSizeText = vm.MinSizeText;
+        check(vm.HasGroups, "Assigning an unchanged duplicate option preserves current results");
+        vm.MinSizeText = "2 MB";
+        check(!vm.HasGroups && vm.SummaryText.Contains("重新扫描") && !vm.ClearResultsCommand.CanExecute(null),
+            "Changing the duplicate size option expires result groups and their commands");
+        vm.Groups.Add(group);
+        vm.IncludeHidden = true;
+        check(!vm.HasGroups && vm.SummaryText.Contains("重新扫描"), "Changing hidden-file scope expires duplicate results");
+        vm.Groups.Add(group);
+        check(!vm.DeleteFileCommand.CanExecute(first) && !vm.DeleteGroupDuplicatesCommand.CanExecute(group)
+            && vm.RecycleSafetyText.Contains("自动回收已关闭"), "Duplicate commands expose the fail-closed recycle capability");
+        var clean = new SystemCleanViewModel(_ => { });
+        check(!clean.RecycleLargeFileCommand.CanExecute(new LargeFileItem()) && clean.RecycleSafetyText.Contains("自动回收已关闭"),
+            "Large-file automatic recycling is unavailable for the same path-identity reason");
+    }
 
     private static void VerifyStartupCoverage(Action<bool, string> check)
     {

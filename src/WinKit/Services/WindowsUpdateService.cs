@@ -4,6 +4,8 @@ using WinKit.Core;
 
 namespace WinKit.Services;
 
+internal sealed record InstalledUpdateReadResult(List<WindowsUpdateInfo> Installed, string? Error);
+
 public sealed class WindowsUpdateInfo
 {
     public string Title { get; init; } = "";
@@ -134,11 +136,28 @@ public sealed class WindowsUpdateService
     /// 读不到时再退回 Microsoft.Update.Session（慢，且非管理员会拒绝访问）。
     /// </summary>
     public (List<WindowsUpdateInfo> Installed, string? Error) LoadInstalled(int take = 40)
-    {
-        var fromRegistry = LoadInstalledFromRegistry(take);
-        if (fromRegistry.Count > 0) return (fromRegistry, null);
+        => LoadInstalledAsync(take).GetAwaiter().GetResult();
 
-        return LoadInstalledFromCom(take);
+    public async Task<(List<WindowsUpdateInfo> Installed, string? Error)> LoadInstalledAsync(int take = 40,
+        CancellationToken cancellationToken = default)
+    {
+        if (take < 1 || take > 200) throw new ArgumentOutOfRangeException(nameof(take), "已安装历史条数必须在 1 到 200 之间");
+        try
+        {
+            var result = await ReportCollectionWorker.ReadAsync<InstalledUpdateReadResult>("update-history",
+                TimeSpan.FromSeconds(8), cancellationToken).ConfigureAwait(false);
+            return (result.Installed.Take(take).ToList(), result.Error);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception ex) { return (new List<WindowsUpdateInfo>(), $"本地已安装历史未能完成：{ex.Message}"); }
+    }
+
+    internal static InstalledUpdateReadResult ReadInstalledInWorker()
+    {
+        var fromRegistry = LoadInstalledFromRegistry(200);
+        if (fromRegistry.Count > 0) return new(fromRegistry, null);
+        var (installed, error) = LoadInstalledFromCom(200);
+        return new(installed, error);
     }
 
     private static List<WindowsUpdateInfo> LoadInstalledFromRegistry(int take)
@@ -250,8 +269,7 @@ public sealed class WindowsUpdateService
 
             searcher = ((dynamic)session).CreateUpdateSearcher();
 
-            // 只查本地已装历史，IsInstalled=1 是完全离线的查询
-            result = ((dynamic)searcher!).Search("IsInstalled=1 and IsHidden=0");
+            result = SearchInstalledOffline(searcher!);
             updates = ((dynamic)result).Updates;
 
             var updateCollection = (dynamic)updates!;
@@ -332,6 +350,15 @@ public sealed class WindowsUpdateService
         }
 
         return (list.OrderByDescending(i => i.InstalledOn ?? DateTime.MinValue).ToList(), null);
+    }
+
+    internal static object SearchInstalledOffline(object searcher)
+    {
+        dynamic offline = searcher;
+        // 已安装筛选不控制联网；必须先明确禁用 Online，并确认属性被接受。
+        offline.Online = false;
+        if ((bool)offline.Online) throw new InvalidOperationException("Windows 更新搜索器未接受离线模式");
+        return offline.Search("IsInstalled=1 and IsHidden=0");
     }
 
     private static void ReleaseCom(object? comObject)

@@ -25,7 +25,7 @@ public sealed class DiagnosticsViewModel : ObservableObject, IModule, IDisposabl
     private string _message = "尚未采集；采集失败或权限不足会明确显示，不代表没有异常。";
     private string _filter = "";
     private string _historyUsage = "尚未读取历史";
-    private IReadOnlyList<AnomalyAlert> _historyAlerts = Array.Empty<AnomalyAlert>();
+    private IReadOnlyList<DiagnosticHistoryEvent> _historyAlerts = Array.Empty<DiagnosticHistoryEvent>();
     private AnomalyAlert? _selectedAlert;
     private NetworkConnectionItem? _selectedConnection;
     private IReadOnlyList<DiagnosticIssue> _allPriorityIssues = Array.Empty<DiagnosticIssue>();
@@ -79,7 +79,7 @@ public sealed class DiagnosticsViewModel : ObservableObject, IModule, IDisposabl
         var last = state?.LastSuccessfulAt?.ToLocalTime().ToString("MM-dd HH:mm:ss") ?? "尚无完整成功";
         return $"{name}：{(state is { IsStale: false } ? "完整" : "过期 / 不完整，不能确认异常已解除")} · 最近完整采集 {last}";
     }
-    public IReadOnlyList<AnomalyAlert> HistoryAlerts { get => _historyAlerts; private set => Set(ref _historyAlerts, value); }
+    public IReadOnlyList<DiagnosticHistoryEvent> HistoryAlerts { get => _historyAlerts; private set => Set(ref _historyAlerts, value); }
     public string HistoryUsage { get => _historyUsage; private set => Set(ref _historyUsage, value); }
     public string Message { get => _message; private set => Set(ref _message, value); }
     public string Filter { get => _filter; set { if (Set(ref _filter, value)) OnPropertyChanged(nameof(Connections)); } }
@@ -295,7 +295,7 @@ public sealed class DiagnosticsViewModel : ObservableObject, IModule, IDisposabl
     {
         if (_monitor is null || IsWorking) return;
         IsWorking = true;
-        try { var result = await Task.Run(() => (_monitor.History.GetUsage(), _monitor.History.ReadRecentAlerts()), _lifetime.Token); HistoryUsage = $"{ThisPcService.FormatSize(result.Item1.Bytes)} · {result.Item1.Files} 个片段 · " + (result.Item1.Enabled ? "记录已开启" : "记录已关闭"); HistoryAlerts = result.Item2; }
+        try { var result = await Task.Run(() => (_monitor.History.GetUsage(), _monitor.History.ReadRecentEvents(cancellationToken: _lifetime.Token)), _lifetime.Token); HistoryUsage = $"{ThisPcService.FormatSize(result.Item1.Bytes)} · {result.Item1.Files} 个片段 · " + (result.Item1.Enabled ? "记录已开启" : "记录已关闭"); HistoryAlerts = result.Item2.Events; HistoryUsage += $" · 跳过 {result.Item2.SkippedRecords} 条记录 / {result.Item2.SkippedSegments} 个片段" + (result.Item2.LimitReached ? " · 达到读取预算，仅显示部分结果" : ""); }
         catch (Exception ex) { Message = "历史读取失败：" + ex.Message; }
         finally { IsWorking = false; }
     }
@@ -304,7 +304,7 @@ public sealed class DiagnosticsViewModel : ObservableObject, IModule, IDisposabl
         if (_monitor is null || IsWorking) return;
         if (MessageBox.Show("清除 WinKit 的本地监测历史？此操作无法恢复。", "清除监测历史", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         IsWorking = true;
-        try { await Task.Run(_monitor.History.Clear, _lifetime.Token); HistoryAlerts = Array.Empty<AnomalyAlert>(); HistoryUsage = "监测历史已清除"; }
+        try { await Task.Run(_monitor.History.Clear, _lifetime.Token); HistoryAlerts = Array.Empty<DiagnosticHistoryEvent>(); HistoryUsage = "监测历史已清除"; }
         catch (Exception ex) { Message = "历史清除失败：" + ex.Message; }
         finally { IsWorking = false; }
     }
@@ -315,7 +315,7 @@ public sealed class DiagnosticsViewModel : ObservableObject, IModule, IDisposabl
         if (dialog.ShowDialog() != true) return;
         if (File.Exists(dialog.FileName)) { Message = "为保护已有文件，请选择一个新文件名。"; return; }
         IsWorking = true;
-        try { var r = await Task.Run(() => _monitor.History.ExportRedacted(dialog.FileName, _lifetime.Token)); Message = $"已导出 {r.DetailRecords} 条采样与 {r.AlertRecords} 条告警；跳过 {r.SkippedRecords} 条不可读取记录。地址、账户、路径和证据正文不会导出。"; }
+        try { var r = await Task.Run(() => _monitor.History.ExportRedacted(dialog.FileName, _lifetime.Token)); Message = $"已导出 {r.DetailRecords} 条采样与 {r.AlertRecords} 条告警；跳过 {r.SkippedRecords} 条不可读取记录 / {r.SkippedSegments} 个片段。" + (r.LimitReached ? "达到导出预算，结果不完整。" : "") + "地址、账户、路径和证据正文不会导出。"; }
         catch (Exception ex) { Message = "导出未完成：" + ex.Message; }
         finally { IsWorking = false; }
     }

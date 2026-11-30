@@ -1,7 +1,6 @@
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
-using System.Text;
 
 namespace WinKit.Core;
 
@@ -221,17 +220,4 @@ public static class Shortcuts
         }
     }
 
-    /// <summary>把 OEM 代码页输出转成正规字符串（pnputil / sc / netsh 在中文系统上不是 UTF-8）。</summary>
-    public static string DecodeOem(byte[] bytes)
-    {
-        if (bytes.Length == 0) return "";
-        try
-        {
-            return Encoding.GetEncoding(0).GetString(bytes);
-        }
-        catch (Exception)
-        {
-            return Encoding.UTF8.GetString(bytes);
-        }
-    }
 }

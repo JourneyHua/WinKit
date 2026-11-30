@@ -14,6 +14,10 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
+    <Compile Include="CollectorChecks.cs" />
+    <Compile Include="..\..\src\WinKit\Services\RegistryCleanupSafety.cs" Link="Services/RegistryCleanupSafety.cs" />
+    <Compile Include="..\..\src\WinKit\Services\SystemTweakService.cs" Link="Services/SystemTweakService.cs" />
+    <Compile Include="..\..\src\WinKit\ViewModels\SystemTweakViewModel.cs" Link="ViewModels/SystemTweakViewModel.cs" />
     <Compile Include="ReportUxChecks.cs" />
     <Compile Include="..\..\src\WinKit\Services\HealthReportService.cs" Link="Services/HealthReportService.cs" />
     <Compile Include="..\..\src\WinKit\Services\SystemOverviewService.cs" Link="Services/SystemOverviewService.cs" />
