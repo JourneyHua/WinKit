@@ -20,6 +20,7 @@ public partial class App : Application
         "--motion-smoke",
         "--manifest-probe",
         "--maintain",
+        "--resident",
         "--help",
         "-?"
     ];
@@ -142,8 +143,10 @@ public partial class App : Application
         Services.ThemeService.Apply(settings.Theme);
         WinKit.MainWindow.ApplyDensity(settings.Density);
         // Only normal startup creates the main window; smoke, maintenance and update-helper modes never do.
-        MainWindow = new MainWindow();
-        MainWindow.Show();
+        var window = new MainWindow(new MainViewModel(settings), enableResident: true);
+        MainWindow = window;
+        SessionEnding += (_, _) => window.RequestExit();
+        window.Start(arguments.Contains("--resident"));
     }
 
     private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
@@ -217,7 +220,8 @@ public partial class App : Application
         }
 
         sb.AppendLine("可用参数：");
-        sb.AppendLine("  （无参数）            正常启动");
+        sb.AppendLine("  （无参数）            正常启动到系统概览");
+        sb.AppendLine("  --resident            已启用托盘驻留时隐藏启动，否则显示概览");
         sb.AppendLine("  --smoke <输出目录>    界面离屏自检：逐模块渲染 PNG 后退出");
         sb.AppendLine("  --motion-smoke <目录> 动效专项：长表滚动、减少动态效果、截图与渲染记录");
         sb.AppendLine("  --manifest-probe      枚举菜单项 / 快速访问 / 驱动器并输出报告");
@@ -744,8 +748,8 @@ public partial class App : Application
                 }
             }
 
-            if (errorPagesChecked != 14)
-                throw new InvalidOperationException($"错误布局自检覆盖不完整：预期14页，实际{errorPagesChecked}页");
+            if (errorPagesChecked != 15)
+                throw new InvalidOperationException($"错误布局自检覆盖不完整：预期15页，实际{errorPagesChecked}页");
             log.AppendLine($"  ux-errors: pages={errorPagesChecked} buttons=unobstructed result=OK");
             NavigateSmoke(window, vm, vm.NavItems.First(n => n.Key == "env"));
             log.AppendLine(ThemeCheck(window, outputDir, log));
@@ -824,20 +828,15 @@ public partial class App : Application
             await release.Task;
         }, [file]);
         Pump();
-        Require(vm.IsGlobalBusy && !vm.IsNavigationEnabled && !vm.UndoCommand.CanExecute(null)
-            && !vm.ElevateCommand.CanExecute(null), "操作中仍允许导航、撤销或重启提权");
+        Require(vm.IsGlobalBusy && vm.IsNavigationEnabled && !vm.UndoCommand.CanExecute(null)
+            && !vm.ElevateCommand.CanExecute(null), "写入期间应允许浏览，但禁止撤销或重启提权");
         var previous = vm.SelectedNav;
         var navigationButton = FindVisibleButton(window, b => ReferenceEquals(b.DataContext, previous));
-        Require(navigationButton is not null && !navigationButton.IsEnabled, "导航按钮未显示禁用状态");
-        var navigationPeer = new System.Windows.Automation.Peers.ButtonAutomationPeer(navigationButton!);
-        try
-        {
-            ((System.Windows.Automation.Provider.IInvokeProvider)navigationPeer.GetPattern(
-                System.Windows.Automation.Peers.PatternInterface.Invoke)!).Invoke();
-            Require(false, "禁用的导航按钮仍可执行");
-        }
-        catch (System.Windows.Automation.ElementNotEnabledException) { }
-        vm.SelectedNav = vm.NavItems.First(item => item != previous);
+        Require(navigationButton is not null && navigationButton.IsEnabled, "写入期间导航不应被锁定");
+        var other = vm.NavItems.First(item => item != previous && item.Key is not ("overview" or "diagnostics"));
+        vm.SelectedNav = other;
+        Require(vm.SelectedNav == other && !vm.IsMainContentEnabled, "写入期间导航应可用，但非所有者页面内容应锁定");
+        vm.SelectedNav = previous;
         vm.UndoCommand.Execute(null);
         Require(vm.SelectedNav == previous && File.ReadAllText(file) == "pending", "忙碌时执行了冲突动作");
         window.Close();
@@ -871,8 +870,8 @@ public partial class App : Application
         var backups = vm.CurrentViewModel as BackupViewModel ?? throw new InvalidOperationException("备份页未加载");
         void WaitIdle()
         {
-            WaitWhileBusy(() => vm.IsGlobalBusy, 15000);
-            Require(!vm.IsGlobalBusy, "备份界面操作未结束");
+            WaitWhileBusy(() => vm.IsGlobalBusy || !backups.RefreshCommand.CanExecute(null), 15000);
+            Require(!vm.IsGlobalBusy && backups.RefreshCommand.CanExecute(null), "备份界面操作未结束");
             Pump();
         }
         void Preview(BackupRow row)
@@ -930,13 +929,14 @@ public partial class App : Application
         if (!ReferenceEquals(vm.SelectedNav, nav)) throw new InvalidOperationException($"未能进入 {nav.Key}");
         WaitWhileBusy(() => vm.IsGlobalBusy, 60000);
         if (vm.IsGlobalBusy) throw new TimeoutException($"{nav.Key} 加载未完成");
-        Func<bool> isReading = vm.CurrentViewModel switch
-        {
-            ContextMenuViewModel menu => () => menu.IsLoading,
-            NavPaneViewModel pane => () => pane.IsLoading,
-            AppManagerViewModel apps => () => apps.IsLoading,
-            _ => () => false
-        };
+        // Read-only module work deliberately no longer enters global busy. Wait for the page
+        // itself before asserting its data/layout; never restore navigation locks just for smoke.
+        var model = vm.CurrentViewModel;
+        var readFlags = new[] { "IsLoading", "IsBusy", "IsWorking" }
+            .Select(name => model?.GetType().GetProperty(name)).OfType<System.Reflection.PropertyInfo>().ToArray();
+        Func<bool> isReading = model is BackupViewModel backups
+            ? () => !backups.RefreshCommand.CanExecute(null)
+            : () => readFlags.Any(flag => flag.GetValue(model) is true);
         WaitWhileBusy(isReading, 60000);
         if (isReading()) throw new TimeoutException($"{nav.Key} 后台读取超时");
         Pump();

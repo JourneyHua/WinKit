@@ -58,9 +58,15 @@ public sealed class SystemRestoreViewModel : ObservableObject, IModule
         private set
         {
             if (!Set(ref _isBusy, value)) return;
-            _setBusy?.Invoke(value);
             OnPropertyChanged(nameof(ShowEmptyState));
         }
+    }
+
+    private async Task<T> RunGlobalWriteAsync<T>(Func<Task<T>> action)
+    {
+        _setBusy?.Invoke(true);
+        try { return await action(); }
+        finally { _setBusy?.Invoke(false); }
     }
 
     public string SummaryText
@@ -185,7 +191,7 @@ public sealed class SystemRestoreViewModel : ObservableObject, IModule
         try
         {
             _status($"正在创建还原点：{description}…");
-            var (ok, message) = await Task.Run(() => _service.Create(description));
+            var (ok, message) = await RunGlobalWriteAsync(() => Task.Run(() => _service.Create(description)));
 
             if (ok)
             {
@@ -230,7 +236,7 @@ public sealed class SystemRestoreViewModel : ObservableObject, IModule
         IsBusy = true;
         try
         {
-            var (ok, message) = await Task.Run(() => _service.Delete(point));
+            var (ok, message) = await RunGlobalWriteAsync(() => Task.Run(() => _service.Delete(point)));
 
             if (ok)
             {
@@ -275,7 +281,7 @@ public sealed class SystemRestoreViewModel : ObservableObject, IModule
         IsBusy = true;
         try
         {
-            var (ok, message) = await Task.Run(() => _service.RestoreTo(point));
+            var (ok, message) = await RunGlobalWriteAsync(() => Task.Run(() => _service.RestoreTo(point)));
 
             if (ok)
             {
@@ -319,7 +325,7 @@ public sealed class SystemRestoreViewModel : ObservableObject, IModule
         IsBusy = true;
         try
         {
-            var (ok, message) = await Task.Run(() => _service.SetProtection(enable));
+            var (ok, message) = await RunGlobalWriteAsync(() => Task.Run(() => _service.SetProtection(enable)));
 
             if (ok)
             {

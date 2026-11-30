@@ -1,0 +1,388 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using WinKit.Core;
+using WinKit.Services.Development;
+using WinKit.ViewModels;
+using WinKit.Views;
+
+internal static class Program
+{
+    private static int _checks;
+    private static string _root = "";
+    [STAThread]
+    public static int Main()
+    {
+        _root = Path.Combine(AppContext.BaseDirectory, "fixtures-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(_root);
+        try
+        {
+            Console.WriteLine("EnvironmentProbe: fake runners/local PowerShell remoting stand-ins; no installs, removals or remote connections.");
+            CatalogAndTransport();
+            WinRmExitStatusAsync().GetAwaiter().GetResult();
+            DetectionAndProvenanceAsync().GetAwaiter().GetResult();
+            PlanGatesAsync().GetAwaiter().GetResult();
+            TargetsAndRegistriesAsync().GetAwaiter().GetResult();
+            ConfigurationAsync().GetAwaiter().GetResult();
+            ViewAndLifecycle();
+            Console.WriteLine($"PASS: {_checks} assertions across catalog, quoting, provenance, plans, targets, config and WPF view.");
+            return 0;
+        }
+        catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+        finally { Directory.Delete(_root, recursive: true); }
+    }
+    private static void Check(bool condition, string label)
+    {
+        _checks++; if (!condition) throw new InvalidOperationException("FAIL: " + label);
+    }
+    private static void Throws<T>(Action action, string label) where T : Exception
+    {
+        try { action(); } catch (T) { Check(true, label); return; }
+        throw new InvalidOperationException("FAIL (expected " + typeof(T).Name + "): " + label);
+    }
+    private static async Task ThrowsAsync<T>(Func<Task> action, string label) where T : Exception
+    {
+        try { await action(); } catch (T) { Check(true, label); return; }
+        throw new InvalidOperationException("FAIL (expected " + typeof(T).Name + "): " + label);
+    }
+    private static DevelopmentPathRegistry Paths(string key) => new(Path.Combine(_root, key + "-paths.json"));
+    private static EnvironmentTargetRegistry Registry(string key) => new(Path.Combine(_root, key + "-targets.json"));
+    private static ToolManagementService Service(FakeRunner runner, string key) => new(runner, new(runner, Registry(key)), Paths(key));
+    private static DetectedTool Tool(ToolInventory inventory, string id) => inventory.Tools.Single(x => x.Definition.Id == id);
+    private static EnvironmentTarget Ssh => new("registered:test", "Fake guest", EnvironmentTargetKind.Ssh, EnvironmentChannel.Ssh, EnvironmentPlatform.Posix, Address: "user@fake-host", State: EnvironmentState.Ready);
+
+    private static void CatalogAndTransport()
+    {
+        var all = DevelopmentCatalog.GetAll().Concat(AgentCatalog.GetAll()).ToArray();
+        Check(all.Length >= 70 && all.Select(x => x.Id).Distinct().Count() == all.Length, "catalog broad and IDs unique");
+        Check(all.Single(x => x.Id == "opencode").NpmPackage == "@opencode/cli", "OpenCode current official identity");
+        Check(all.Single(x => x.Id == "amp").LegacyNpmPackages!.Contains("@sourcegraph/amp"), "Amp legacy identity retained");
+        Check(!DevelopmentPackageEvidence.Supports(all.Single(x => x.Id == "opencode"), "npm", EnvironmentPlatform.Windows), "OpenCode Windows package manager blocked");
+        Check(DevelopmentPackageEvidence.Supports(all.Single(x => x.Id == "opencode"), "npm", EnvironmentPlatform.Posix), "OpenCode POSIX evidence retained");
+        Check(!DevelopmentPackageEvidence.Supports(all.Single(x => x.Id == "amp"), "npm", EnvironmentPlatform.Windows), "Amp current CLI Windows through WSL boundary");
+        Check(!DevelopmentPackageEvidence.Supports(all.Single(x => x.Id == "cline"), "code", EnvironmentPlatform.Windows), "unverified extension cannot manage");
+        Check(DevelopmentPackageEvidence.Describe(all.Single(x => x.Id == "goose")).Contains("未核验"), "unsupported support label honest");
+        Check(DevelopmentPackageEvidence.Sources.Where(x => x.Manager == "winget").All(x => x.Note.Contains("社区")), "community manifests not labeled vendor approval");
+        Check(EnvironmentTransport.QuotePowerShell("a'b;$x") == "'a''b;$x'", "PowerShell single quote escaping");
+        Check(EnvironmentTransport.QuotePosix("a'b;$(id)") == "'a'\"'\"'b;$(id)'", "POSIX single quote escaping");
+        foreach (var unsafeAddress in new[] { "-oProxyCommand=cmd", "user:password@host", "host;id", "ssh://host", "a@b@c", "host\nwhoami", "host:22" })
+            Check(!EnvironmentTransport.IsSafeAddress(unsafeAddress), "SSH option/password/command rejected");
+        Check(EnvironmentTransport.IsSafeAddress("user@alias") && EnvironmentTransport.IsSafeAddress("user@[::1]"), "SSH alias and IPv6 supported");
+        var command = EnvironmentTransport.Command(Ssh, "/tmp/a'b", ["x';$(id);$HOME", "--literal"]);
+        Check(command.Executable == "ssh.exe" && command.Arguments.Contains("BatchMode=yes") && command.Arguments.Contains("StrictHostKeyChecking=yes"), "SSH strict noninteractive transport");
+        Check(command.Arguments[^1].Contains("sh -lc '") && !command.Arguments.Contains("-t"), "remote command nested quoting and no TTY");
+        Throws<ArgumentException>(() => EnvironmentTransport.Script(EnvironmentTarget.Local with { Id = "redirect" }, "x"), "local target cannot redirect");
+        Throws<ArgumentException>(() => EnvironmentTransport.Script(Ssh with { Channel = EnvironmentChannel.WinRm }, "x"), "WinRM requires Windows platform");
+        foreach (var invalid in new[] { "1.0;whoami", "$(id)", "../local", "1.*", "--help", "a b" }) Check(!ToolManagementService.IsValidVersion(invalid), "version injection/range blocked");
+        Check(ToolManagementService.IsValidVersion("1.2.3-rc.1+build") && ToolManagementService.IsValidVersion("latest"), "explicit version and tag accepted");
+        Check(!new EnvironmentCommandResult(0, Truncated: true).Success && !new EnvironmentCommandResult(0, TimedOut: true).Success && !new EnvironmentCommandResult(0, Cancelled: true).Success, "incomplete or canceled output is never success");
+        Console.WriteLine("PASS: catalog evidence gates and shell/SSH boundaries");
+    }
+    private static async Task WinRmExitStatusAsync()
+    {
+        const string token = "0123456789abcdef0123456789abcdef";
+        var target = new EnvironmentTarget("registered:winrm-fixture", "Fake WinRM", EnvironmentTargetKind.WinRm,
+            EnvironmentChannel.WinRm, EnvironmentPlatform.Windows, Address: "fake-host", State: EnvironmentState.Ready);
+        var runner = new DevelopmentCommandRunner();
+        async Task<EnvironmentCommandResult> Run(string script, string behavior = "& $ScriptBlock")
+        {
+            // These functions replace both remoting cmdlets before the actual production wrapper executes.
+            // Only the fixed local PowerShell process and harmless fixture scripts are started.
+            var standIns = "function New-PSSessionOption{param($OpenTimeout,$OperationTimeout) [pscustomobject]@{}};"
+                + "function Invoke-Command{[CmdletBinding()]param($ComputerName,$SessionOption,[scriptblock]$ScriptBlock) " + behavior + "};";
+            return await runner.RunAsync(EnvironmentTransport.Script(EnvironmentTarget.Local,
+                standIns + EnvironmentTransport.BuildWinRmScript(target.Address, script, token), TimeSpan.FromSeconds(15)));
+        }
+        var success = await Run("& cmd.exe /d /c 'echo fixture-manager-output'");
+        Check(success.Success && success.StandardOutput.Contains("fixture-manager-output") && !success.StandardOutput.Contains("__WinKitExitToken"), "WinRM zero exit preserves output and hides completion object");
+        var nonzero = await Run("& cmd.exe /d /c 'echo fixture-manager-failed-without-error & exit /b 23'");
+        Check(!nonzero.Success && nonzero.ExitCode == 23 && nonzero.StandardOutput.Contains("failed-without-error"), "WinRM native nonzero without a terminating error reaches local exit status");
+        var signed = await Run("$global:LASTEXITCODE=-1978335189");
+        Check(!signed.Success && signed.ExitCode == -1978335189, "WinRM signed Windows installer exit status survives");
+        Check(!(await Run("throw 'fixture-script-error'")).Success, "WinRM terminating script error fails");
+        Check(!(await Run("", "Write-Output 'output-without-completion'")).Success, "WinRM missing completion fails closed");
+        Check(!(await Run("", "[pscustomobject]@{__WinKitExitToken='" + token + "';ExitCode='0'}")).Success, "WinRM noninteger completion is rejected");
+        Check(!(await Run("", "[pscustomobject]@{__WinKitExitToken='wrong-call';ExitCode=0}")).Success, "WinRM wrong-call completion is rejected");
+        Check(!(await Run("Write-Output 'twice'", "& $ScriptBlock;& $ScriptBlock")).Success, "WinRM duplicate completion is rejected");
+        var nativeExecutable = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
+        var native = EnvironmentTransport.Command(target, nativeExecutable, ["/d", "/c", "echo fixture-native & exit /b 17"]);
+        var nativeStandIns = "function New-PSSessionOption{param($OpenTimeout,$OperationTimeout) [pscustomobject]@{}};"
+            + "function Invoke-Command{[CmdletBinding()]param($ComputerName,$SessionOption,[scriptblock]$ScriptBlock) & $ScriptBlock};";
+        var nativeResult = await runner.RunAsync(EnvironmentTransport.Script(EnvironmentTarget.Local, nativeStandIns + FakeRunner.Script(native, unwrapRemote: false), TimeSpan.FromSeconds(15)));
+        Check(nativeResult.ExitCode == 17 && !nativeResult.Success && nativeResult.StandardOutput.Contains("fixture-native"), "WinRM native Command appends completion instead of exiting the remote scope: " + nativeResult);
+        var fake = new FakeRunner(); var service = Service(fake, "winrm-status");
+        var inventory = await service.DetectAsync(target, deep: true); var codex = Tool(inventory, "codex");
+        fake.ManagementResult = success;
+        Check((await service.ExecuteAsync(service.CreatePlan(inventory, codex, ToolAction.Update), true)).Success, "WinRM zero result allows successful fake management");
+        fake.ManagementResult = nonzero;
+        var failed = await service.ExecuteAsync(service.CreatePlan(inventory, codex, ToolAction.Update), true);
+        Check(!failed.Success && !failed.Message.Contains("fixture-manager-failed"), "WinRM nonzero rejects fake management without exposing raw installer output");
+        Console.WriteLine("PASS: WinRM completion/exit0/nonzero/signed/error/missing/malformed/duplicate via local remoting stand-ins");
+    }
+    private static async Task DetectionAndProvenanceAsync()
+    {
+        var r = new FakeRunner(); var service = Service(r, "detect");
+        var fast = await service.DetectAsync(EnvironmentTarget.Local);
+        Check(Tool(fast, "codex").Presence == ToolPresence.Installed && Tool(fast, "codex").SourceManager == "", "initial paths do not claim package provenance");
+        Check(Tool(fast, "claude-desktop").Presence == ToolPresence.Unknown && Tool(fast, "venv").Presence == ToolPresence.Unknown, "pathless products remain unknown");
+        Check(!r.Calls.Any(c => FakeRunner.Script(c).Contains("'ls'")), "initial scan avoids package/version inventory");
+        r.ProbeOutput = "{broken";
+        var broken = await service.DetectAsync(EnvironmentTarget.Local);
+        Check(Tool(broken, "python").Presence == ToolPresence.Unknown, "malformed path probe not absent");
+        r.ProbeOutput = "[]"; r.ProbeTruncated = true;
+        Check(Tool(await service.DetectAsync(EnvironmentTarget.Local), "python").Presence == ToolPresence.Unknown, "truncated valid JSON not absent");
+        r.ProbeOutput = null; r.ProbeTruncated = false;
+        var deep = await service.DetectAsync(EnvironmentTarget.Local, deep: true);
+        Check(Tool(deep, "codex") is { SourceManager: "npm", SourcePackage: "@openai/codex", Version: "1.0.0" }, "npm current package and prefix confirmed");
+        r.Paths["codex"] = @"D:\other\codex.cmd";
+        Check(Tool(await service.DetectAsync(EnvironmentTarget.Local, deep: true), "codex").SourceManager == "来源冲突", "PATH prefix collision blocks source inference");
+        r.Paths["codex"] = @"C:\Fake\npm\codex.cmd"; r.NpmPrefix = "relative";
+        Check(Tool(await service.DetectAsync(EnvironmentTarget.Local, deep: true), "codex").SourceManager == "", "invalid npm prefix blocks inference");
+        r.NpmPrefix = @"C:\Fake\npm"; r.NpmSuccess = false;
+        Check(Tool(await service.DetectAsync(EnvironmentTarget.Local, deep: true), "codex").SourceManager == "", "failed npm list not authoritative");
+        r.NpmSuccess = true; r.Paths["amp"] = @"C:\Fake\npm\amp.cmd"; r.Packages["@sourcegraph/amp"] = "0.9.0";
+        var legacy = await service.DetectAsync(EnvironmentTarget.Local, deep: true);
+        Check(Tool(legacy, "amp").SourcePackage == "@sourcegraph/amp", "legacy Amp package detected explicitly");
+        Throws<InvalidOperationException>(() => service.CreatePlan(legacy, Tool(legacy, "amp"), ToolAction.Update), "legacy package not silently migrated");
+        r.Packages["@ampcode/cli"] = "1.0.0";
+        Check(Tool(await service.DetectAsync(EnvironmentTarget.Local, deep: true), "amp").SourceManager == "来源冲突", "legacy and current package collision");
+        r.Paths["uv"] = @"C:\Fake\uv.exe"; r.Paths["aider"] = @"C:\Fake\uvbin\aider.exe";
+        var uv = await service.DetectAsync(EnvironmentTarget.Local, deep: true);
+        Check(Tool(uv, "aider") is { SourceManager: "uv", SourcePackage: "aider-chat" }, "uv inventory plus tool bin root");
+        r.Paths["aider"] = @"D:\other\aider.exe";
+        Check(Tool(await service.DetectAsync(EnvironmentTarget.Local, deep: true), "aider").SourceManager == "来源冲突", "uv executable mismatch blocked");
+        r.Paths["winget"] = @"C:\Fake\winget.exe"; r.Paths["code"] = @"C:\Fake\code.cmd";
+        r.WingetOutput = "Git Git.Git 2.50.0 winget\n"; r.Extensions = "Continue.continue@1.2.3\n";
+        var extra = await service.DetectAsync(EnvironmentTarget.Local, deep: true);
+        Check(Tool(extra, "git").SourceText.Contains("产品匹配") && Tool(extra, "git").Evidence.Contains("不证明"), "winget identity match does not promise PATH origin");
+        Check(Tool(extra, "continue").SourceManager == "code" && Tool(extra, "cline").Presence == ToolPresence.NotFound, "extension inventory explicit default profile");
+        Check(!ToolManagementService.IsCompletePathProbe("python\t/usr/bin/python\n", EnvironmentPlatform.Posix) && ToolManagementService.IsCompletePathProbe("WINKIT_PATH_DONE\n", EnvironmentPlatform.Posix), "POSIX completion sentinel required");
+        Check(ToolManagementService.ParsePathProbe("python\t/usr/bin/python3\nWINKIT_PATH_DONE\n", EnvironmentPlatform.Posix)["python"] == "/usr/bin/python3", "POSIX parser bounded path format");
+        Console.WriteLine("PASS: fake path/npm/uv/WinGet/extension provenance and incomplete probes");
+    }
+    private static async Task PlanGatesAsync()
+    {
+        var r = new FakeRunner(); var service = Service(r, "plans");
+        var inventory = await service.DetectAsync(EnvironmentTarget.Local, deep: true); var codex = Tool(inventory, "codex");
+        var plan = service.CreatePlan(inventory, codex, ToolAction.Update, "2.0.0");
+        Check(plan.Preview.Contains("@openai/codex@2.0.0") && plan.Preview.Contains("本机 Windows"), "plan lists exact package version and target");
+        var calls = r.Calls.Count;
+        Check(!(await service.ExecuteAsync(plan, false)).Success && r.Calls.Count == calls, "unconfirmed plan runs nothing");
+        Check(!(await service.ExecuteAsync(plan with { Summary = "forged" }, true)).Success && r.Calls.Count == calls, "cloned forged plan runs nothing");
+        Check((await service.ExecuteAsync(plan, true)).Success && r.Mutations == 1, "issued confirmed plan revalidates then fake executes");
+        calls = r.Calls.Count;
+        Check(!(await service.ExecuteAsync(plan, true)).Success && r.Calls.Count == calls && r.Mutations == 1, "plan single use");
+        var stale = service.CreatePlan(inventory, codex, ToolAction.Update);
+        r.Packages["@openai/codex"] = "9.0.0";
+        Check(!(await service.ExecuteAsync(stale, true)).Success && r.Mutations == 1, "changed version cancels pending action");
+        r.Packages["@openai/codex"] = "1.0.0";
+        Throws<ArgumentException>(() => service.CreatePlan(inventory, codex, ToolAction.Update, "2;whoami"), "plan version injection rejected");
+        Throws<InvalidOperationException>(() => service.CreatePlan(inventory, codex, ToolAction.Uninstall, "1.0.0"), "uninstall cannot pretend version selection");
+        Throws<InvalidOperationException>(() => service.CreatePlan(inventory, codex, ToolAction.Update, scope: ToolScope.Machine), "npm no automatic elevation");
+        Throws<InvalidOperationException>(() => service.CreatePlan(inventory, codex, ToolAction.Update, preferredManager: "winget"), "update cannot switch manager");
+        Throws<InvalidOperationException>(() => service.CreatePlan(inventory, codex, ToolAction.Install), "do not install over unknown parallel origin");
+        Throws<InvalidOperationException>(() => service.CreatePlan(inventory, Tool(inventory, "goose"), ToolAction.Install), "unverified product has no placeholder action");
+        Throws<InvalidOperationException>(() => service.CreatePlan(inventory, Tool(inventory, "opencode"), ToolAction.Install), "OpenCode Windows official restriction");
+        var posix = inventory with { Target = Ssh };
+        Check(service.CreatePlan(posix, Tool(posix, "opencode"), ToolAction.Install).Commands.Single().Executable == "ssh.exe", "POSIX official package plan is real transport command");
+        var install = service.CreatePlan(inventory, Tool(inventory, "gemini"), ToolAction.Install);
+        Check(install.Summary.Contains("@google/gemini-cli@latest"), "verified absent product install command");
+        r.ManagementResult = new(1, StandardError: "secret-output-must-not-leak");
+        var failed = await service.ExecuteAsync(install, true);
+        Check(!failed.Success && !failed.Message.Contains("secret-output"), "installer output not surfaced as secrets");
+        using var cancelled = new CancellationTokenSource(); cancelled.Cancel();
+        var count = r.Calls.Count;
+        Check((await r.RunAsync(plan.Commands[0], cancelled.Token)).Cancelled && r.Calls.Count == count, "fake cancellation executes nothing");
+        Console.WriteLine("PASS: confirmation, tampering, replay, stale provenance and real command plans via fake runner");
+    }
+    private static async Task TargetsAndRegistriesAsync()
+    {
+        var r = new FakeRunner(); var registry = Registry("targets"); var service = new EnvironmentTargetService(r, registry);
+        registry.Save([Ssh]); Check(registry.Load().Single().State == EnvironmentState.Unknown, "registered endpoints load unconnected");
+        Throws<ArgumentException>(() => registry.Save([Ssh, Ssh]), "duplicate endpoints rejected");
+        Throws<ArgumentException>(() => registry.Save([Ssh with { Kind = EnvironmentTargetKind.Docker }]), "kind/channel mismatch rejected");
+        Throws<ArgumentException>(() => registry.Save([Ssh with { Address = "user:password@host" }]), "password not persisted in endpoint");
+        var wsl = new EnvironmentTarget("wsl:Fake", "Fake", EnvironmentTargetKind.Wsl, EnvironmentChannel.Wsl, EnvironmentPlatform.Posix, Instance: "Fake", State: EnvironmentState.Ready);
+        r.RunningWsl = ""; r.Calls.Clear();
+        Check((await service.CheckConnectionAsync(wsl)).State == EnvironmentState.NotRunning && r.Calls.All(c => !c.Arguments.Contains("--exec")), "stopped WSL never entered or started");
+        r.RunningWsl = "Fake\n";
+        Check((await service.CheckConnectionAsync(wsl with { State = EnvironmentState.NotRunning })).State == EnvironmentState.Ready, "manual detect can recheck previously stopped guest");
+        var container = new EnvironmentTarget("docker:abc", "Fake container", EnvironmentTargetKind.Docker, EnvironmentChannel.Container, EnvironmentPlatform.Posix, Instance: "abc", Context: "fake-context", State: EnvironmentState.Ready);
+        r.ContainerRunning = false; r.Calls.Clear();
+        Check((await service.CheckConnectionAsync(container)).State == EnvironmentState.NotRunning && r.Calls.Count == 1 && r.Calls.Single().Arguments.Contains("inspect"), "stopped container inspect only");
+        Check(r.Calls.Single().Arguments.Take(2).SequenceEqual(new[] { "--context", "fake-context" }), "container selected context retained");
+        r.ContainerRunning = true; Check((await service.CheckConnectionAsync(container)).State == EnvironmentState.Ready, "running container supports explicit guest probe");
+        r.Calls.Clear(); var discovered = await service.DiscoverAsync(includeVirtualMachines: false);
+        Check(discovered.Any(t => t.Id == "local") && discovered.Any(t => t.Id == Ssh.Id), "discovery merges local and registered");
+        Check(!r.Calls.Any(c => c.Executable.Contains("VBox") || FakeRunner.Script(c).Contains("Get-VM")), "VM host discovery opt-in");
+        Check(!r.Calls.Any(c => c.Arguments.Any(a => a is "start" or "--exec" or "exec")), "enumeration never starts or enters guest");
+        var paths = Paths("paths"); paths.Save([new("local", "venv", @"C:\project\.venv")]);
+        Check(paths.Load().Single().ToolId == "venv", "registered project venv root persists");
+        r.Calls.Clear(); await new ToolManagementService(r, service, paths).DetectAsync(EnvironmentTarget.Local);
+        var pathScript = FakeRunner.Script(r.Calls.Single(c => FakeRunner.Script(c).Contains("$items=")));
+        var encodedStart = pathScript.IndexOf("FromBase64String('", StringComparison.Ordinal) + "FromBase64String('".Length;
+        var encodedEnd = pathScript.IndexOf("'", encodedStart, StringComparison.Ordinal);
+        var known = Encoding.UTF8.GetString(Convert.FromBase64String(pathScript[encodedStart..encodedEnd]));
+        Check(known.Contains("/.venv/pyvenv.cfg") && known.Contains("/venv/pyvenv.cfg") && known.Contains("/pyvenv.cfg"), "explicit project root probes finite conventional venv paths");
+        Throws<ArgumentException>(() => paths.Save([new("local", "python", @"\\server\share\python.exe")]), "UNC path registration rejected");
+        Throws<ArgumentException>(() => paths.Save([new("local", "python", "../python")]), "relative path rejected");
+        Throws<ArgumentException>(() => paths.Save([new("local", "python", "//server/share/python.exe")]), "slash UNC path rejected");
+        Console.WriteLine("PASS: offline target discovery, state rechecks and registration boundaries");
+    }
+    private static async Task ConfigurationAsync()
+    {
+        var home = Path.Combine(_root, "home"); Directory.CreateDirectory(Path.Combine(home, ".claude"));
+        var file = Path.Combine(home, ".claude", "settings.json"); var credential = Path.Combine(home, ".claude", ".credentials.json");
+        const string original = "{\"enabled\":true,\"retries\":3,\"model\":\"private-model\",\"api_key\":\"sk-secret\",\"mcpServers\":{\"safe-server\":{\"command\":\"custom-secret-command\",\"args\":[\"--token\",\"secret-arg\"],\"env\":{\"TOKEN\":\"hidden-env\"}}},\"enabledPlugins\":{\"safe-plugin\":true}}";
+        await File.WriteAllTextAsync(file, original); await File.WriteAllTextAsync(credential, "not-even-json: credential-must-not-be-read");
+        var runner = new FakeRunner(); var configs = new AgentConfigService(runner, home);
+        var inventory = await configs.ScanAsync(EnvironmentTarget.Local); var row = inventory.Items.Single(x => x.AgentId == "claude-settings");
+        Check(row.McpServers.SequenceEqual(new[] { "safe-server" }) && row.Plugins.Contains("safe-plugin") && row.ContainsSensitiveData, "only MCP/plugin names and secret indicator");
+        Check(!JsonSerializer.Serialize(inventory).Contains("sk-secret") && inventory.Items.Single(x => x.AgentId == "claude-auth").Message.Contains("未读取"), "credentials existence only and no values in inventory");
+        var backup = Path.Combine(_root, "config-backup.json"); await configs.CreateBackupAsync([row], backup);
+        var text = await File.ReadAllTextAsync(backup);
+        Check(!new[] { "private-model", "sk-secret", "custom-secret-command", "secret-arg", "hidden-env", "credential-must-not-be-read" }.Any(text.Contains), "backup strips arbitrary string/array/env and credentials");
+        Check(text.Contains("[WINKIT_REDACTED]") && text.Contains("safe-server"), "backup explicitly preserves structure not secret values");
+        await ThrowsAsync<IOException>(() => configs.CreateBackupAsync([row], backup), "existing backup not overwritten");
+        await ThrowsAsync<InvalidOperationException>(() => configs.CreateBackupAsync([inventory.Items.Single(x => x.AgentId == "claude-auth")], Path.Combine(_root, "credential-backup.json")), "credential cache backup blocked");
+        await ThrowsAsync<InvalidDataException>(() => configs.RestoreAsync(backup, true), "restore requires preview receipt");
+        var preview = await configs.DescribeBackupAsync(backup); Check(preview.Contains(file), "restore preview names actual destination");
+        Check((await configs.RestoreAsync(backup, false)).Contains("未确认") && await File.ReadAllTextAsync(file) == original, "unconfirmed restore changes nothing");
+        var current = JsonNode.Parse(original)!; current["enabled"] = false; current["retries"] = 8; current["model"] = "new-model"; current["api_key"] = "new-secret";
+        await File.WriteAllTextAsync(file, current.ToJsonString()); await configs.RestoreAsync(backup, true);
+        var restored = JsonNode.Parse(await File.ReadAllTextAsync(file))!;
+        Check(restored["enabled"]!.GetValue<bool>() && restored["retries"]!.GetValue<int>() == 3, "typed preferences restored");
+        Check(restored["model"]!.GetValue<string>() == "new-model" && restored["api_key"]!.GetValue<string>() == "new-secret", "current string and sensitive values preserved");
+        Check(restored["mcpServers"]!["safe-server"]!["args"]![1]!.GetValue<string>() == "secret-arg", "hidden arrays preserved without positional merge");
+        await configs.DescribeBackupAsync(backup); await File.AppendAllTextAsync(backup, " ");
+        await ThrowsAsync<InvalidDataException>(() => configs.RestoreAsync(backup, true), "changed backup invalidates confirmation");
+        Throws<InvalidDataException>(() => AgentConfigService.MergeRestore(null, JsonNode.Parse("{\"command\":\"unredacted\"}")), "hand-edited unredacted backup rejected");
+        var metadata = AgentConfigService.InspectConfiguration("[mcp_servers.safe_server]\ncommand = \"secret-cmd\"\napi_key = \"secret\"");
+        Check(metadata.Mcp.Contains("safe_server") && metadata.Sensitive, "TOML metadata only");
+        await configs.ScanAsync(Ssh);
+        await ThrowsAsync<InvalidOperationException>(() => configs.CreateBackupAsync([row], Path.Combine(_root, "stale-local.json")), "remote scan invalidates stale local backup authorization");
+        Console.WriteLine("PASS: temporary-file config metadata, redaction, atomic merge and confirmation receipts");
+    }
+    private static void ViewAndLifecycle()
+    {
+        var app = new Application();
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+        app.Resources.MergedDictionaries.Add(new() { Source = new Uri("/EnvironmentProbe;component/Themes/Colors.xaml", UriKind.Relative) });
+        app.Resources.MergedDictionaries.Add(new() { Source = new Uri("/EnvironmentProbe;component/Themes/Controls.xaml", UriKind.Relative) });
+        app.Resources["BoolToVis"] = new BoolToVisibilityConverter(); Motion.SuppressForVerification = true;
+        var runner = new FakeRunner(); var busy = new List<bool>();
+        using var vm = new EnvironmentManagerViewModel(_ => { }, busy.Add, runner, Registry("vm"), Paths("vm"), Path.Combine(_root, "vmhome"));
+        Check(runner.Calls.IsEmpty && vm.Tools.Count == 0, "constructor performs no command scan");
+        vm.OnActivated(); PumpUntil(() => !vm.IsWorking);
+        Check(vm.Tools.Count >= 70 && runner.Calls.All(c => !c.Arguments.Contains("--exec") && c.Executable != "ssh.exe"), "first activation local finite path probe only");
+        Check(busy.Count == 0, "read scan does not lock global navigation");
+        vm.DeepDetectCommand.Execute(null); PumpUntil(() => !vm.IsWorking);
+        vm.SelectedTool = vm.Tools.Single(x => x.Definition.Id == "codex");
+        Check(vm.UpdateCommand.CanExecute(null), "provenance enables supported update preview");
+        vm.UpdateCommand.Execute(null); Check(vm.ExecuteCommand.CanExecute(null), "valid preview enables explicit confirm action");
+        vm.RequestedVersion = "2.0.0"; Check(!vm.ExecuteCommand.CanExecute(null), "version change invalidates preview");
+        var view = new EnvironmentManagerView { DataContext = vm, Width = 1120, Height = 700, Background = (Brush)app.Resources["Brush.Window"] };
+        var bindingErrors = new BindingErrors(); PresentationTraceSources.DataBindingSource.Listeners.Add(bindingErrors);
+        view.Measure(new Size(1120, 700)); view.Arrange(new Rect(0, 0, 1120, 700)); view.UpdateLayout();
+        var tabs = Descendants<TabControl>(view).Single();
+        foreach (var index in new[] { 0, 1, 2 }) { tabs.SelectedIndex = index; view.UpdateLayout(); Check(tabs.SelectedContent is not null, "tab content loaded with production resources"); }
+        tabs.SelectedIndex = 0; view.UpdateLayout();
+        Check(bindingErrors.Errors.Count == 0, "WPF runtime bindings resolve");
+        PresentationTraceSources.DataBindingSource.Listeners.Remove(bindingErrors);
+        var bitmap = new RenderTargetBitmap(1120, 700, 96, 96, PixelFormats.Pbgra32); bitmap.Render(view);
+        var output = Path.Combine(AppContext.BaseDirectory, "environment-view-smoke.png");
+        var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(bitmap)); using (var stream = File.Create(output)) encoder.Save(stream);
+        Console.WriteLine("WPF fake-data render: " + output);
+        runner.BlockPathProbe = true; var probeCalls = runner.Calls.Count; vm.DetectCommand.Execute(null);
+        PumpUntil(() => runner.Calls.Count >= probeCalls + 2); vm.OnDeactivated(); PumpUntil(() => !vm.IsWorking);
+        Check(runner.CancellationObserved && vm.SummaryText.Contains("取消"), "deactivation cancels active read without absence inference");
+        var before = runner.Calls.Count; vm.SelectedTarget = Ssh;
+        Check(vm.Tools.Count == 0 && runner.Calls.Count == before && !vm.ExecuteCommand.CanExecute(null), "switch target invalidates plan without auto connection");
+        vm.OnDeactivated(); vm.Dispose(); Check(!vm.CanEdit, "disposed module cannot run commands");
+        app.Shutdown(); Console.WriteLine("PASS: STA ViewModel lifecycle and three-tab production-themed WPF render");
+    }
+    private static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        { var child = VisualTreeHelper.GetChild(root, i); if (child is T value) yield return value; foreach (var nested in Descendants<T>(child)) yield return nested; }
+    }
+    private static void PumpUntil(Func<bool> done)
+    {
+        var frame = new DispatcherFrame(); var deadline = DateTime.UtcNow.AddSeconds(10);
+        var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(10) };
+        timer.Tick += (_, _) => { if (done() || DateTime.UtcNow > deadline) frame.Continue = false; };
+        timer.Start(); Dispatcher.PushFrame(frame); timer.Stop(); Check(done(), "async ViewModel finished within bound");
+    }
+    private sealed class BindingErrors : TraceListener
+    {
+        public List<string> Errors { get; } = [];
+        public override void Write(string? message) { if (!string.IsNullOrWhiteSpace(message)) Errors.Add(message); }
+        public override void WriteLine(string? message) => Write(message);
+    }
+    private sealed class FakeRunner : IEnvironmentCommandRunner
+    {
+        public ConcurrentQueue<EnvironmentCommand> Calls { get; } = new();
+        public Dictionary<string, string> Paths { get; } = new() { ["npm"] = @"C:\Fake\npm\npm.cmd", ["codex"] = @"C:\Fake\npm\codex.cmd" };
+        public Dictionary<string, string> Packages { get; } = new() { ["@openai/codex"] = "1.0.0" };
+        public string NpmPrefix { get; set; } = @"C:\Fake\npm";
+        public bool NpmSuccess { get; set; } = true;
+        public string? ProbeOutput { get; set; }
+        public bool ProbeTruncated { get; set; }
+        public string WingetOutput { get; set; } = "";
+        public string Extensions { get; set; } = "";
+        public string RunningWsl { get; set; } = "Fake\n";
+        public bool ContainerRunning { get; set; } = true;
+        public int Mutations { get; private set; }
+        public bool BlockPathProbe { get; set; }
+        public bool CancellationObserved { get; private set; }
+        public EnvironmentCommandResult ManagementResult { get; set; } = new(0);
+        public async Task<EnvironmentCommandResult> RunAsync(EnvironmentCommand command, CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return new(-1, Cancelled: true);
+            Calls.Enqueue(command); var script = Script(command); EnvironmentCommandResult result;
+            if (BlockPathProbe && script.Contains("$items="))
+            {
+                try { await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken); }
+                catch (OperationCanceledException) { CancellationObserved = true; return new(-1, Cancelled: true); }
+            }
+            if (command.Executable == "wsl.exe" && command.Arguments.Contains("--list")) result = new(0, command.Arguments.Contains("--running") ? RunningWsl : "Fake\n");
+            else if (command.Arguments.Contains("inspect")) result = new(0, ContainerRunning ? "true" : "false");
+            else if (command.Arguments.Contains("ps")) result = new(0, "{\"ID\":\"abc\",\"Names\":\"Fake container\",\"State\":\"running\"}\n");
+            else if (command.Arguments.Contains("info")) result = new(0, "linux");
+            else if (script.Contains("WINKIT_READY")) result = new(0, "WINKIT_READY");
+            else if (script.Contains("$items=")) result = new(0, ProbeOutput ?? JsonSerializer.Serialize(Paths.Select(x => new { Id = x.Key, Path = x.Value })), Truncated: ProbeTruncated);
+            else if (script.Contains("'ls' '--global'")) result = new(NpmSuccess ? 0 : 1, JsonSerializer.Serialize(new { dependencies = Packages.ToDictionary(x => x.Key, x => new { version = x.Value }) }));
+            else if (script.Contains("'prefix' '--global'")) result = new(0, NpmPrefix);
+            else if (script.Contains("'tool' 'list'")) result = new(0, "aider-chat v0.80.0\n- aider\n");
+            else if (script.Contains("'tool' 'dir' '--bin'")) result = new(0, @"C:\Fake\uvbin");
+            else if (script.Contains("'list' '--disable-interactivity'")) result = new(0, WingetOutput);
+            else if (script.Contains("'--list-extensions'")) result = new(0, Extensions);
+            else if (script.Contains("'install'") || script.Contains("'uninstall'") || script.Contains("'upgrade'")) { Mutations++; result = ManagementResult; }
+            else if (script.Contains("'--version'") || script.Contains("'-version'") || script.Contains("'version'")) result = new(0, "fixture-version");
+            else if (script.Contains("python3 -c")) result = new(0, "[]");
+            else throw new InvalidOperationException("Unexpected fake command: " + command.Preview);
+            return result;
+        }
+        public static string Script(EnvironmentCommand command, bool unwrapRemote = true)
+        {
+            var index = command.Arguments.ToList().IndexOf("-EncodedCommand");
+            var script = index >= 0 ? Encoding.Unicode.GetString(Convert.FromBase64String(command.Arguments[index + 1])) : command.Arguments.LastOrDefault() ?? "";
+            if (unwrapRemote && script.StartsWith("$ErrorActionPreference='Stop';$winKitResultCount=0;", StringComparison.Ordinal))
+            {
+                const string marker = "FromBase64String('";
+                var start = script.IndexOf(marker, StringComparison.Ordinal) + marker.Length;
+                var end = script.IndexOf("'", start, StringComparison.Ordinal);
+                return Encoding.Unicode.GetString(Convert.FromBase64String(script[start..end]));
+            }
+            return script;
+        }
+    }
+}

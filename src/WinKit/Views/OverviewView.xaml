@@ -28,6 +28,7 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
@@ -51,8 +52,50 @@
             </StackPanel>
         </Grid>
 
+        <Border Grid.Row="1" Style="{StaticResource Card}" Margin="0,0,0,12" DataContext="{Binding Diagnostics}">
+            <StackPanel>
+                <DockPanel Margin="0,0,0,8">
+                    <Button DockPanel.Dock="Right" Content="查看异常、端口与证据" Style="{StaticResource BtnPrimary}" Command="{Binding OpenDiagnosticsCommand}" />
+                    <StackPanel>
+                        <TextBlock Text="优先关注" Style="{StaticResource H2}" />
+                        <TextBlock Text="{Binding Summary}" Style="{StaticResource Muted}" Margin="0,3,0,0" />
+                        <TextBlock Text="{Binding CommitHeadroom}" Style="{StaticResource Muted}" />
+                    </StackPanel>
+                </DockPanel>
+                <ListBox ItemsSource="{Binding Alerts}" SelectedItem="{Binding SelectedAlert}" MaxHeight="192" BorderThickness="0" Background="Transparent"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="首页优先异常">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <Border BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1" Padding="6,5">
+                                <StackPanel>
+                                    <DockPanel LastChildFill="True">
+                                        <TextBlock DockPanel.Dock="Left" Text="{Binding SeverityText}" FontWeight="SemiBold" Margin="0,0,8,0">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock">
+                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding SeverityText}" Value="注意"><Setter Property="Foreground" Value="{DynamicResource Brush.Warn}"/></DataTrigger>
+                                                        <DataTrigger Binding="{Binding SeverityText}" Value="严重"><Setter Property="Foreground" Value="{DynamicResource Brush.Danger}"/></DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+                                        <TextBlock DockPanel.Dock="Right" Text="证据过期" Margin="8,0,0,0" Foreground="{DynamicResource Brush.Warn}" Visibility="{Binding IsStale, Converter={StaticResource BoolToVis}}"/>
+                                        <TextBlock DockPanel.Dock="Right" Text="已静音" Margin="8,0,0,0" Foreground="{DynamicResource Brush.TextMuted}" Visibility="{Binding IsMuted, Converter={StaticResource BoolToVis}}"/>
+                                        <TextBlock Text="{Binding Title}" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Title}"/>
+                                    </DockPanel>
+                                    <TextBlock Text="{Binding Detail}" TextWrapping="Wrap" Foreground="{DynamicResource Brush.TextMuted}" FontSize="12" />
+                                </StackPanel>
+                            </Border>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+                <TextBlock Text="{Binding Message}" Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,6,0,0" />
+            </StackPanel>
+        </Border>
+
         <!-- 关键指标：一排大数字，先看有没有问题 -->
-        <ItemsControl Grid.Row="1" ItemsSource="{Binding KeyMetrics}" Margin="0,0,0,12">
+        <ItemsControl Grid.Row="2" ItemsSource="{Binding KeyMetrics}" Margin="0,0,0,12">
             <ItemsControl.ItemsPanel>
                 <ItemsPanelTemplate>
                     <UniformGrid Columns="4" />
@@ -76,7 +119,7 @@
         </ItemsControl>
 
         <!-- 明细卡片：自适应两列（原先 Width=540 写死，924px 里只能排一列，右侧空 368px） -->
-        <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+        <ScrollViewer Grid.Row="3" VerticalScrollBarVisibility="Auto">
             <Grid>
                 <ItemsControl ItemsSource="{Binding Cards}">
                     <ItemsControl.ItemsPanel>

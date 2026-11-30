@@ -344,6 +344,12 @@
                                       Click="Density_Click" Tag="Comfortable" />
                     </StackPanel>
                     <Separator Margin="0,14,0,12" />
+                    <TextBlock Text="常驻与登录启动" Style="{StaticResource H2}" Margin="0,0,0,8" />
+                    <CheckBox x:Name="KeepInTray" Content="关闭窗口后留在托盘监测" Click="Resident_Click" Margin="0,0,0,8" />
+                    <CheckBox x:Name="StartOnLogin" Content="登录 Windows 后启动到托盘" Click="Resident_Click" Margin="0,0,0,8" />
+                    <TextBlock Text="两项默认关闭；登录启动仅登记当前用户。托盘菜单可完整退出，退出后停止监测。系统可能抑制通知，首页仍保留证据。"
+                               Style="{StaticResource Muted}" TextWrapping="Wrap" />
+                    <Separator Margin="0,14,0,12" />
                     <TextBlock Text="WinKit 更新" Style="{StaticResource H2}" Margin="0,0,0,8" />
                     <CheckBox IsChecked="{Binding Updater.AutomaticChecksEnabled, Mode=TwoWay}" Margin="0,0,0,6">
                         <TextBlock Text="自动检查正式版更新" TextWrapping="Wrap" />

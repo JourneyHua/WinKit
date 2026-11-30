@@ -11,7 +11,6 @@ public sealed class DiffViewModel : ObservableObject, IModule
 {
     private readonly DiffService _service = new();
     private readonly Action<string> _status;
-    private readonly Action<bool>? _setBusy;
     private CancellationTokenSource? _cts;
 
     private string _leftPath = "";
@@ -31,7 +30,6 @@ public sealed class DiffViewModel : ObservableObject, IModule
     public DiffViewModel(Action<string> status, Action<bool>? setBusy = null)
     {
         _status = status;
-        _setBusy = setBusy;
 
         Entries = new ObservableCollection<DiffEntry>();
         Filtered = new ObservableCollection<DiffEntry>();
@@ -118,7 +116,6 @@ public sealed class DiffViewModel : ObservableObject, IModule
             if (!Set(ref _isBusy, value)) return;
             OnPropertyChanged(nameof(CanEditInputs));
             CompareCommand.RaiseCanExecuteChanged();
-            _setBusy?.Invoke(value);
         }
     }
 

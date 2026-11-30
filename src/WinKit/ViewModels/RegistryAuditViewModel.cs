@@ -147,13 +147,26 @@ public sealed class RegistryAuditViewModel : ObservableObject, IModule
         {
             if (Set(ref _isBusy, value))
             {
-                _setBusy?.Invoke(value);
                 RefreshCommand.RaiseCanExecuteChanged();
                 ScanAllCategoriesCommand.RaiseCanExecuteChanged();
                 RemoveCommand.RaiseCanExecuteChanged();
                 RemoveAllCommand.RaiseCanExecuteChanged();
             }
         }
+    }
+
+    private async Task<T> RunGlobalWriteAsync<T>(Func<Task<T>> action)
+    {
+        _setBusy?.Invoke(true);
+        try { return await action(); }
+        finally { _setBusy?.Invoke(false); }
+    }
+
+    private async Task RunGlobalWriteAsync(Func<Task> action)
+    {
+        _setBusy?.Invoke(true);
+        try { await action(); }
+        finally { _setBusy?.Invoke(false); }
     }
 
     private async Task ScanAllCategoriesAsync()
@@ -338,7 +351,7 @@ public sealed class RegistryAuditViewModel : ObservableObject, IModule
 
             SetError("");
             _status($"正在保存快照并清理 {targets.Count} 项…");
-            var removed = await Task.Run(() => _service.RemoveBatch(targets, categoryTitle));
+            var removed = await RunGlobalWriteAsync(() => Task.Run(() => _service.RemoveBatch(targets, categoryTitle)));
             foreach (var item in targets)
             {
                 _all.Remove(item);
@@ -427,7 +440,7 @@ public sealed class RegistryAuditViewModel : ObservableObject, IModule
 
             SetError("");
             _status($"正在保存快照并清理「{item.Name}」…");
-            await Task.Run(() => _service.Remove(item));
+            await RunGlobalWriteAsync(() => Task.Run(() => _service.Remove(item)));
             _all.Remove(item);
             Items.Remove(item);
             _status($"已清理：{item.Name}");

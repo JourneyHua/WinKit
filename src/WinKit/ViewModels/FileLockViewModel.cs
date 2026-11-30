@@ -81,7 +81,6 @@ public sealed class FileLockViewModel : ObservableObject, IModule
         private set
         {
             if (!Set(ref _isBusy, value)) return;
-            _setBusy?.Invoke(value);
             UpdateCommands();
         }
     }
@@ -188,6 +187,13 @@ public sealed class FileLockViewModel : ObservableObject, IModule
         await EndProcessesAsync(targets);
     }
 
+    private async Task<T> WithGlobalBusyAsync<T>(Func<Task<T>> action)
+    {
+        _setBusy?.Invoke(true);
+        try { return await action(); }
+        finally { _setBusy?.Invoke(false); }
+    }
+
     private async Task EndProcessesAsync(IReadOnlyList<FileLocker> targets)
     {
         if (IsBusy || !HasCurrentResults || targets.Any(t => !Lockers.Contains(t) || !IsKillable(t))) return;
@@ -205,8 +211,8 @@ public sealed class FileLockViewModel : ObservableObject, IModule
         ResultText = $"正在结束 {targets.Count} 个进程…";
         try
         {
-            var results = await Task.Run(() => targets.Select(t =>
-                (t.ProcessName, Result: _service.Kill(t))).ToList());
+            var results = await WithGlobalBusyAsync(() => Task.Run(() => targets.Select(t =>
+                (t.ProcessName, Result: _service.Kill(t))).ToList()));
             var failed = results.Count(r => !r.Result.Ok);
             var outcome = failed == 0
                 ? $"结束请求已处理（{targets.Count} 个进程）"

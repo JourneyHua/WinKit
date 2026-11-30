@@ -11,6 +11,9 @@ public sealed class ProcessManagerViewModel : ObservableObject, IModule
     private readonly Action<string> _status;
     private readonly Action<bool>? _setBusy;
     private readonly List<ProcessItem> _all = new();
+    private readonly Func<MonitoringSnapshot?>? _snapshotSource;
+    private MonitoringSnapshot? _snapshot;
+    private string _monitoringSummary = "监测尚未采集；未知指标不代表正常。";
 
     private bool _isBusy;
     private string _filter = "";
@@ -18,10 +21,12 @@ public sealed class ProcessManagerViewModel : ObservableObject, IModule
     private string _errorText = "";
     private ProcessItem? _selectedItem;
 
-    public ProcessManagerViewModel(Action<string> status, Action<bool>? setBusy = null)
+    public ProcessManagerViewModel(Action<string> status, Action<bool>? setBusy = null,
+        Func<MonitoringSnapshot?>? snapshotSource = null)
     {
         _status = status;
         _setBusy = setBusy;
+        _snapshotSource = snapshotSource;
         Items = new ObservableCollection<ProcessItem>();
 
         RefreshCommand = new RelayCommand(() => _ = RefreshAsync(), () => !IsBusy);
@@ -48,7 +53,6 @@ public sealed class ProcessManagerViewModel : ObservableObject, IModule
         {
             if (Set(ref _isBusy, value))
             {
-                _setBusy?.Invoke(value);
                 OnPropertyChanged(nameof(ShowEmptyState));
                 RefreshCommand.RaiseCanExecuteChanged();
                 KillCommand.RaiseCanExecuteChanged();
@@ -71,6 +75,12 @@ public sealed class ProcessManagerViewModel : ObservableObject, IModule
     {
         get => _summary;
         private set => Set(ref _summary, value);
+    }
+
+    public string MonitoringSummaryText
+    {
+        get => _monitoringSummary;
+        private set => Set(ref _monitoringSummary, value);
     }
 
     public ProcessItem? SelectedItem
@@ -97,6 +107,82 @@ public sealed class ProcessManagerViewModel : ObservableObject, IModule
 
     public void Refresh() => _ = RefreshAsync();
 
+    /// <summary>Apply the shared monitor on the UI thread. Existing rows keep their enumerated metrics and selection.</summary>
+    public void ApplySnapshot(MonitoringSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        _snapshot = snapshot;
+        UpdateMonitoringAnnotations();
+    }
+
+    private void UpdateMonitoringAnnotations()
+    {
+        ApplyMonitoringAnnotations(_all, _snapshot);
+        var state = _snapshot?.Collectors.FirstOrDefault(c => c.Source == "Processes");
+        MonitoringSummaryText = _snapshot is null ? "监测尚未采集；未知指标不代表正常。"
+            : !_snapshot.IsMonitoringEnabled ? "持续监测已关闭；进程指标仍来自手动枚举。"
+            : state?.LastSuccessfulAt is not DateTimeOffset collected ? "进程监测尚无成功采样；无法判断异常。"
+            : $"进程监测{(state.IsStale ? "已过期" : "采样")} {collected.ToLocalTime():HH:mm:ss} · 按 PID 与启动时间关联；未见告警不代表健康。";
+    }
+
+    internal static void ApplyMonitoringAnnotations(IEnumerable<ProcessItem> items, MonitoringSnapshot? snapshot)
+    {
+        var state = snapshot?.Collectors.FirstOrDefault(c => c.Source == "Processes");
+        var samples = (snapshot?.Processes ?? Array.Empty<MonitoringProcessSample>())
+            .Where(p => p.StartTimeUtcTicks is > 0)
+            .GroupBy(p => (p.ProcessId, p.StartTimeUtcTicks))
+            .ToDictionary(g => g.Key, g => g.First());
+        var alerts = (snapshot?.Alerts ?? Array.Empty<AnomalyAlert>())
+            .Where(a => a.Source == "Processes" && a.ProcessId.HasValue && a.ProcessStartTimeUtcTicks is > 0)
+            .GroupBy(a => (a.ProcessId!.Value, a.ProcessStartTimeUtcTicks))
+            .ToDictionary(g => g.Key, g => g.OrderByDescending(a => a.Severity).ThenBy(a => a.Id, StringComparer.Ordinal).ToArray());
+        foreach (var item in items)
+        {
+            if (snapshot is null)
+            {
+                item.SetMonitoringAnnotation(new("尚未采集监测", "监测数据尚不可用；未知值不代表正常。"));
+                continue;
+            }
+            if (!snapshot.IsMonitoringEnabled)
+            {
+                item.SetMonitoringAnnotation(new("持续监测已关闭", "未执行当前异常判断；手动枚举指标不等同持续监测。", IsStale: true));
+                continue;
+            }
+            var sourceUncollected = state?.LastSuccessfulAt is null;
+            var sourceStale = sourceUncollected || state!.IsStale;
+            var prefix = sourceUncollected ? "监测尚未采集 · " : sourceStale ? "监测已过期 · " : "";
+            if (item.StartTimeUtcTicks is not > 0)
+            {
+                item.SetMonitoringAnnotation(new(prefix + "启动身份未知，未关联",
+                    "无法读取当前行的启动时间；仅 PID 相同不足以关联告警，避免 PID 复用误标。", IsStale: sourceStale));
+                continue;
+            }
+            var identity = (item.Pid, item.StartTimeUtcTicks);
+            samples.TryGetValue(identity, out var sample);
+            var matched = alerts.GetValueOrDefault(identity) ?? Array.Empty<AnomalyAlert>();
+            var stale = sourceStale || sample is null || matched.Any(a => a.IsStale);
+            var identityText = $"PID={item.Pid}; start={item.StartTimeUtcTicks}; 最近成功采样={state?.LastSuccessfulAt:O}";
+            if (matched.Length > 0)
+            {
+                var detail = identityText + "\n" + string.Join("\n\n", matched.Select(a =>
+                    $"{a.SeverityText} · {a.Title}{(a.IsStale ? "（保留的过期告警）" : "")}{(a.IsMuted ? "（通知已静音）" : "")}\n{a.Detail}\n首次 {a.FirstSeen:O} · 最近 {a.LastSeen:O}\n{string.Join("\n", a.Evidence)}"));
+                if (stale) detail = "过期或缺少当前样本，仅保留既有证据；不能据此判断当前状态。\n" + detail;
+                var text = (stale ? "过期告警 · " : "") + string.Join("；", matched.Select(a => $"{a.SeverityText} · {a.Title}：{a.Detail}"));
+                item.SetMonitoringAnnotation(new(text, detail, true, matched.Any(a => a.Severity == AnomalySeverity.Critical), stale));
+            }
+            else if (sample is null)
+                item.SetMonitoringAnnotation(new(prefix + "本进程身份尚无监测样本",
+                    identityText + "\n没有 PID 与启动时间均相同的样本；同 PID 的旧实例告警不会关联到本行。", IsStale: sourceStale));
+            else if (sourceStale)
+                item.SetMonitoringAnnotation(new(prefix + "无法判断当前异常", identityText + "\n" + state?.Error, IsStale: true));
+            else if (sample.HandleCount is null or < 0 || sample.CommitBytes is null or < 0
+                     || sample.ThreadCount is null or < 0 || sample.WorkingSetBytes is null or < 0)
+                item.SetMonitoringAnnotation(new("监测指标不全，无法完整判断", identityText + "\n部分计数不可读；未知值未按零或正常处理。"));
+            else
+                item.SetMonitoringAnnotation(new("本次未见规则告警", identityText + "\n本次未触发已配置规则；不代表进程健康，白名单和静音配置请在诊断页查看。"));
+        }
+    }
+
     private async Task RefreshAsync()
     {
         if (IsBusy) return;
@@ -121,6 +207,17 @@ public sealed class ProcessManagerViewModel : ObservableObject, IModule
 
             _all.Clear();
             _all.AddRange(items);
+            try
+            {
+                if (_snapshotSource is not null) _snapshot = _snapshotSource();
+                UpdateMonitoringAnnotations();
+            }
+            catch (Exception ex)
+            {
+                _snapshot = null;
+                UpdateMonitoringAnnotations();
+                MonitoringSummaryText = $"监测快照不可用（{ex.GetType().Name}）；无法判断异常。";
+            }
 
             ErrorText = error ?? "";
             SummaryText = ProcessService.Summarize(items);
@@ -156,6 +253,7 @@ public sealed class ProcessManagerViewModel : ObservableObject, IModule
     {
         if (IsBusy || item is null) return;
         IsBusy = true;
+        var mutationBusy = false;
 
         try
         {
@@ -169,6 +267,8 @@ public sealed class ProcessManagerViewModel : ObservableObject, IModule
 
             if (confirm != MessageBoxResult.Yes) return;
 
+            mutationBusy = true;
+            _setBusy?.Invoke(true);
             SetError("");
             _status($"正在结束「{item.Name}」（PID {item.Pid}）…");
             var (ok, message) = await Task.Run(() => _service.Kill(item, wholeTree));
@@ -190,6 +290,7 @@ public sealed class ProcessManagerViewModel : ObservableObject, IModule
         finally
         {
             IsBusy = false;
+            if (mutationBusy) _setBusy?.Invoke(false);
         }
     }
 
@@ -216,7 +317,10 @@ public sealed class ProcessManagerViewModel : ObservableObject, IModule
             描述：{item.Description}
             公司：{item.Company}
             路径：{item.ExecutablePath}
-            内存：{item.MemoryText} · 线程：{item.ThreadCount}
+            内存：{item.MemoryText} · 私有提交量：{item.CommitText} · 句柄：{item.HandleCountText} · 线程：{item.ThreadCountText}
+            指标状态：{item.MetricsStatusText}
+            监测：{item.MonitoringText}
+            监测证据：{item.MonitoringDetailText}
             启动时间：{item.StartTimeText}
             """;
 

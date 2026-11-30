@@ -9,13 +9,20 @@ namespace WinKit;
 public partial class MainWindow : Window
 {
     private readonly MainViewModel _vm;
+    private readonly bool _allowResident;
+    private TrayIconService? _tray;
+    private bool _initialized;
+    private bool _exitRequested;
 
-    public MainWindow() : this(new MainViewModel())
+    public MainWindow() : this(new MainViewModel(), enableResident: true)
     {
     }
 
-    internal MainWindow(MainViewModel viewModel)
+    internal MainWindow(MainViewModel viewModel) : this(viewModel, enableResident: false) { }
+
+    internal MainWindow(MainViewModel viewModel, bool enableResident)
     {
+        _allowResident = enableResident;
         InitializeComponent();
 
         _vm = viewModel;
@@ -23,11 +30,17 @@ public partial class MainWindow : Window
 
         Loaded += OnLoaded;
         Closing += OnClosing;
-        Closed += (_, _) => _vm.OnWindowClosed();
+        Closed += (_, _) =>
+        {
+            _vm.Diagnostics.NotificationRaised -= OnNotificationRaised;
+            _tray?.Dispose(); _tray = null;
+            _vm.OnWindowClosed();
+        };
         SourceInitialized += OnSourceInitialized;
 
         _vm.ShowSettingsRequested += ShowSettingsPopup;
-        _vm.CloseRequested += () => Dispatcher.BeginInvoke(new Action(Close));
+        _vm.CloseRequested += () => Dispatcher.BeginInvoke(new Action(RequestExit));
+        _vm.Diagnostics.NotificationRaised += OnNotificationRaised;
     }
 
     private void LayoutRoot_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -45,10 +58,62 @@ public partial class MainWindow : Window
         // 这里只放行拖放必需的消息，不整体降低窗口的消息过滤级别。
         var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
         Core.Native.AllowDragDropFromLowerIntegrity(hwnd);
+        UpdateTray();
     }
 
-    private void OnLoaded(object sender, RoutedEventArgs e)
+    internal void Start(bool residentRequested)
     {
+        if (residentRequested && _allowResident && _vm.Settings.KeepInTrayOnClose)
+        {
+            new System.Windows.Interop.WindowInteropHelper(this).EnsureHandle();
+            if (_tray?.IsRegistered == true) { InitializeOnce(); return; }
+        }
+        Show();
+    }
+
+    internal void RequestExit()
+    {
+        _exitRequested = true;
+        Close();
+    }
+
+    private bool UpdateTray()
+    {
+        if (!_allowResident || !_vm.Settings.KeepInTrayOnClose)
+        {
+            _tray?.Dispose(); _tray = null;
+            return false;
+        }
+        if (_tray?.IsRegistered == true) return true;
+        _tray?.Dispose(); _tray = null;
+        try
+        {
+            _tray = new TrayIconService(this, ShowOverview, RequestExit);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _vm.ReportHostStatus(ex.Message, isError: true);
+            return false;
+        }
+    }
+
+    private void ShowOverview()
+    {
+        _vm.NavigateTo("overview");
+        Show();
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Activate();
+    }
+
+    private void OnNotificationRaised(AnomalyAlert alert) => _tray?.Notify(alert);
+
+    private void OnLoaded(object sender, RoutedEventArgs e) => InitializeOnce();
+
+    private void InitializeOnce()
+    {
+        if (_initialized) return;
+        _initialized = true;
         ApplyWindowBounds();
         _vm.Initialize();
         if (App.RestartNotice is { } notice)
@@ -102,6 +167,15 @@ public partial class MainWindow : Window
             _vm.RequestCloseWhenIdle();
             return;
         }
+        if (!_exitRequested && !_vm.Updater.IsRestartCommitted && _allowResident &&
+            _vm.Settings.KeepInTrayOnClose && UpdateTray())
+        {
+            SaveBounds();
+            e.Cancel = true;
+            SettingsPopup.IsOpen = false;
+            Hide();
+            return;
+        }
 
         if (_vm.HasPendingPathDrafts && MessageBox.Show(this,
                 "关闭 WinKit 会丢弃尚未应用的 PATH 更改。要丢弃更改并关闭吗？\n\n选择「否」可返回检查更改。",
@@ -112,9 +186,13 @@ public partial class MainWindow : Window
             return;
         }
 
+        SaveBounds();
+    }
+
+    private void SaveBounds()
+    {
         var maximized = WindowState == WindowState.Maximized;
         var bounds = maximized ? RestoreBounds : new Rect(Left, Top, Width, Height);
-
         _vm.SaveWindowState(bounds.Width, bounds.Height, bounds.Left, bounds.Top, maximized);
     }
 
@@ -160,6 +238,43 @@ public partial class MainWindow : Window
 
         DensityCompact.IsChecked = s.Density == TableDensity.Compact;
         DensityComfortable.IsChecked = s.Density == TableDensity.Comfortable;
+        KeepInTray.IsChecked = s.KeepInTrayOnClose;
+        StartOnLogin.IsChecked = s.StartInTrayOnWindowsStartup;
+    }
+
+    private void Resident_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_allowResident) { SyncSettingsToggles(); return; }
+        var settings = _vm.Settings;
+        var keep = KeepInTray.IsChecked == true;
+        var startup = StartOnLogin.IsChecked == true;
+        if (ReferenceEquals(sender, StartOnLogin) && startup) keep = true;
+        if (ReferenceEquals(sender, KeepInTray) && !keep) startup = false;
+        var previousKeep = settings.KeepInTrayOnClose;
+        var previousStartup = settings.StartInTrayOnWindowsStartup;
+        settings.KeepInTrayOnClose = keep;
+        settings.StartInTrayOnWindowsStartup = startup;
+        if (!UiSettingsService.TrySave(settings, out var saveError))
+        {
+            settings.KeepInTrayOnClose = previousKeep;
+            settings.StartInTrayOnWindowsStartup = previousStartup;
+            _vm.ReportHostStatus(saveError, isError: true);
+            SyncSettingsToggles();
+            return;
+        }
+        if (startup != previousStartup && !ResidentSettingsService.ApplyStartup(startup, out var startupError))
+        {
+            settings.KeepInTrayOnClose = previousKeep;
+            settings.StartInTrayOnWindowsStartup = previousStartup;
+            var restored = UiSettingsService.TrySave(settings, out var rollbackError);
+            _vm.ReportHostStatus(startupError + (restored ? "；已恢复原设置" : "；" + rollbackError), isError: true);
+            SyncSettingsToggles();
+            return;
+        }
+        var registered = UpdateTray();
+        if (!keep || registered)
+            _vm.ReportHostStatus(startup ? "已启用当前用户登录后在托盘启动" : keep ? "关闭窗口后继续在托盘监测" : "已关闭托盘驻留和登录启动");
+        SyncSettingsToggles();
     }
 
     private void Theme_Click(object sender, RoutedEventArgs e)

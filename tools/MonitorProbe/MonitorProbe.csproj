@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="ExposureProbeDependencies.cs" />
+    <Compile Include="../../src/WinKit/Services/ExposureModels.cs" Link="Exposure/ExposureModels.cs" />
+    <Compile Include="../../src/WinKit/Services/ExposureSnapshotService.cs" Link="Exposure/ExposureSnapshotService.cs" />
+    <Compile Include="../../src/WinKit/Services/Monitoring/*.cs" Link="Monitoring/%(Filename)%(Extension)" />
+    <Compile Include="../../src/WinKit/Services/Anomaly/*.cs" Link="Anomaly/%(Filename)%(Extension)" />
+    <Compile Include="../../src/WinKit/Services/DiagnosticHistory/*.cs" Link="DiagnosticHistory/%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

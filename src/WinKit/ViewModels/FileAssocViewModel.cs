@@ -51,7 +51,7 @@ public sealed class FileAssocViewModel : ObservableObject, IModule
         get => _isBusy;
         private set
         {
-            if (Set(ref _isBusy, value)) _setBusy?.Invoke(value);
+            Set(ref _isBusy, value);
         }
     }
 
@@ -183,7 +183,10 @@ public sealed class FileAssocViewModel : ObservableObject, IModule
 
         try
         {
-            var removed = _service.CleanInvalid(_status);
+            _setBusy?.Invoke(true);
+            int removed;
+            try { removed = _service.CleanInvalid(_status); }
+            finally { _setBusy?.Invoke(false); }
             _status(removed == 0 ? "没有发现失效的关联" : $"已清理 {removed} 个失效关联");
             Refresh();
         }

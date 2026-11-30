@@ -59,6 +59,7 @@ internal static class Program
             // WinKit.App.OnStartup calls base first; throwing from Startup stops its remaining normal startup logic.
             app.Startup += (_, _) => throw new InvalidOperationException(StartupGuardMessage);
             WinKit.MainWindow.ApplyDensity(TableDensity.Compact);
+            // A previous non-overview page must not override the overview startup contract.
             var settings = new UiSettings
             {
                 LastModuleKey = "filelock", Theme = AppTheme.Light, Density = TableDensity.Compact,
@@ -101,10 +102,12 @@ internal static class Program
             {
                 try
                 {
-                    _phase = "startup-filelock";
+                    _phase = "startup-overview";
                     _window.Show(); // Loaded calls real MainViewModel.Initialize once.
-                    await Ready("FileLockView");
-                    Record("startup-filelock", startup, Clock.Elapsed.TotalMilliseconds, null);
+                    if (_vm.SelectedNav?.Key != "overview")
+                        throw new InvalidOperationException("Startup must select overview even when LastModuleKey is filelock.");
+                    await Ready("OverviewView");
+                    Record("startup-overview", startup, Clock.Elapsed.TotalMilliseconds, null);
                     await MeasureNavigation("apps-first", "apps", "AppManagerView");
                     await MeasureIdle("apps-first-idle", idleSeconds);
                     for (var i = 1; i <= repeats; i++)
@@ -154,7 +157,7 @@ internal static class Program
                     mvid = typeof(MainViewModel).Assembly.ManifestModule.ModuleVersionId,
                     version = typeof(MainViewModel).Assembly.GetName().Version?.ToString() },
                 method = new { realMainWindow = true, normalAppStartupPathBlocked = _startupGuardIntercepted, saveSettings = false,
-                    initialModule = "filelock", updateCommandsInvoked = false, mutationCommandsInvoked = false,
+                    initialModule = "overview", previousModule = "filelock", updateCommandsInvoked = false, mutationCommandsInvoked = false,
                     sampleIntervalMs = SampleIntervalMs, dispatcherHeartbeatMs = 50, readinessStabilityMs = 25,
                     repeats, idleSeconds, forcedGc = false,
                     note = "Process metrics and total GC allocations include the same in-process observer in before/after. Toolhelp snapshots at 1000 ms can miss shorter children. Durations include real navigation, async completion, layout, and a 25 ms stability check. selectCallMs isolates the navigation setter. No WMI polling." },

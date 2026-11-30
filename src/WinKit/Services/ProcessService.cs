@@ -1,10 +1,29 @@
+using System.ComponentModel;
 using System.Diagnostics;
 
 namespace WinKit.Services;
 
-/// <summary>进程列表里的一行。字段都是枚举时一次抓好的快照，之后不再回查——进程可能已经退出。</summary>
-public sealed class ProcessItem
+/// <summary>进程列表的一行。枚举指标保持快照；独立监测注释可更新，不重新读取进程。</summary>
+public sealed class ProcessItem : INotifyPropertyChanged
 {
+    private ProcessMonitoringAnnotation _monitoring = new("尚未采集监测", "监测数据尚不可用；未知值不代表正常。");
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+    public string MonitoringText => _monitoring.Text;
+    public string MonitoringDetailText => _monitoring.Detail;
+    public bool HasMonitoringAlert => _monitoring.HasAlert;
+    public bool HasCriticalMonitoringAlert => _monitoring.IsCritical;
+    public bool IsMonitoringStale => _monitoring.IsStale;
+
+    internal void SetMonitoringAnnotation(ProcessMonitoringAnnotation annotation)
+    {
+        if (_monitoring == annotation) return;
+        _monitoring = annotation;
+        foreach (var name in new[] { nameof(MonitoringText), nameof(MonitoringDetailText),
+                     nameof(HasMonitoringAlert), nameof(HasCriticalMonitoringAlert), nameof(IsMonitoringStale) })
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+    }
+
     public int Pid { get; init; }
     public string Name { get; init; } = "";
     public string Description { get; init; } = "";
@@ -12,10 +31,26 @@ public sealed class ProcessItem
     public string ExecutablePath { get; init; } = "";
     public long WorkingSetBytes { get; init; }
     public int ThreadCount { get; init; }
+    /// <summary>Windows process handle count; null means the protected/exited process denied this independent read.</summary>
+    public int? HandleCount { get; init; }
+    /// <summary>Private commit charge (Process.PrivateMemorySize64), not working-set RAM.</summary>
+    public long? CommitBytes { get; init; }
+    public string HandleCountText => HandleCount?.ToString("N0") ?? "不可读";
+    public string CommitText => CommitBytes is long bytes ? ThisPcService.FormatSize(bytes) : "不可读";
+    public string ReadIssuesText { get; init; } = "";
+    public bool HasReadIssues => !string.IsNullOrWhiteSpace(ReadIssuesText);
+    public string MetricsStatusText => HasReadIssues
+        ? $"部分字段不可读：{ReadIssuesText}"
+        : HandleCount is null || CommitBytes is null
+            ? "部分进程指标因权限不足或进程退出而不可读"
+            : "句柄数与私有提交量可读";
     public string StartTimeText { get; init; } = "";
     public long? StartTimeUtcTicks { get; init; }
 
-    public string MemoryText => ThisPcService.FormatSize(WorkingSetBytes);
+    public bool WorkingSetReadable { get; init; } = true;
+    public bool ThreadCountReadable { get; init; } = true;
+    public string MemoryText => WorkingSetReadable ? ThisPcService.FormatSize(WorkingSetBytes) : "不可读";
+    public string ThreadCountText => ThreadCountReadable ? ThreadCount.ToString("N0") : "不可读";
 
     /// <summary>按名字/描述/公司/路径/PID 一起做一次小写包含匹配，筛选框只写一段字符串就够用。</summary>
     public bool Matches(string keyword)
@@ -32,6 +67,9 @@ public sealed class ProcessItem
     }
 }
 
+internal sealed record ProcessMonitoringAnnotation(
+    string Text, string Detail, bool HasAlert = false, bool IsCritical = false, bool IsStale = false);
+
 /// <summary>
 /// 进程枚举与结束。
 ///
@@ -44,38 +82,56 @@ public sealed class ProcessService
     public (List<ProcessItem> Items, string? Error) Load()
     {
         var items = new List<ProcessItem>();
-        var denied = 0;
+        var unidentified = 0;
 
         foreach (var process in Process.GetProcesses())
         {
             using (process)
             {
-                try
-                {
-                    var startTime = ReadStartTime(process);
-                    items.Add(new ProcessItem
-                    {
-                        Pid = process.Id,
-                        Name = process.ProcessName,
-                        Description = ReadDescription(process),
-                        Company = ReadCompany(process),
-                        ExecutablePath = ReadPath(process),
-                        WorkingSetBytes = process.WorkingSet64,
-                        ThreadCount = process.Threads.Count,
-                        StartTimeText = startTime?.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") ?? "",
-                        StartTimeUtcTicks = startTime?.Ticks
-                    });
-                }
+                int pid;
+                try { pid = process.Id; }
                 catch (Exception)
                 {
-                    // 进程恰好在枚举途中退出，或受保护进程拒绝读取——都不是错误。
-                    denied++;
+                    // 没有 PID 就无法保留该行身份；其他字段失败则只标注缺失字段。
+                    unidentified++;
+                    continue;
                 }
+
+                var issues = new List<string>();
+                var name = TryReadString(() => process.ProcessName, $"进程 {pid}", "进程名", issues);
+                var description = TryReadString(() => process.MainModule?.FileVersionInfo.FileDescription, "", "描述", issues);
+                var company = TryReadString(() => process.MainModule?.FileVersionInfo.CompanyName, "", "公司", issues);
+                var executablePath = TryReadString(() => process.MainModule?.FileName, "", "映像路径", issues);
+                var workingSet = TryReadValue(() => process.WorkingSet64, "内存", issues);
+                var threadCount = TryReadValue(() => process.Threads.Count, "线程数", issues);
+                var handleCount = TryReadValue(() => process.HandleCount, "句柄数", issues);
+                var commitBytes = TryReadValue(() => process.PrivateMemorySize64, "私有提交量", issues);
+                var startTime = TryReadValue(() => process.StartTime.ToUniversalTime(), "启动时间", issues);
+
+                items.Add(new ProcessItem
+                {
+                    Pid = pid,
+                    Name = name,
+                    Description = description.Length > 0 ? description : name,
+                    Company = company,
+                    ExecutablePath = executablePath,
+                    WorkingSetBytes = workingSet ?? 0L,
+                    WorkingSetReadable = workingSet.HasValue,
+                    ThreadCount = threadCount ?? 0,
+                    ThreadCountReadable = threadCount.HasValue,
+                    HandleCount = handleCount,
+                    CommitBytes = commitBytes,
+                    StartTimeText = startTime?.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") ?? "",
+                    StartTimeUtcTicks = startTime?.Ticks,
+                    ReadIssuesText = string.Join("、", issues.Distinct(StringComparer.Ordinal))
+                });
             }
         }
 
         var list = items.OrderByDescending(i => i.WorkingSetBytes).ToList();
-        var error = denied > 0 ? $"有 {denied} 个进程的信息读不到（权限不足或已退出），已跳过" : null;
+        var error = unidentified > 0
+            ? $"有 {unidentified} 个进程连 PID 也无法读取，未能识别"
+            : null;
         return (list, error);
     }
 
@@ -117,55 +173,27 @@ public sealed class ProcessService
         }
     }
 
-    private static string ReadDescription(Process process)
+    internal static string TryReadString(Func<string?> read, string fallback, string field, ICollection<string> issues)
     {
-        try
-        {
-            return process.MainModule?.FileVersionInfo.FileDescription is { Length: > 0 } text
-                ? text
-                : process.ProcessName;
-        }
-        catch (Exception)
-        {
-            return "";
-        }
+        try { return read() ?? fallback; }
+        catch (Exception) { issues.Add(field); return fallback; }
     }
 
-    private static string ReadCompany(Process process)
+    internal static T? TryReadValue<T>(Func<T> read, string field, ICollection<string> issues) where T : struct
     {
-        try
-        {
-            return process.MainModule?.FileVersionInfo.CompanyName ?? "";
-        }
-        catch (Exception)
-        {
-            return "";
-        }
-    }
-
-    private static string ReadPath(Process process)
-    {
-        try
-        {
-            return process.MainModule?.FileName ?? "";
-        }
-        catch (Exception)
-        {
-            return "";
-        }
-    }
-
-    private static DateTime? ReadStartTime(Process process)
-    {
-        try { return process.StartTime.ToUniversalTime(); }
-        catch (Exception) { return null; }
+        try { return read(); }
+        catch (Exception) { issues.Add(field); return null; }
     }
 
     public static string Summarize(IReadOnlyList<ProcessItem> items)
     {
         if (items.Count == 0) return "没有进程";
 
-        var totalMemory = items.Sum(i => i.WorkingSetBytes);
-        return $"共 {items.Count} 个进程，占用内存合计 {ThisPcService.FormatSize(totalMemory)}";
+        var readable = items.Where(i => i.WorkingSetReadable && i.WorkingSetBytes >= 0).ToArray();
+        var coverage = $"工作集可读 {readable.Length}/{items.Count}（{(double)readable.Length / items.Count:P0}）";
+        if (readable.Length == 0) return $"共 {items.Count} 个进程，内存合计未知 · {coverage}";
+
+        var totalMemory = readable.Sum(i => i.WorkingSetBytes);
+        return $"共 {items.Count} 个进程，可读工作集合计 {ThisPcService.FormatSize(totalMemory)} · {coverage}（不可读项未计入）";
     }
 }

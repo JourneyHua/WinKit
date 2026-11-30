@@ -83,6 +83,7 @@ public sealed class MainViewModel : ObservableObject
     private string _statusText = "就绪";
     private readonly Dictionary<string, string> _moduleStatuses = new(StringComparer.Ordinal);
     private int _busyCount;
+    private object? _busyOwner;
     private string _feedbackMessage = "";
     private bool _feedbackIsError;
 
@@ -99,6 +100,9 @@ public sealed class MainViewModel : ObservableObject
         _settings = settings;
         _journal = journal;
         _saveSettings = saveSettings;
+        Diagnostics = new DiagnosticsViewModel(SetStatusFor("diagnostics"), NavigateTo, persist: saveSettings,
+            storageDirectory: saveSettings ? null : System.IO.Path.Combine(journal.StorageDirectory, "monitor"));
+        Diagnostics.SnapshotUpdated += OnDiagnosticsSnapshotUpdated;
         NavItems = new ObservableCollection<NavItem>
         {
             new()
@@ -109,7 +113,27 @@ public sealed class MainViewModel : ObservableObject
                 Glyph = "\uE9D9",
                 Subtitle = "一屏看清系统版本、硬件、磁盘占用、待重启与安全状态（只读）",
                 AccentBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x1F, 0x6F, 0xEB)),
-                Factory = () => new OverviewViewModel(SetStatus)
+                Factory = () => new OverviewViewModel(SetStatusFor("overview"), Diagnostics)
+            },
+            new()
+            {
+                Key = "diagnostics", Title = "异常与端口", Group = "体检与安全", Glyph = "\uE7BA",
+                Subtitle = "进程资源、进出端口、登录事件、frp 映射与本地历史证据",
+                AccentBrush = System.Windows.Media.Brushes.IndianRed, Factory = () => Diagnostics
+            },
+            new()
+            {
+                Key = "securityactions", Title = "安全处置与恢复", Group = "体检与安全", Glyph = "\uE72E",
+                Subtitle = "手动预览并执行临时封禁、指定服务处置与 frp 隧道停用，可查看恢复记录",
+                AccentBrush = System.Windows.Media.Brushes.DarkOrange,
+                Factory = () => new SecurityActionsViewModel(SetStatusFor("securityactions"), SetBusyFor("securityactions"))
+            },
+            new()
+            {
+                Key = "devtools", Title = "语言与 AI Agent", Group = "应用与驱动", Glyph = "\uE943",
+                Subtitle = "检测与管理开发语言、包管理器、AI Agent 及其 Windows / WSL / 容器 / 登记远端目标",
+                AccentBrush = System.Windows.Media.Brushes.SlateBlue,
+                Factory = () => new EnvironmentManagerViewModel(SetStatusFor("devtools"), SetBusyFor("devtools"))
             },
             new()
             {
@@ -139,7 +163,7 @@ public sealed class MainViewModel : ObservableObject
                 Glyph = "\uE8A9",
                 Subtitle = "管理左侧固定的软件节点与快速访问项",
                 AccentBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xBA, 0x75, 0x17)),
-                Factory = () => new NavPaneViewModel(_journal, SetStatusFor("nav"), SetBusy)
+                Factory = () => new NavPaneViewModel(_journal, SetStatusFor("nav"), SetBusyFor("nav"))
             },
             new()
             {
@@ -149,7 +173,7 @@ public sealed class MainViewModel : ObservableObject
                 Glyph = "\uE71D",
                 Subtitle = "卸载桌面与商店应用、winget 检测更新、常用运行库体检与常用系统工具库",
                 AccentBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x18, 0x64, 0xAB)),
-                Factory = () => new AppManagerViewModel(_journal, SetStatus, SetBusy)
+                Factory = () => new AppManagerViewModel(_journal, SetStatus, SetBusyFor("apps"))
             },
             new()
             {
@@ -159,7 +183,7 @@ public sealed class MainViewModel : ObservableObject
                 Glyph = "\uE90F",
                 Subtitle = "管理本机第三方驱动包、自动备份与卸载、检测安装官方与本地驱动更新",
                 AccentBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x0B, 0x72, 0x85)),
-                Factory = () => new DriverManagerViewModel(SetStatus, SetBusy)
+                Factory = () => new DriverManagerViewModel(SetStatus, SetBusyFor("drivers"))
             },
             new()
             {
@@ -169,7 +193,7 @@ public sealed class MainViewModel : ObservableObject
                 Glyph = "\uE7B8",
                 Subtitle = "管理开机启动项（原生无损启用/禁用）、第三方后台服务与系统计划任务",
                 AccentBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xD9, 0x48, 0x0F)),
-                Factory = () => new StartupServiceViewModel(_journal, SetStatus, SetBusy)
+                Factory = () => new StartupServiceViewModel(_journal, SetStatus, SetBusyFor("startup"))
             },
             new()
             {
@@ -179,7 +203,7 @@ public sealed class MainViewModel : ObservableObject
                 Glyph = "\uE74D",
                 Subtitle = "安全清理临时文件、系统更新缓存、崩溃转储、缩略图缓存及扫描大文件",
                 AccentBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x2B, 0x8A, 0x3E)),
-                Factory = () => new SystemCleanViewModel(SetStatus, SetBusy)
+                Factory = () => new SystemCleanViewModel(SetStatus, SetBusyFor("clean"))
             },
             new()
             {
@@ -189,7 +213,7 @@ public sealed class MainViewModel : ObservableObject
                 Glyph = "\uE713",
                 Subtitle = "Win11 体验与隐私开关、TCP/UDP 端口占用查询与网络修复、16 项深层管理面板直达",
                 AccentBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xAE, 0x3E, 0xC9)),
-                Factory = () => new SystemTweakViewModel(_journal, SetStatus, SetBusy)
+                Factory = () => new SystemTweakViewModel(_journal, SetStatus, SetBusyFor("tweaks"))
             },
             new()
             {
@@ -199,7 +223,7 @@ public sealed class MainViewModel : ObservableObject
                 Glyph = "\uE72E",
                 Subtitle = "查出是谁锁着这个文件，可直接结束占用进程（Restart Manager）",
                 AccentBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x9D, 0x5B, 0x0E)),
-                Factory = () => new FileLockViewModel(SetStatus, SetBusy)
+                Factory = () => new FileLockViewModel(SetStatus, SetBusyFor("filelock"))
             },
             new()
             {
@@ -219,7 +243,7 @@ public sealed class MainViewModel : ObservableObject
                 Glyph = "\uE777",
                 Subtitle = "查看已装补丁、暂停/恢复更新、清理下载缓存、重启更新服务",
                 AccentBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x00, 0x6B, 0x5C)),
-                Factory = () => new WindowsUpdateViewModel(_journal, SetStatus, SetBusy)
+                Factory = () => new WindowsUpdateViewModel(_journal, SetStatus, SetBusyFor("wupdate"))
             },
             new()
             {
@@ -249,7 +273,7 @@ public sealed class MainViewModel : ObservableObject
                 Glyph = "\uE8EF",
                 Subtitle = "大小 → 头部 64KB → 全文件 SHA-256 三级校验，清理一律进回收站",
                 AccentBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x8A, 0x3F, 0x8A)),
-                Factory = () => new DuplicateViewModel(SetStatus, SetBusy)
+                Factory = () => new DuplicateViewModel(SetStatus, SetBusyFor("duplicates"))
             },
             new()
             {
@@ -259,7 +283,7 @@ public sealed class MainViewModel : ObservableObject
                 Glyph = "\uE8A5",
                 Subtitle = "查看每个扩展名关联到哪个程序，一键调起系统设置或「打开方式」，清理失效关联",
                 AccentBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x1E, 0x6B, 0x52)),
-                Factory = () => new FileAssocViewModel(_journal, SetStatus, SetBusy)
+                Factory = () => new FileAssocViewModel(_journal, SetStatus, SetBusyFor("assoc"))
             },
             new()
             {
@@ -269,7 +293,7 @@ public sealed class MainViewModel : ObservableObject
                 Glyph = "\uE9D5",
                 Subtitle = "一键汇总各模块检查结果，导出 Markdown/JSON；可注册每周自动维护任务",
                 AccentBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x0E, 0x7C, 0x86)),
-                Factory = () => new ReportViewModel(SetStatusFor("report"), SetBusy)
+                Factory = () => new ReportViewModel(SetStatusFor("report"), SetBusyFor("report"))
             },
             new()
             {
@@ -289,7 +313,7 @@ public sealed class MainViewModel : ObservableObject
                 Glyph = "\uE7A7",
                 Subtitle = "创建、删除还原点，或把系统回退到某个还原点（不动个人文件）",
                 AccentBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x2B, 0x57, 0x9A)),
-                Factory = () => new SystemRestoreViewModel(SetStatus, SetBusy)
+                Factory = () => new SystemRestoreViewModel(SetStatus, SetBusyFor("restore"))
             },
             new()
             {
@@ -299,7 +323,7 @@ public sealed class MainViewModel : ObservableObject
                 Glyph = "\uE9D9",
                 Subtitle = "按内存排序看全部进程，可按名字/路径/PID 筛选，结束进程或整棵进程树",
                 AccentBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x0E, 0x6B, 0x5C)),
-                Factory = () => new ProcessManagerViewModel(SetStatus, SetBusy)
+                Factory = () => new ProcessManagerViewModel(SetStatusFor("processes"), SetBusyFor("processes"), () => Diagnostics.Snapshot)
             },
             new()
             {
@@ -329,7 +353,7 @@ public sealed class MainViewModel : ObservableObject
                 Glyph = "\uE74C",
                 Subtitle = "按分类体检，只清理可证明无效的项",
                 AccentBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x53, 0x4A, 0xB7)),
-                Factory = () => new RegistryAuditViewModel(_journal, SetStatus, SetBusy)
+                Factory = () => new RegistryAuditViewModel(_journal, SetStatus, SetBusyFor("registry"))
             },
             new()
             {
@@ -339,7 +363,7 @@ public sealed class MainViewModel : ObservableObject
                 Glyph = "\uE81C",
                 Subtitle = "查看自动快照，随时回滚",
                 AccentBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x6B, 0x6B, 0x6B)),
-                Factory = () => new BackupViewModel(_journal, SetStatus, SetBusy, () => IsGlobalBusy)
+                Factory = () => new BackupViewModel(_journal, SetStatus, SetBusyFor("backup"), () => IsGlobalBusy)
             }
         };
 
@@ -360,10 +384,10 @@ public sealed class MainViewModel : ObservableObject
             }
             UpdateUndoState();
         });
-        UndoCommand = new RelayCommand(Undo, () => _journal.CanUndo && IsNavigationEnabled);
+        UndoCommand = new RelayCommand(Undo, () => _journal.CanUndo && !IsGlobalBusy && IsNavigationEnabled);
         DismissFeedbackCommand = new RelayCommand(() => FeedbackMessage = "");
-        RestartExplorerCommand = new RelayCommand(() => _ = RestartExplorerAsync(), () => IsNavigationEnabled && ShowRestartExplorer);
-        ElevateCommand = new RelayCommand(Elevate, () => IsNavigationEnabled);
+        RestartExplorerCommand = new RelayCommand(() => _ = RestartExplorerAsync(), () => !IsGlobalBusy && IsNavigationEnabled && ShowRestartExplorer);
+        ElevateCommand = new RelayCommand(Elevate, () => !IsGlobalBusy && IsNavigationEnabled);
         CancelCloseCommand = new RelayCommand(() => IsClosePending = false);
         ToggleGroupCommand = new RelayCommand(p => ToggleGroup(p as NavGroup));
         ClearNavSearchCommand = new RelayCommand(() => NavSearchText = "", () => HasNavSearchText);
@@ -381,14 +405,22 @@ public sealed class MainViewModel : ObservableObject
         BuildGroups();
     }
 
+    public DiagnosticsViewModel Diagnostics { get; }
     public AppUpdateViewModel Updater { get; }
     private AppUpdateRestartSession? _updateRestartSession;
-    public bool IsMainContentEnabled => !IsPreparingUpdate;
+    public bool IsMainContentEnabled => !IsPreparingUpdate && (!IsGlobalBusy ||
+        ReferenceEquals(CurrentViewModel, _busyOwner) || CurrentViewModel is OverviewViewModel or DiagnosticsViewModel);
     private bool IsPreparingUpdate => Updater is { IsPreparing: true };
+
+    private void OnDiagnosticsSnapshotUpdated(MonitoringSnapshot snapshot)
+    {
+        if (NavItems.FirstOrDefault(item => item.Key == "processes")?.Instance is ProcessManagerViewModel processes)
+            processes.ApplySnapshot(snapshot);
+    }
 
     private EnvironmentViewModel CreateEnvironmentViewModel()
     {
-        var environment = new EnvironmentViewModel(_journal, SetStatus, SetBusy);
+        var environment = new EnvironmentViewModel(_journal, SetStatus, SetBusyFor("env"));
         environment.PropertyChanged += (_, args) =>
         {
             if (args.PropertyName == nameof(EnvironmentViewModel.HasPendingPathDrafts)) Updater.NotifyHostStateChanged();
@@ -441,6 +473,8 @@ public sealed class MainViewModel : ObservableObject
             if (item.Instance is IModuleActivation activation) activation.OnDeactivated();
             if (item.Instance is IDisposable disposable) disposable.Dispose();
         }
+        Diagnostics.SnapshotUpdated -= OnDiagnosticsSnapshotUpdated;
+        Diagnostics.Dispose();
         Updater.Dispose();
         if (_updateRestartSession is not null) _ = DisposeUpdateSessionAsync(_updateRestartSession);
     }
@@ -604,7 +638,7 @@ public sealed class MainViewModel : ObservableObject
     public object? CurrentViewModel
     {
         get => _currentViewModel;
-        private set => Set(ref _currentViewModel, value);
+        private set { if (Set(ref _currentViewModel, value)) OnPropertyChanged(nameof(IsMainContentEnabled)); }
     }
 
     public string CurrentTitle => SelectedNav?.Title ?? "";
@@ -661,9 +695,10 @@ public sealed class MainViewModel : ObservableObject
 
     public bool IsGlobalBusy => _busyCount > 0 || _journal.IsOperationActive;
 
-    public bool IsNavigationEnabled => !IsGlobalBusy && !IsPreparingUpdate;
+    // 读取或后台操作不应困住用户。实际改动由各模块/Journal串行保护，更新提交阶段才冻结导航。
+    public bool IsNavigationEnabled => !IsPreparingUpdate;
 
-    public string NavigationHint => !IsNavigationEnabled ? "正在完成当前操作，完成后可切换模块" : "打开此模块";
+    public string NavigationHint => IsPreparingUpdate ? "正在准备更新重启" : "打开此模块";
 
     public string VersionText
     {
@@ -688,8 +723,8 @@ public sealed class MainViewModel : ObservableObject
 
     public void Initialize()
     {
-        // 恢复上次停留的模块（找不到就回第一个）
-        var target = NavItems.FirstOrDefault(i => i.Key == _settings.LastModuleKey) ?? NavItems[0];
+        // 每次启动先展示概览，避免恢复到耗时或故障模块。
+        var target = NavItems.First(i => i.Key == "overview");
         RestoreGroupState(target);
 
         if (SelectedNav is null) SelectedNav = target;
@@ -699,7 +734,7 @@ public sealed class MainViewModel : ObservableObject
         var lastOutcome = MaintenanceService.LastOutcomeText();
         if (lastOutcome.Contains("失败", StringComparison.Ordinal))
             StatusText = $"上次定期维护未成功（{lastOutcome}），详见「体检与维护」页";
-        if (_saveSettings) Updater.StartAutomaticChecks();
+        if (_saveSettings) { Diagnostics.Start(); Updater.StartAutomaticChecks(); }
     }
 
     /// <summary>供窗口关闭时写回窗口位置与大小。</summary>
@@ -713,7 +748,20 @@ public sealed class MainViewModel : ObservableObject
         SaveSettings();
     }
 
+    public void NavigateTo(string key)
+    {
+        if (NavItems.FirstOrDefault(item => item.Key == key) is { } nav)
+        { NavSearchText = ""; SelectedNav = nav; }
+    }
+
     public UiSettings Settings => _settings;
+
+    public void ReportHostStatus(string message, bool isError = false)
+    {
+        StatusText = message;
+        FeedbackMessage = message;
+        FeedbackIsError = isError;
+    }
 
     private void SaveSettings()
     {
@@ -766,14 +814,26 @@ public sealed class MainViewModel : ObservableObject
         UpdateUndoState();
     });
 
-    private void SetBusy(bool busy) => OnUi(() =>
+    private void SetBusy(bool busy) => OnUi(() => SetBusyCoreOnUi(busy, CurrentViewModel));
+
+    private Action<bool> SetBusyFor(string moduleKey) => busy => OnUi(() =>
     {
-        _busyCount = Math.Max(0, _busyCount + (busy ? 1 : -1));
-        UpdateOperationState();
+        var owner = NavItems.FirstOrDefault(item => item.Key == moduleKey)?.Instance ?? CurrentViewModel;
+        SetBusyCoreOnUi(busy, owner);
     });
+
+    private void SetBusyCoreOnUi(bool busy, object? owner)
+    {
+        if (busy && _busyCount == 0) _busyOwner = owner;
+        _busyCount = Math.Max(0, _busyCount + (busy ? 1 : -1));
+        if (!IsGlobalBusy) _busyOwner = null;
+        UpdateOperationState();
+    }
 
     private void UpdateOperationState()
     {
+        if (_journal.IsOperationActive && _busyOwner is null) _busyOwner = CurrentViewModel;
+        if (!IsGlobalBusy) _busyOwner = null;
         OnPropertyChanged(nameof(IsGlobalBusy));
         OnPropertyChanged(nameof(IsNavigationEnabled));
         OnPropertyChanged(nameof(NavigationHint));
@@ -795,7 +855,7 @@ public sealed class MainViewModel : ObservableObject
 
     private void RefreshCurrentModuleIfNeeded()
     {
-        if (IsGlobalBusy || SelectedNav is not { WarmedUp: false, Instance: IModule module } item) return;
+        if (IsPreparingUpdate || SelectedNav is not { WarmedUp: false, Instance: IModule module } item) return;
         item.WarmedUp = true;
         module.Refresh();
     }
@@ -810,7 +870,7 @@ public sealed class MainViewModel : ObservableObject
             return;
         }
 
-        if (Native.RestartAsAdmin()) Application.Current.Shutdown();
+        if (Native.RestartAsAdmin()) CloseRequested?.Invoke();
         else
         {
             FeedbackIsError = true;

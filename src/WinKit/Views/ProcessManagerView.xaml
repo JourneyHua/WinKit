@@ -16,8 +16,11 @@
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
 
-            <TextBlock Grid.Column="0" Text="{Binding SummaryText}" Style="{StaticResource Muted}"
-                       VerticalAlignment="Center" />
+            <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                <TextBlock Text="{Binding SummaryText}" Style="{StaticResource Muted}" TextWrapping="Wrap" />
+                <TextBlock Text="{Binding MonitoringSummaryText}" Style="{StaticResource Muted}"
+                           Margin="0,4,0,0" TextWrapping="Wrap" />
+            </StackPanel>
             <TextBlock Grid.Column="1" Text="{Binding ErrorText}" Style="{StaticResource Muted}"
                        Foreground="{DynamicResource Brush.Danger}" VerticalAlignment="Center"
                        MaxWidth="420" TextWrapping="Wrap"
@@ -76,10 +79,60 @@
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
-                        <DataGridTemplateColumn Header="线程" Width="64" SortMemberPath="ThreadCount">
+                        <DataGridTemplateColumn Header="句柄" Width="84" SortMemberPath="HandleCount">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
-                                    <TextBlock Text="{Binding ThreadCount}" Style="{StaticResource CellMuted}" />
+                                    <TextBlock Text="{Binding HandleCountText}" Style="{StaticResource CellMuted}"
+                                               ToolTip="{Binding MetricsStatusText}" />
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+                        <DataGridTemplateColumn Header="私有提交量" Width="100" SortMemberPath="CommitBytes">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding CommitText}" Style="{StaticResource CellMuted}"
+                                               ToolTip="{Binding MetricsStatusText}" />
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+                        <DataGridTemplateColumn Header="指标状态" Width="150" SortMemberPath="ReadIssuesText">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding MetricsStatusText}" Style="{StaticResource CellMuted}"
+                                               ToolTip="{Binding MetricsStatusText}" />
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+                        <DataGridTemplateColumn Header="监测异常 / 趋势" Width="260" SortMemberPath="MonitoringText">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding MonitoringText}" TextTrimming="CharacterEllipsis">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock" BasedOn="{StaticResource CellMuted}">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding HasMonitoringAlert}" Value="True">
+                                                        <Setter Property="Foreground" Value="{DynamicResource Brush.Warn}" />
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding HasCriticalMonitoringAlert}" Value="True">
+                                                        <Setter Property="Foreground" Value="{DynamicResource Brush.Danger}" />
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding IsMonitoringStale}" Value="True">
+                                                        <Setter Property="FontStyle" Value="Italic" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                        <TextBlock.ToolTip>
+                                            <TextBlock Text="{Binding MonitoringDetailText}" MaxWidth="640" TextWrapping="Wrap" />
+                                        </TextBlock.ToolTip>
+                                    </TextBlock>
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+                        <DataGridTemplateColumn Header="线程" Width="76" SortMemberPath="ThreadCount">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding ThreadCountText}" Style="{StaticResource CellMuted}" />
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
@@ -119,7 +172,7 @@
                 <TextBlock Grid.Row="1" Style="{StaticResource EmptyState}"
                            Visibility="{Binding ShowEmptyState, Converter={StaticResource BoolToVis}}">
                     还没有进程数据。<LineBreak />
-                    点「刷新」枚举一次；WinKit 只做「看 + 结束」，不做句柄与模块级分析。
+                    点「刷新」枚举一次；显示句柄计数、工作集和私有提交量。不可读字段会单独标注。
                 </TextBlock>
 
                 <Border Grid.Row="1" Style="{StaticResource BusyOverlay}"

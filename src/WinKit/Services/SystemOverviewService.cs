@@ -40,6 +40,51 @@ public sealed class SystemOverviewService
     private const string CpuKey = @"HARDWARE\DESCRIPTION\System\CentralProcessor\0";
     private const string DisplayClass = @"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
 
+    private static readonly SemaphoreSlim LoadGate = new(1, 1);
+    private static readonly TimeSpan LoadTimeout = TimeSpan.FromSeconds(8);
+    private readonly object _snapshotGate = new();
+    private List<OverviewCard>? _lastGoodSnapshot;
+
+    public async Task<List<OverviewCard>> LoadBoundedAsync(CancellationToken cancellationToken = default)
+    {
+        if (!await LoadGate.WaitAsync(TimeSpan.FromMilliseconds(100), cancellationToken).ConfigureAwait(false))
+            return StaleSnapshot("上一次静态采集仍在运行；保留上次成功概览，避免重复堆积采集任务。");
+
+        var pending = Task.Run(() =>
+        {
+            try
+            {
+                var loaded = Load();
+                lock (_snapshotGate) _lastGoodSnapshot = loaded;
+                return loaded;
+            }
+            finally { LoadGate.Release(); }
+        }, CancellationToken.None);
+
+        _ = pending.ContinueWith(t => _ = t.Exception, CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+
+        try { return await pending.WaitAsync(LoadTimeout, cancellationToken).ConfigureAwait(false); }
+        catch (TimeoutException) { return StaleSnapshot("静态采集超过 8 秒；当前显示上次成功数据并标注过期，不阻塞导航。后台读取完成后才允许下一次静态采集。"); }
+    }
+
+    private List<OverviewCard> StaleSnapshot(string detail)
+    {
+        List<OverviewCard>? previous;
+        lock (_snapshotGate) previous = _lastGoodSnapshot;
+        var result = previous is null
+            ? new List<OverviewCard>()
+            : previous.Select(card => new OverviewCard { Title = card.Title, Subtitle = card.Subtitle, Items = card.Items }).ToList();
+        result.Add(new OverviewCard
+        {
+            Title = "采集状态",
+            Subtitle = "此结果不代表检查正常",
+            Items = new[] { new OverviewItem { Label = "静态概览", Value = previous is null ? "尚无成功快照" : "显示上次成功数据（已过期）", Detail = detail, Level = "warn" } }
+        });
+        return result;
+    }
+
     public List<OverviewCard> Load()
     {
         return new List<OverviewCard>

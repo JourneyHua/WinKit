@@ -6,16 +6,20 @@ using WinKit.Services;
 
 namespace WinKit.ViewModels;
 
-public sealed class OverviewViewModel : ObservableObject, IModule
+public sealed class OverviewViewModel : ObservableObject, IModule, IDisposable
 {
     private readonly SystemOverviewService _service = new();
     private readonly Action<string> _status;
     private bool _isLoading;
-    private string _summary = "";
+    private string _summary = "尚未读取系统静态信息";
+    private readonly CancellationTokenSource _lifetime = new();
+    private bool _disposed;
+    public DiagnosticsViewModel? Diagnostics { get; }
 
-    public OverviewViewModel(Action<string> status)
+    public OverviewViewModel(Action<string> status, DiagnosticsViewModel? diagnostics = null)
     {
         _status = status;
+        Diagnostics = diagnostics;
         Cards = new ObservableCollection<OverviewCard>();
         RefreshCommand = new RelayCommand(() => _ = RefreshAsync());
         CopyCommand = new RelayCommand(p => Copy(p as OverviewItem));
@@ -51,12 +55,13 @@ public sealed class OverviewViewModel : ObservableObject, IModule
 
     private async Task RefreshAsync()
     {
-        if (IsLoading) return;
+        if (IsLoading || _disposed) return;
         IsLoading = true;
 
         try
         {
-            var cards = await Task.Run(() => _service.Load());
+            var cards = await _service.LoadBoundedAsync(_lifetime.Token);
+            if (_disposed) return;
 
             Cards.Clear();
             foreach (var card in cards) Cards.Add(card);
@@ -81,12 +86,14 @@ public sealed class OverviewViewModel : ObservableObject, IModule
 
             var warnings = cards.SelectMany(c => c.Items).Count(i => i.Level is "warn" or "bad");
             SummaryText = warnings == 0
-                ? "全部检查项正常"
+                ? "已读取的静态检查未发现警告；实时异常以监测区为准"
                 : $"{warnings} 项需要留意（标黄/标红）";
             _status("系统概览已刷新");
         }
+        catch (OperationCanceledException) { }
         catch (Exception ex)
         {
+            SummaryText = "静态信息未完整读取，现有内容可能过期";
             _status($"读取系统信息失败：{ex.Message}");
         }
         finally
@@ -94,6 +101,8 @@ public sealed class OverviewViewModel : ObservableObject, IModule
             IsLoading = false;
         }
     }
+
+    public void Dispose() { if (_disposed) return; _disposed = true; _lifetime.Cancel(); }
 
     private void Copy(OverviewItem? item)
     {

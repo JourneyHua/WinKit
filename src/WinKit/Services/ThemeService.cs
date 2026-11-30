@@ -32,6 +32,12 @@ public sealed class UiSettings
     public double WindowTop { get; set; } = double.NaN;
     public bool WindowMaximized { get; set; }
 
+    /// <summary>关闭主窗口时留在通知区域；默认关闭。</summary>
+    public bool KeepInTrayOnClose { get; set; }
+
+    /// <summary>用户选择的登录启动；仅与托盘驻留配合，默认关闭。</summary>
+    public bool StartInTrayOnWindowsStartup { get; set; }
+
     public string LastModuleKey { get; set; } = "overview";
 
     /// <summary>被用户折叠的分组名；不在列表里 = 展开。</summary>
@@ -46,6 +52,7 @@ public static class UiSettingsService
     private static readonly JsonSerializerOptions Options = new()
     {
         WriteIndented = true,
+        NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals,
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
@@ -70,16 +77,31 @@ public static class UiSettingsService
         }
     }
 
-    public static void Save(UiSettings settings)
+    public static void Save(UiSettings settings) => TrySave(settings, out _);
+
+    public static bool TrySave(UiSettings settings, out string error, string? filePath = null)
     {
+        string? temporary = null;
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(settings, Options));
+            var path = filePath ?? FilePath;
+            var json = JsonSerializer.Serialize(settings, Options);
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+            temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            File.WriteAllText(temporary, json);
+            File.Move(temporary, path, overwrite: true);
+            error = "";
+            return true;
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            // 保存失败不影响使用
+            error = $"无法保存界面设置：{ex.Message}";
+            return false;
+        }
+        finally
+        {
+            if (temporary is not null)
+                try { File.Delete(temporary); } catch (Exception) { }
         }
     }
 }

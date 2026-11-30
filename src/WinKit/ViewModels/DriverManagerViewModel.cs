@@ -133,7 +133,6 @@ public sealed class DriverManagerViewModel : ObservableObject, IModule
         private set
         {
             if (!Set(ref _isBusy, value)) return;
-            _setBusy?.Invoke(value);
             CommandManager.InvalidateRequerySuggested();
         }
     }
@@ -179,7 +178,17 @@ public sealed class DriverManagerViewModel : ObservableObject, IModule
             OperationText = "";
             SetError($"操作未完成：{ex.Message}");
         }
-        finally { IsBusy = false; }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    private async Task<T> RunGlobalWriteAsync<T>(Func<Task<T>> action)
+    {
+        _setBusy?.Invoke(true);
+        try { return await action(); }
+        finally { _setBusy?.Invoke(false); }
     }
 
     private int _backupCount;
@@ -334,7 +343,7 @@ public sealed class DriverManagerViewModel : ObservableObject, IModule
         }
 
         Report($"备份已保存，正在卸载 {driver.DisplayTitle}…");
-        var (ok, inUse, message) = await _service.UninstallDriverAsync(driver);
+        var (ok, inUse, message) = await RunGlobalWriteAsync(() => _service.UninstallDriverAsync(driver));
         await LoadAsync();
         if (ok)
         {
@@ -399,7 +408,7 @@ public sealed class DriverManagerViewModel : ObservableObject, IModule
             "安装驱动更新", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel) != MessageBoxResult.OK) return;
 
         Report("正在下载并安装驱动更新…");
-        var result = await _service.InstallWindowsDriverUpdatesAsync(items, _status);
+        var result = await RunGlobalWriteAsync(() => _service.InstallWindowsDriverUpdatesAsync(items, _status));
         if (result.RebootRequired) WindowsUpdateRebootRequired = true;
 
         var installed = result.Installed.ToHashSet();
@@ -460,7 +469,7 @@ public sealed class DriverManagerViewModel : ObservableObject, IModule
     private async Task InstallDriverPackageAsync(string path, string title)
     {
         Report($"正在安装驱动包：{title}…");
-        var (ok, message) = await _service.InstallInfAsync(path);
+        var (ok, message) = await RunGlobalWriteAsync(() => _service.InstallInfAsync(path));
         await LoadAsync();
         if (ok) Report($"Windows 已处理驱动包「{title}」。可在设备管理器查看当前使用的驱动。");
         else
@@ -474,7 +483,7 @@ public sealed class DriverManagerViewModel : ObservableObject, IModule
     {
         if (Native.RequireAdmin("扫描硬件改动") is { } adminNeeded) { SetError(adminNeeded); return; }
         Report("正在扫描硬件改动…");
-        var (ok, message) = await _service.ScanHardwareChangesAsync();
+        var (ok, message) = await RunGlobalWriteAsync(() => _service.ScanHardwareChangesAsync());
         if (ok) await LoadAsync();
         else SetError(message);
         Report(ok ? "硬件扫描已完成。" : "未能完成硬件扫描。");

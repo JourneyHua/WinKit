@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/WinKit/Services/Exposure*.cs" Link="Services/%(Filename)%(Extension)" />
+    <Compile Include="../../src/WinKit/Services/NetworkConnection*.cs" Link="Services/%(Filename)%(Extension)" />
+    <Compile Include="../../src/WinKit/Services/Login*.cs" Link="Services/%(Filename)%(Extension)" />
+    <Compile Include="../../src/WinKit/Services/Frp*.cs" Link="Services/%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

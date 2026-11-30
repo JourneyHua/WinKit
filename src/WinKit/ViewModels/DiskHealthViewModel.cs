@@ -9,7 +9,6 @@ public sealed class DiskHealthViewModel : ObservableObject, IModule
 {
     private readonly DiskHealthService _service = new();
     private readonly Action<string> _status;
-    private readonly Action<bool>? _setBusy;
     private bool _isBusy;
     private string _summary = "";
     private string _errorText = "";
@@ -17,7 +16,6 @@ public sealed class DiskHealthViewModel : ObservableObject, IModule
     public DiskHealthViewModel(Action<string> status, Action<bool>? setBusy = null)
     {
         _status = status;
-        _setBusy = setBusy;
         Disks = new ObservableCollection<DiskHealthItem>();
         Volumes = new ObservableCollection<VolumeHealthItem>();
 
@@ -36,7 +34,7 @@ public sealed class DiskHealthViewModel : ObservableObject, IModule
         get => _isBusy;
         private set
         {
-            if (Set(ref _isBusy, value)) _setBusy?.Invoke(value);
+            Set(ref _isBusy, value);
         }
     }
 

@@ -1,0 +1,122 @@
+<UserControl x:Class="WinKit.Views.EnvironmentManagerView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             FontFamily="Microsoft YaHei UI, Segoe UI">
+    <Grid Margin="24,16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+        <Border Style="{StaticResource ErrorBar}" Visibility="{Binding HasError, Converter={StaticResource BoolToVis}}" Margin="0,0,0,8">
+            <TextBlock Text="{Binding ErrorText}" Style="{StaticResource ErrorText}" AutomationProperties.LiveSetting="Polite"/>
+        </Border>
+        <StackPanel Grid.Row="1">
+            <WrapPanel>
+                <ComboBox ItemsSource="{Binding Targets}" SelectedItem="{Binding SelectedTarget}" DisplayMemberPath="DisplayName"
+                          MinWidth="230" MaxWidth="430" Margin="0,0,8,8" IsEnabled="{Binding CanEdit}" AutomationProperties.Name="环境目标"/>
+                <Button Content="枚举目标" Command="{Binding DiscoverCommand}" Style="{StaticResource BtnSmall}" Margin="0,0,8,8"/>
+                <Button Content="路径初检" Command="{Binding DetectCommand}" Style="{StaticResource BtnSmall}" Margin="0,0,8,8"/>
+                <Button Content="深度检测" Command="{Binding DeepDetectCommand}" Style="{StaticResource BtnPrimary}" Margin="0,0,8,8" ToolTip="主动执行版本命令、管理器清单和默认 VS Code 扩展查询；可能访问管理器源"/>
+                <Button Content="取消" Command="{Binding CancelCommand}" Style="{StaticResource BtnSmall}" Margin="0,0,8,8"/>
+            </WrapPanel>
+            <TextBlock Text="{Binding TargetMessage}" Style="{StaticResource Muted}" TextWrapping="Wrap"/>
+        </StackPanel>
+        <TextBlock Grid.Row="2" Text="{Binding SummaryText}" Style="{StaticResource Muted}" Margin="0,6,0,10" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+        <TabControl Grid.Row="3">
+            <TabItem Header="语言、工具链与 AI Agent">
+                <Grid Margin="0,10,0,0">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="1.1*"/><ColumnDefinition Width="1*"/></Grid.ColumnDefinitions>
+                    <Grid Margin="0,0,12,0">
+                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                        <TextBox Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource SearchBox}" Margin="0,0,0,8" ToolTip="搜索工具名、分组、ID 或来源" AutomationProperties.Name="搜索工具"/>
+                        <DataGrid Grid.Row="1" ItemsSource="{Binding ToolView}" SelectedItem="{Binding SelectedTool}" Style="{StaticResource Grid}"
+                                  IsReadOnly="True" AutoGenerateColumns="False" IsEnabled="{Binding CanEdit}" SelectionMode="Single">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="产品" Binding="{Binding Name}" ElementStyle="{StaticResource CellText}" Width="1.3*" MinWidth="125"/>
+                                <DataGridTextColumn Header="状态" Binding="{Binding StatusText}" ElementStyle="{StaticResource CellText}" Width="*" MinWidth="90"/>
+                                <DataGridTextColumn Header="版本" Binding="{Binding Version}" ElementStyle="{StaticResource CellText}" Width="*" MinWidth="70"/>
+                                <DataGridTextColumn Header="来源" Binding="{Binding SourceText}" ElementStyle="{StaticResource CellText}" Width="*" MinWidth="90"/>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </Grid>
+                    <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto">
+                        <StackPanel>
+                            <TextBlock Text="{Binding SelectedTool.Name}" Style="{StaticResource H2}"/>
+                            <TextBlock Text="{Binding SelectedTool.Detail}" TextWrapping="Wrap" Foreground="{DynamicResource Brush.Text}" Margin="0,6,0,8"/>
+                            <TextBlock Text="{Binding SelectedTool.SupportText}" TextWrapping="Wrap" Style="{StaticResource Muted}" Margin="0,0,0,12"/>
+                            <TextBlock Text="版本与作用域" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}"/>
+                            <WrapPanel Margin="0,6,0,4" IsEnabled="{Binding CanEdit}">
+                                <TextBox Text="{Binding RequestedVersion, UpdateSourceTrigger=PropertyChanged}" Width="160" Margin="0,0,8,6" ToolTip="留空使用管理器默认；卸载需留空；仅明确版本/标签" AutomationProperties.Name="请求版本，留空使用默认"/>
+                                <ComboBox ItemsSource="{Binding Scopes}" SelectedItem="{Binding Scope}" Width="105" Margin="0,0,8,6" AutomationProperties.Name="用户或机器作用域"/>
+                                <Button Content="查询可用版本" Command="{Binding VersionsCommand}" Style="{StaticResource BtnSmall}" Margin="0,0,0,6" ToolTip="主动联网读取来源版本列表"/>
+                            </WrapPanel>
+                            <TextBlock Text="{Binding VersionsText}" TextWrapping="Wrap" Style="{StaticResource Muted}" MaxHeight="150"/>
+                            <WrapPanel Margin="0,8,0,8">
+                                <Button Content="预览安装" Command="{Binding InstallCommand}" Style="{StaticResource BtnSmall}" Margin="0,0,8,6"/>
+                                <Button Content="预览更新" Command="{Binding UpdateCommand}" Style="{StaticResource BtnSmall}" Margin="0,0,8,6"/>
+                                <Button Content="预览卸载" Command="{Binding UninstallCommand}" Style="{StaticResource BtnSmall}" Margin="0,0,8,6"/>
+                            </WrapPanel>
+                            <TextBox Text="{Binding PlanText, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" MinHeight="150" MaxHeight="320" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="变更计划及实际命令"/>
+                            <Button Content="确认执行计划…" Command="{Binding ExecuteCommand}" Style="{StaticResource BtnPrimary}" HorizontalAlignment="Left" Margin="0,8,0,10"/>
+                            <TextBlock Text="来源未确认、未核验的包或平台不支持时仅检测。更新/卸载使用原管理器。不会自动提权、安装管理器、清除凭据或其他版本；安装器自身可能修改 PATH/依赖。" TextWrapping="Wrap" Style="{StaticResource Muted}"/>
+                            <Expander Header="登记选中工具路径 / 项目 venv" Margin="0,12,0,0" IsEnabled="{Binding CanEdit}">
+                                <StackPanel Margin="0,8,0,0">
+                                    <TextBlock Text="填写目标系统绝对路径。选中 venv 时填项目或虚拟环境根目录，仅检查根目录及 .venv/venv 子目录的 pyvenv.cfg。不会递归磁盘。登记路径属于选中目标。" TextWrapping="Wrap" Style="{StaticResource Muted}"/>
+                                    <TextBox Text="{Binding RegisteredPath, UpdateSourceTrigger=PropertyChanged}" Margin="0,8,0,8" AutomationProperties.Name="工具可执行文件或项目根目录路径"/>
+                                    <Button Content="保存路径登记" Command="{Binding RegisterPathCommand}" Style="{StaticResource BtnSmall}" HorizontalAlignment="Left"/>
+                                </StackPanel>
+                            </Expander>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
+            </TabItem>
+            <TabItem Header="目标与客体通道">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="12" MaxWidth="900" HorizontalAlignment="Left">
+                        <TextBlock Text="登记已有环境" Style="{StaticResource H2}"/>
+                        <TextBlock Text="VM 宿主清单不代表客体软件。Hyper-V / VMware / VirtualBox 需登记已运行客体的 SSH 或 WinRM。使用现有认证与严格 SSH 主机密钥检查；本模块不保存密码、不自动启动 WSL/VM/容器。" TextWrapping="Wrap" Style="{StaticResource Muted}" Margin="0,6,0,14"/>
+                        <CheckBox Content="主动枚举时也查询 VM 宿主（Get-VM / VBoxManage / vmrun）" IsChecked="{Binding IncludeVirtualMachines}" IsEnabled="{Binding CanEdit}" Margin="0,0,0,12"/>
+                        <Grid IsEnabled="{Binding CanEdit}">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="140"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                            <TextBlock Text="名称" VerticalAlignment="Center"/><TextBox Grid.Column="1" Text="{Binding RegisteredName}" Margin="0,0,0,8" MinWidth="350" AutomationProperties.Name="目标名称"/>
+                            <TextBlock Grid.Row="1" Text="环境类型" VerticalAlignment="Center"/><ComboBox Grid.Row="1" Grid.Column="1" ItemsSource="{Binding RegistrationKinds}" SelectedItem="{Binding RegisteredKind}" Margin="0,0,0,8" AutomationProperties.Name="环境类型"/>
+                            <TextBlock Grid.Row="2" Text="客体通道 / 平台" VerticalAlignment="Center"/>
+                            <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Margin="0,0,0,8">
+                                <ComboBox ItemsSource="{Binding RegistrationChannels}" SelectedItem="{Binding RegisteredChannel}" Width="160" Margin="0,0,8,0" AutomationProperties.Name="客体通道"/>
+                                <ComboBox ItemsSource="{Binding Platforms}" SelectedItem="{Binding RegisteredPlatform}" Width="160" AutomationProperties.Name="客体操作系统"/>
+                            </StackPanel>
+                            <TextBlock Grid.Row="3" Text="SSH 别名 / WinRM 主机" VerticalAlignment="Center"/><TextBox Grid.Row="3" Grid.Column="1" Text="{Binding RegisteredAddress}" Margin="0,0,0,8" AutomationProperties.Name="已有认证的主机名或 SSH 别名"/>
+                            <TextBlock Grid.Row="4" Text="WSL 发行版 / 容器 ID" VerticalAlignment="Center"/><TextBox Grid.Row="4" Grid.Column="1" Text="{Binding RegisteredInstance}" Margin="0,0,0,8" AutomationProperties.Name="发行版名或容器 ID"/>
+                            <TextBlock Grid.Row="5" Text="容器 context / connection" VerticalAlignment="Center"/><TextBox Grid.Row="5" Grid.Column="1" Text="{Binding RegisteredContext}" Margin="0,0,0,8" AutomationProperties.Name="Docker context 或 Podman connection"/>
+                            <WrapPanel Grid.Row="6" Grid.Column="1">
+                                <Button Content="保存目标（不连接）" Command="{Binding RegisterTargetCommand}" Style="{StaticResource BtnPrimary}" Margin="0,0,8,8"/>
+                                <Button Content="移除选中目标登记" Command="{Binding RemoveTargetCommand}" Style="{StaticResource BtnSmall}" Margin="0,0,8,8"/>
+                            </WrapPanel>
+                        </Grid>
+                        <TextBlock Text="本机/WSL/容器/SSH/WinRM：客体通道成功才允许读取清单和生成动作。容器使用 exec，重建可能丢失变更。未配置、不可达、权限不足、未运行均显示为目标状态，不能当作软件未安装。远程配置只读；包动作仅限已核验来源和平台。" TextWrapping="Wrap" Style="{StaticResource Muted}" Margin="0,10,0,0"/>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+            <TabItem Header="配置、MCP 与插件">
+                <Grid Margin="0,10,0,0">
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                    <WrapPanel Margin="0,0,0,8">
+                        <Button Content="检测选中目标配置" Command="{Binding ConfigScanCommand}" Style="{StaticResource BtnPrimary}" Margin="0,0,8,6"/>
+                        <Button Content="备份选中 JSON 配置…" Command="{Binding BackupCommand}" Style="{StaticResource BtnSmall}" Margin="0,0,8,6"/>
+                        <Button Content="从脱敏备份恢复…" Command="{Binding RestoreCommand}" Style="{StaticResource BtnSmall}" Margin="0,0,8,6"/>
+                    </WrapPanel>
+                    <DataGrid Grid.Row="1" ItemsSource="{Binding Configs}" SelectedItem="{Binding SelectedConfig}" Style="{StaticResource Grid}"
+                              AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single" IsEnabled="{Binding CanEdit}">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="产品/配置" Binding="{Binding Summary}" Width="1.3*"/>
+                            <DataGridTextColumn Header="位置" Binding="{Binding Path}" Width="1.5*"/>
+                            <DataGridTextColumn Header="MCP / 插件名" Binding="{Binding NamesText}" Width="1.2*"/>
+                            <DataGridTextColumn Header="检测边界" Binding="{Binding Message}" Width="1.4*"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                    <TextBlock Grid.Row="2" Text="仅有限已知用户配置，不扫描任意项目或凭据内容。认证缓存只报告存在。远程 Windows 仅文件元数据；POSIX 需已有 python3，名称解析限支持格式。备份/恢复仅本机单个 JSON/JSONC：所有字符串值、数组与敏感字段保守隐藏，保留结构/数值/布尔偏好；恢复保留目标隐藏值且会丢失注释。TOML/YAML 不写回。" TextWrapping="Wrap" Style="{StaticResource Muted}" Margin="0,10,0,0"/>
+                </Grid>
+            </TabItem>
+        </TabControl>
+    </Grid>
+</UserControl>

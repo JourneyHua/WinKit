@@ -45,6 +45,9 @@
             <DataTemplate DataType="{x:Type vm:SystemTweakViewModel}">
                 <views:SystemTweakView />
             </DataTemplate>
+            <DataTemplate DataType="{x:Type vm:DiagnosticsViewModel}"><views:DiagnosticsView /></DataTemplate>
+            <DataTemplate DataType="{x:Type vm:EnvironmentManagerViewModel}"><views:EnvironmentManagerView /></DataTemplate>
+            <DataTemplate DataType="{x:Type vm:SecurityActionsViewModel}"><views:SecurityActionsView /></DataTemplate>
             <DataTemplate DataType="{x:Type vm:OverviewViewModel}">
                 <views:OverviewView />
             </DataTemplate>

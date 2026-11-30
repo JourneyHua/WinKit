@@ -119,7 +119,6 @@ public sealed class BackupViewModel : ObservableObject, IModule
     {
         if (_isBusy == value) return;
         _isBusy = value;
-        _setBusy?.Invoke(value);
         NotifyGlobalStateChanged();
     }
 
@@ -286,12 +285,17 @@ public sealed class BackupViewModel : ObservableObject, IModule
         ErrorText = "";
         try
         {
+            _setBusy?.Invoke(true);
             await Task.Run(() => _journal.RestoreBackup(row.FilePath, preview.ContentHash));
             _status($"已还原快照：{preview.Title}（可撤销上一步）");
             ClosePreview();
         }
         catch (Exception ex) { ReportError($"还原失败：{ex.Message}"); }
-        finally { SetBusy(false); }
+        finally
+        {
+            try { _setBusy?.Invoke(false); }
+            finally { SetBusy(false); }
+        }
     }
 
     private async void RollbackSession()
@@ -311,12 +315,17 @@ public sealed class BackupViewModel : ObservableObject, IModule
         ErrorText = "";
         try
         {
+            _setBusy?.Invoke(true);
             var outcome = await Task.Run(_journal.RollbackSessionResult);
             if (outcome.Succeeded) _status(outcome.Message);
             else ReportError(outcome.Message);
         }
         catch (Exception ex) { ReportError($"回滚失败：{ex.Message}"); }
-        finally { SetBusy(false); }
+        finally
+        {
+            try { _setBusy?.Invoke(false); }
+            finally { SetBusy(false); }
+        }
     }
 
     private void OpenFolder()

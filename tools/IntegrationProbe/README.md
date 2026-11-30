@@ -1,0 +1,38 @@
+# IntegrationProbe
+
+WPF STA integration acceptance against the **actual prebuilt Release WinKit.dll**. The project has an assembly reference, not a ProjectReference; it never builds main sources or copies production source/model implementations. Build the main Release application first.
+
+## Run
+
+From the WinKit repository root:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/IntegrationProbe/Run.ps1
+```
+
+The runner uses the current user’s `dotnet-sdk/dotnet.exe` when present, otherwise `dotnet` from PATH. It preserves the current Windows identity and keeps TEMP, CLI home, packages and artifacts inside this tool directory. ASP.NET certificate generation is disabled. Optional parameters: `-Dotnet`, `-AssemblyDir`, `-OutputDir`. `-AssemblyDir` must contain an already-built `WinKit.dll`. The copied runtime assembly must have exactly the same SHA256 as that binary; the report records SHA256 and MVID.
+
+Direct commands, with the Windows/.NET environment already supplied:
+
+```powershell
+$assemblyDir = (Resolve-Path src/WinKit/bin/Release/net10.0-windows).Path
+dotnet build tools/IntegrationProbe/IntegrationProbe.csproj -c Release "-p:WinKitAssemblyDir=$assemblyDir"
+dotnet tools/IntegrationProbe/bin/Release/net10.0-windows/IntegrationProbe.dll --assembly-dir $assemblyDir --output-dir tools/IntegrationProbe/artifacts
+```
+
+Default artifacts are `artifacts/integration-report.json` and **one** overwritten `artifacts/overview-1024x680.png`; there is no raster preview batch. Screenshot dimensions are the arranged WPF client area (1008×641 DIP at 96-DPI capture for the 1024×680 outer window), not native title-bar chrome.
+
+## Coverage and safety
+
+- Actual `App.InitializeComponent`, with a Startup exception guard before production startup side effects; actual internal `MainViewModel(settings, journal, false)` and `MainWindow(vm, false)`. Legacy LastModule=filelock still opens Overview on real Loaded.
+- Shared Diagnostics instance plus its production snapshot event; production `ProcessManagerViewModel.ApplySnapshot` strict `(PID, start ticks)`/source matching, unknown identity rejection, enumeration metrics and selection retention.
+- Module-local read-only busy; module-bound SetBusyFor owner across navigation; one mutating fixture at a time and actual MainWindow Close deferred until the final busy release. All action delegates only await in-memory fixture tasks.
+- UiSettings defaults/NaN fixture JSON round trip, opt-in persistence and invalid-path handling; pure Resident StartupCommand validation/quoting. No HKCU Run call. Real user UI settings are fingerprinted before/after.
+- Actual compiled Overview, Diagnostics (every tab), EnvironmentManager (every tab), SecurityActions and ProcessManager views at outer sizes 1024×680 and 1280×820. Binding error traces plus local BindingExpression status, finite/bounded page layout, and Overview system-card viewport/title visibility are reported.
+- No real monitor/update launch, environment scan, install, remediation or registry mutation. Pre-warmed pages skip refresh; EnvironmentManager uses `_initialized=true` and a clearly synthetic selected DetectedTool. SecurityActions uses an in-memory empty recovery store. Only explicit fixture files are written.
+
+The nested dispatcher test pump runs below Normal-priority async continuations, avoiding false timeouts from an inherited ApplicationIdle synchronization context. EnvironmentManager’s `SelectedTool.Name`, `.Detail` and `.SupportText` bindings produce PathError when SelectedTool is null; a synthetic selected tool exercises the actual contract without scanning the host. A cleared-selection state is not asserted as a missing-property error.
+
+## Interpretation
+
+Exit 0 / Result PASS means the listed fixtures and layout contracts passed. Exit 1 preserves all failures and binding paths; it does not authorize real operations. Finite/bounded layout checks and a single Overview image do not replace manual accessibility or interactive QA for every possible data set.

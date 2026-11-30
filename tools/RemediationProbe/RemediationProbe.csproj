@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/WinKit/Services/Remediation*.cs" Link="Remediation/%(Filename)%(Extension)" />
+    <Compile Include="../../src/WinKit/ViewModels/SecurityActionsViewModel.cs" Link="SecurityActionsViewModel.cs" />
+    <Compile Include="../../src/WinKit/Core/Mvvm.cs" Link="Mvvm.cs" />
+  </ItemGroup>
+</Project>

@@ -11,7 +11,6 @@ public sealed class SmartAttributeViewModel : ObservableObject, IModule
 {
     private readonly SmartAttributeService _service = new();
     private readonly Action<string> _status;
-    private readonly Action<bool>? _setBusy;
 
     private bool _isBusy;
     private string _summary = "";
@@ -22,7 +21,6 @@ public sealed class SmartAttributeViewModel : ObservableObject, IModule
     public SmartAttributeViewModel(Action<string> status, Action<bool>? setBusy = null)
     {
         _status = status;
-        _setBusy = setBusy;
         Disks = new ObservableCollection<SmartDiskItem>();
         Attributes = new ObservableCollection<SmartAttributeItem>();
 
@@ -45,11 +43,7 @@ public sealed class SmartAttributeViewModel : ObservableObject, IModule
         get => _isBusy;
         private set
         {
-            if (Set(ref _isBusy, value))
-            {
-                _setBusy?.Invoke(value);
-                OnPropertyChanged(nameof(ShowEmptyState));
-            }
+            if (Set(ref _isBusy, value)) OnPropertyChanged(nameof(ShowEmptyState));
         }
     }
 

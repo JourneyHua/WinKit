@@ -104,7 +104,6 @@ public sealed class EnvironmentViewModel : ObservableObject, IModule
         private set
         {
             if (!Set(ref _isBusy, value)) return;
-            _setBusy?.Invoke(value);
             NotifyPathState();
         }
     }
@@ -329,7 +328,12 @@ public sealed class EnvironmentViewModel : ObservableObject, IModule
         var name = EnvironmentVariableDialog.Show(Application.Current.MainWindow, async (variableName, value) =>
         {
             IsBusy = true;
-            try { await Task.Run(() => _service.CreateUserVariable(variableName, value)); }
+            try
+            {
+                _setBusy?.Invoke(true);
+                try { await Task.Run(() => _service.CreateUserVariable(variableName, value)); }
+                finally { _setBusy?.Invoke(false); }
+            }
             finally { IsBusy = false; }
         });
         if (name is null) return;
@@ -358,7 +362,9 @@ public sealed class EnvironmentViewModel : ObservableObject, IModule
 
         try
         {
-            _service.UpdateVariable(item.Scope, item.Name, value);
+            _setBusy?.Invoke(true);
+            try { _service.UpdateVariable(item.Scope, item.Name, value); }
+            finally { _setBusy?.Invoke(false); }
             Refresh();
             if (!HasError) _status($"已修改{item.ScopeText}变量：{item.Name}");
         }
@@ -385,7 +391,9 @@ public sealed class EnvironmentViewModel : ObservableObject, IModule
 
         try
         {
-            _service.DeleteVariable(item.Scope, item.Name);
+            _setBusy?.Invoke(true);
+            try { _service.DeleteVariable(item.Scope, item.Name); }
+            finally { _setBusy?.Invoke(false); }
             _status($"已删除：{item.Name}");
             Refresh();
         }
@@ -479,7 +487,9 @@ public sealed class EnvironmentViewModel : ObservableObject, IModule
 
             // 确认框停留期间，安装器或其它工具也可能更新 PATH，写入前再次核实基线。
             if (!ValidatePathBaseline()) return;
-            _service.SetPath(scope, entries);
+            _setBusy?.Invoke(true);
+            try { _service.SetPath(scope, entries); }
+            finally { _setBusy?.Invoke(false); }
             wrote = true;
             DiscardPathDraft();
             var variables = _readVariables();

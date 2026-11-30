@@ -50,8 +50,22 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
         get => _isBusy;
         private set
         {
-            if (Set(ref _isBusy, value)) _setBusy?.Invoke(value);
+            Set(ref _isBusy, value);
         }
+    }
+
+    private void RunGlobalWrite(Action action)
+    {
+        _setBusy?.Invoke(true);
+        try { action(); }
+        finally { _setBusy?.Invoke(false); }
+    }
+
+    private async Task<T> RunGlobalWriteAsync<T>(Func<Task<T>> action)
+    {
+        _setBusy?.Invoke(true);
+        try { return await action(); }
+        finally { _setBusy?.Invoke(false); }
     }
 
     public string StateText
@@ -134,7 +148,7 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
 
         try
         {
-            _service.Pause(days);
+            RunGlobalWrite(() => _service.Pause(days));
             _status($"已暂停 Windows 更新 {days} 天");
             Refresh();
         }
@@ -154,7 +168,7 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
 
         try
         {
-            _service.Resume();
+            RunGlobalWrite(() => _service.Resume());
             _status("已恢复 Windows 更新");
             Refresh();
         }
@@ -184,7 +198,7 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
         IsBusy = true;
         try
         {
-            var (freed, count, error) = await Task.Run(() => _service.CleanCache(_status.Invoke));
+            var (freed, count, error) = await RunGlobalWriteAsync(() => Task.Run(() => _service.CleanCache(_status.Invoke)));
             var freedText = ThisPcService.FormatSize(freed);
 
             if (error is not null)
@@ -225,6 +239,7 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
         IsBusy = true;
         _status("正在重启 Windows 更新服务…");
 
+        _setBusy?.Invoke(true);
         try
         {
             // sc stop 会等 service 真正停下，可能在 UI 线程阻塞几十秒，必须放后台
@@ -249,7 +264,8 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
         }
         finally
         {
-            IsBusy = false;
+            try { _setBusy?.Invoke(false); }
+            finally { IsBusy = false; }
         }
 
         Refresh();

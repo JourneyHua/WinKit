@@ -123,8 +123,22 @@ public sealed class SystemTweakViewModel : ObservableObject, IModule
         get => _isBusy;
         private set
         {
-            if (Set(ref _isBusy, value)) _setBusy?.Invoke(value);
+            Set(ref _isBusy, value);
         }
+    }
+
+    private void RunGlobalWrite(Action action)
+    {
+        _setBusy?.Invoke(true);
+        try { action(); }
+        finally { _setBusy?.Invoke(false); }
+    }
+
+    private async Task<T> RunGlobalWriteAsync<T>(Func<Task<T>> action)
+    {
+        _setBusy?.Invoke(true);
+        try { return await action(); }
+        finally { _setBusy?.Invoke(false); }
     }
 
     public string PortSummaryText
@@ -176,7 +190,7 @@ public sealed class SystemTweakViewModel : ObservableObject, IModule
 
         try
         {
-            _service.SetTweak(item, isOn);
+            RunGlobalWrite(() => _service.SetTweak(item, isOn));
             _status($"{(isOn ? "已开启" : "已关闭")}：{item.Title}");
         }
         catch (Exception ex)
@@ -247,7 +261,7 @@ public sealed class SystemTweakViewModel : ObservableObject, IModule
         try
         {
             using var proc = Process.GetProcessById(item.Pid);
-            proc.Kill(true);
+            RunGlobalWrite(() => proc.Kill(true));
             _status($"已结束进程：{item.ProcessName} (PID: {item.Pid})");
             _ = LoadPortsAsync();
         }
@@ -298,7 +312,7 @@ public sealed class SystemTweakViewModel : ObservableObject, IModule
         try
         {
             _status($"正在执行：{title}…");
-            var (ok, msg) = await _service.RunNetworkRepairCommandAsync(title, fileName, args);
+            var (ok, msg) = await RunGlobalWriteAsync(() => _service.RunNetworkRepairCommandAsync(title, fileName, args));
             _status(msg);
             if (!ok) SetError(msg);
             MessageBox.Show(msg, title, MessageBoxButton.OK,

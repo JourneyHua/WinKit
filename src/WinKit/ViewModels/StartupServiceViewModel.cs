@@ -126,8 +126,22 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
         get => _isBusy;
         private set
         {
-            if (Set(ref _isBusy, value)) _setBusy?.Invoke(value);
+            Set(ref _isBusy, value);
         }
+    }
+
+    private void RunGlobalWrite(Action action)
+    {
+        _setBusy?.Invoke(true);
+        try { action(); }
+        finally { _setBusy?.Invoke(false); }
+    }
+
+    private async Task<T> RunGlobalWriteAsync<T>(Func<Task<T>> action)
+    {
+        _setBusy?.Invoke(true);
+        try { return await action(); }
+        finally { _setBusy?.Invoke(false); }
     }
 
     public string SummaryText
@@ -269,7 +283,7 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
 
         try
         {
-            _service.SetStartupEnabled(item, enabled);
+            RunGlobalWrite(() => _service.SetStartupEnabled(item, enabled));
             _status($"{(enabled ? "已启用" : "已禁用")}开机自启：{item.Name}");
             ApplyFilter();
         }
@@ -329,7 +343,7 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
 
         try
         {
-            _service.DeleteStartupItem(item);
+            RunGlobalWrite(() => _service.DeleteStartupItem(item));
             _allStartups.Remove(item);
             Startups.Remove(item);
             ApplyFilter();
@@ -363,7 +377,7 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
         try
         {
             _status($"正在{(targetRun ? "启动" : "停止")}服务：{item.DisplayName}…");
-            var (ok, msg) = await _service.StartOrStopServiceAsync(item, targetRun);
+            var (ok, msg) = await RunGlobalWriteAsync(() => _service.StartOrStopServiceAsync(item, targetRun));
             _status(msg);
             if (!ok)
             {
@@ -405,7 +419,7 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
 
         try
         {
-            _service.SetServiceStartType(item, newType);
+            RunGlobalWrite(() => _service.SetServiceStartType(item, newType));
             _status($"已将「{item.DisplayName}」设为：{item.StartTypeText}");
         }
         catch (Exception ex)
@@ -436,7 +450,7 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
         try
         {
             var target = !item.IsEnabled;
-            var (ok, msg) = await _service.SetTaskEnabledAsync(item, target);
+            var (ok, msg) = await RunGlobalWriteAsync(() => _service.SetTaskEnabledAsync(item, target));
             _status(msg);
             if (!ok)
                 MessageBox.Show(msg, "计划任务", MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -454,7 +468,7 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
 
         try
         {
-            var (ok, msg) = await _service.RunTaskNowAsync(item);
+            var (ok, msg) = await RunGlobalWriteAsync(() => _service.RunTaskNowAsync(item));
             _status(msg);
             if (!ok)
                 MessageBox.Show(msg, "运行计划任务", MessageBoxButton.OK, MessageBoxImage.Warning);
