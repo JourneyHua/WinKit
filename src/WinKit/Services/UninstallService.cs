@@ -88,8 +88,9 @@ public sealed class UninstallService
             result.AddRange(all.Where(e =>
             {
                 var loc = Normalize(e.InstallLocation);
-                return loc.Length > 3 && (loc.StartsWith(location, StringComparison.OrdinalIgnoreCase)
-                                          || location.StartsWith(loc, StringComparison.OrdinalIgnoreCase));
+                return loc.Length > 3 && (loc.Equals(location, StringComparison.OrdinalIgnoreCase)
+                    || loc.StartsWith(location + "\\", StringComparison.OrdinalIgnoreCase)
+                    || location.StartsWith(loc + "\\", StringComparison.OrdinalIgnoreCase));
             }));
         }
 
@@ -111,37 +112,78 @@ public sealed class UninstallService
         return p.ToLowerInvariant();
     }
 
-    public void Launch(UninstallEntry entry)
+    internal static (string FileName, string Arguments) ParseLaunchCommand(string command)
     {
-        var raw = entry.UninstallString.Trim();
+        var raw = Environment.ExpandEnvironmentVariables(command).Trim();
+        if (raw.Length == 0) throw new ArgumentException("卸载命令为空。");
         string fileName;
         string arguments;
-
         if (raw.StartsWith('"'))
         {
             var end = raw.IndexOf('"', 1);
-            fileName = end > 1 ? raw[1..end] : raw.Trim('"');
-            arguments = end > 1 ? raw[(end + 1)..].Trim() : "";
+            if (end <= 1) throw new ArgumentException("卸载命令中的程序路径引号不完整。");
+            fileName = raw[1..end];
+            arguments = raw[(end + 1)..].Trim();
         }
         else
         {
-            var space = raw.IndexOf(' ');
-            fileName = space > 0 ? raw[..space] : raw;
-            arguments = space > 0 ? raw[(space + 1)..].Trim() : "";
+            // 注册表常有未加引号的 Program Files 路径，不能在第一个空格截断。
+            var executableEnd = -1;
+            for (var i = 0; i <= raw.Length - 4; i++)
+            {
+                if (raw.AsSpan(i, 4).Equals(".exe", StringComparison.OrdinalIgnoreCase)
+                    && (i + 4 == raw.Length || char.IsWhiteSpace(raw[i + 4])))
+                { executableEnd = i + 4; break; }
+            }
+            var end = executableEnd >= 0 ? executableEnd : raw.IndexOfAny([' ', '\t']);
+            fileName = end < 0 ? raw : raw[..end];
+            arguments = end < 0 ? "" : raw[end..].Trim();
         }
 
-        // MsiExec /I 是修复安装，卸载必须是 /X
-        if (fileName.Equals("msiexec.exe", StringComparison.OrdinalIgnoreCase)
+        // 完整路径的 MsiExec /I 同样是修复安装，卸载必须是 /X。
+        var name = Path.GetFileName(fileName);
+        if ((name.Equals("msiexec.exe", StringComparison.OrdinalIgnoreCase)
+             || name.Equals("msiexec", StringComparison.OrdinalIgnoreCase))
             && arguments.StartsWith("/I", StringComparison.OrdinalIgnoreCase))
-        {
             arguments = "/X" + arguments[2..];
-        }
+        return (fileName, arguments);
+    }
 
-        if (!File.Exists(fileName) && !fileName.Contains('\\'))
+    public void Launch(UninstallEntry entry)
+    {
+        var (fileName, arguments) = ParseLaunchCommand(entry.UninstallString);
+        // 裸命令（如 msiexec.exe）交给系统解析；显式路径必须真实存在。
+        if ((Path.IsPathRooted(fileName) || fileName.Contains('\\') || fileName.Contains('/')) && !File.Exists(fileName))
             throw new FileNotFoundException($"卸载程序不存在：{fileName}");
-
         if (!Native.OpenPath(fileName, arguments))
             throw new IOException($"无法启动卸载程序：{fileName}");
+    }
+
+    /// <summary>只接受单条明确的 sc query 状态字段；查询失败或格式未知不能视为已停止。</summary>
+    internal static int? ParseServiceQueryState(int exitCode, string output)
+    {
+        if (exitCode != 0) return null;
+        int? state = null;
+        var found = false;
+        foreach (var line in output.Split('\n'))
+        {
+            var separator = line.IndexOf(':');
+            if (separator < 0) continue;
+            var label = line[..separator].Trim();
+            if (!label.Equals("STATE", StringComparison.OrdinalIgnoreCase) && label is not ("状态" or "狀態")) continue;
+            if (found) return null;
+            found = true;
+            var fields = line[(separator + 1)..].Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            if (fields.Length != 2 || !int.TryParse(fields[0], out var code)) return null;
+            var expected = code switch
+            {
+                1 => "STOPPED", 2 => "START_PENDING", 3 => "STOP_PENDING", 4 => "RUNNING",
+                5 => "CONTINUE_PENDING", 6 => "PAUSE_PENDING", 7 => "PAUSED", _ => ""
+            };
+            if (expected.Length == 0 || !fields[1].Equals(expected, StringComparison.OrdinalIgnoreCase)) return null;
+            state = code;
+        }
+        return state;
     }
 
     /// <summary>这些 CLSID 是否还登记在 PackagedCom 里（卸载是否尚未完成）。</summary>
@@ -193,6 +235,7 @@ public sealed class UninstallService
         {
             IgnoreInaccessible = true,
             RecurseSubdirectories = maxDepth > 1,
+            MaxRecursionDepth = Math.Max(0, maxDepth - 1),
             MatchCasing = MatchCasing.CaseInsensitive,
             AttributesToSkip = FileAttributes.ReparsePoint
         };
@@ -207,15 +250,10 @@ public sealed class UninstallService
             return result;
         }
 
-        var rootDepth = root.Count(c => c == '\\');
-
         foreach (var file in files)
         {
             var name = Path.GetFileNameWithoutExtension(file);
             if (!LooksLikeUninstaller(name)) continue;
-
-            // 枚举是全递归的，深度要自己卡
-            if (file.Count(c => c == '\\') - rootDepth > Math.Max(1, maxDepth)) continue;
 
             var info = DescribeFile(file);
 

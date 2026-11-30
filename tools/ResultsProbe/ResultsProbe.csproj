@@ -8,5 +8,9 @@
   <ItemGroup>
     <Compile Include="../../src/WinKit/Services/SystemCleanService.cs" Link="SystemCleanService.cs" />
     <Compile Include="../../src/WinKit/Services/RegistryCleanupSafety.cs" Link="RegistryCleanupSafety.cs" />
+    <Compile Include="../../src/WinKit/Services/DiffService.cs" Link="DiffService.cs" />
+    <Compile Include="../../src/WinKit/Services/DuplicateFinderService.cs" Link="DuplicateFinderService.cs" />
+    <Compile Include="../../src/WinKit/Services/DiskHealthService.cs" Link="DiskHealthService.cs" />
+    <Compile Include="../../src/WinKit/Services/SmartAttributeService.cs" Link="SmartAttributeService.cs" />
   </ItemGroup>
 </Project>

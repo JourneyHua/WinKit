@@ -68,7 +68,7 @@
                 </StackPanel>
             </Grid>
 
-            <Border Style="{StaticResource HintCard}" Padding="9,7" Margin="0,0,0,12"
+            <Border Style="{StaticResource HintCard}" Padding="9,7" Margin="0,0,0,12" AutomationProperties.Name="监测采集状态"
                     Visibility="{Binding Diagnostics.MonitoringNotice, Converter={StaticResource EmptyToVis}, ConverterParameter=invert}">
                 <TextBlock Text="{Binding Diagnostics.MonitoringNotice}" TextWrapping="Wrap" Foreground="{DynamicResource Brush.TextMuted}" />
             </Border>

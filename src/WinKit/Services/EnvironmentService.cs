@@ -85,16 +85,19 @@ public sealed class EnvironmentService
     }
 
     /// <summary>读取某个作用域的 PATH 原始值（不展开环境变量，避免把 %SystemRoot% 变成绝对路径写回）。</summary>
-    public string GetRawPath(EnvScope scope)
-    {
-        var path = scope == EnvScope.User ? RegPath.Hkcu(UserEnvKey) : RegPath.Hklm(MachineEnvKey);
-        return Reg.GetString(path, "Path", expand: false) ?? "";
-    }
+    public string GetRawPath(EnvScope scope) => GetRawPath(scope, RegViewKind.Default);
 
     public string GetRawPath(EnvScope scope, RegViewKind view)
     {
         var path = (scope == EnvScope.User ? RegPath.Hkcu(UserEnvKey) : RegPath.Hklm(MachineEnvKey)).WithView(view);
-        return Reg.GetString(path, "Path", expand: false) ?? "";
+        using var key = ReadVariableKey(path);
+        var value = key?.GetValue("Path", null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+        return value switch
+        {
+            null => "",
+            string text => text,
+            _ => throw new InvalidOperationException("现有 PATH 不是文本，未执行更改。")
+        };
     }
 
     public List<PathEntry> ParsePath(string raw)
@@ -147,17 +150,22 @@ public sealed class EnvironmentService
         var hive = scope == EnvScope.User ? HiveKind.CurrentUser : HiveKind.LocalMachine;
         var path = RegPath.Of(hive, subKey);
 
-        var originalKind = Reg.HasValue(path, "Path")
-            ? Reg.Open(path, false)?.GetValueKind("Path") ?? RegistryValueKind.ExpandString
-            : RegistryValueKind.ExpandString;
+        RegistryValueKind originalKind;
+        using (var key = ReadVariableKey(path))
+        {
+            originalKind = key?.GetValueNames().Contains("Path", StringComparer.OrdinalIgnoreCase) == true
+                ? key.GetValueKind("Path") : RegistryValueKind.ExpandString;
+        }
+        if (originalKind is not (RegistryValueKind.String or RegistryValueKind.ExpandString))
+            throw new InvalidOperationException("现有 PATH 不是文本，未执行更改。");
 
         _journal.Record($"修改{(scope == EnvScope.User ? "用户" : "系统")} PATH",
             new[] { (hive, subKey) },
             () =>
             {
                 // 保持原有值类型：系统 PATH 一般是 REG_EXPAND_SZ，写成 REG_SZ 会让 %SystemRoot% 不再展开
-                using var key = Reg.Create(path);
-                key?.SetValue("Path", next, originalKind);
+                using var key = Reg.Create(path) ?? throw new InvalidOperationException("无法写入环境变量键。");
+                key.SetValue("Path", next, originalKind);
             });
 
         BroadcastChange();

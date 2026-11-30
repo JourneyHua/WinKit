@@ -104,6 +104,7 @@ internal static class Program
             FixtureDirectories.Add(resultFixtureRoot);
             SystemResultUxFixture.Verify(Check, resultFixtureRoot);
             CleanupMutationGuardFixture.Verify(Check, resultFixtureRoot);
+            VerifyContextMenuRollbackBinding();
             BuildWindowAndInspectBindings();
             VerifyDeferredWindowClose();
             Check(_startupGuardIntercepted, "App real Startup was intercepted before production startup side effects");
@@ -263,6 +264,60 @@ internal static class Program
         }
     }
 
+    private static void VerifyContextMenuRollbackBinding()
+    {
+        var rollback = typeof(ContextMenuViewModel).GetMethod("Rollback", BindingFlags.Static | BindingFlags.NonPublic,
+            null, [typeof(MenuEntry), typeof(bool)], null)
+            ?? throw new MissingMethodException(nameof(ContextMenuViewModel), "Rollback(MenuEntry, bool)");
+        foreach (var initiallyDisabled in new[] { false, true })
+        {
+            var entry = new MenuEntry { IsDisabled = initiallyDisabled };
+            var callbacks = 0;
+            var refreshes = 0;
+            entry.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(MenuEntry.IsEnabledOn)) refreshes++; };
+            // Call only the production rollback branch: no VM construction or registry operation.
+            Action<MenuEntry, bool> handler = (item, attemptedEnabled) =>
+            {
+                callbacks++;
+                rollback.Invoke(null, [item, attemptedEnabled]);
+            };
+            entry.ToggleRequested = handler;
+            var checkbox = new CheckBox();
+            var binding = checkbox.SetBinding(CheckBox.IsCheckedProperty, new Binding(nameof(MenuEntry.IsEnabledOn))
+            {
+                Source = entry, Mode = BindingMode.TwoWay, UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged
+            });
+            DrainDispatcher();
+            var direction = initiallyDisabled ? "enable" : "disable";
+            Check(binding.Status == BindingStatus.Active && checkbox.IsChecked == !initiallyDisabled,
+                "classic menu " + direction + " fixture starts with actual model/checkbox binding");
+            checkbox.SetCurrentValue(CheckBox.IsCheckedProperty, initiallyDisabled);
+            DrainDispatcher();
+            Check(callbacks == 1 && ReferenceEquals(entry.ToggleRequested, handler),
+                "classic menu failed " + direction + " restores callback without recursive write");
+            Check(entry.IsDisabled == initiallyDisabled && entry.IsEnabledOn == !initiallyDisabled,
+                "classic menu failed " + direction + " preserves original model state");
+            Check(refreshes > 0 && checkbox.IsChecked == !initiallyDisabled && binding.Status == BindingStatus.Active,
+                "classic menu failed " + direction + " refreshes unchanged source back into checkbox");
+            BindingOperations.ClearBinding(checkbox, CheckBox.IsCheckedProperty);
+        }
+
+        var reportFailure = typeof(ContextMenuViewModel).GetMethod("RollbackFailure", BindingFlags.Static | BindingFlags.NonPublic)
+            ?? throw new MissingMethodException(nameof(ContextMenuViewModel), "RollbackFailure");
+        var interrupted = new MenuEntry { IsDisabled = false };
+        Action<MenuEntry, bool> retainedHandler = (_, _) => { };
+        interrupted.ToggleRequested = retainedHandler;
+        interrupted.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(MenuEntry.IsDisabled)) throw new InvalidOperationException("rollback-notification-fixture");
+        };
+        var failure = (string)reportFailure.Invoke(null, [interrupted, true, "operation-denied-fixture"])!;
+        Check(failure.Contains("operation-denied-fixture") && failure.Contains("rollback-notification-fixture"),
+            "classic menu preserves both operation and rollback notification errors");
+        Check(ReferenceEquals(interrupted.ToggleRequested, retainedHandler),
+            "classic menu restores toggle callback when rollback property notification throws");
+    }
+
     private static void VerifySnapshotShareAndProcessIdentity()
     {
         var diagnostics = _vm.Diagnostics;
@@ -393,6 +448,10 @@ internal static class Program
             Id = "exposure.listener:fixture-" + index, Source = "Connections", Severity = AnomalySeverity.Information,
             Title = "普通监听夹具不进入首页", Detail = "本机监听不代表公网可达。", FirstSeen = now, LastSeen = now
         })).ToArray();
+        // Apply muting only to the isolated VM; real settings remain untouched.
+        var settingsField = typeof(DiagnosticsViewModel).GetField("_settings", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var monitoringSettings = (MonitoringSettings)settingsField.GetValue(_vm.Diagnostics)!;
+        settingsField.SetValue(_vm.Diagnostics, monitoringSettings with { Enabled = true, MutedRules = ["system.physical"], MuteUntil = null });
         var snapshot = new MonitoringSnapshot { CapturedAt = now, IsMonitoringEnabled = true, Alerts = alerts, Collectors = [new() { Source = "Fixture", LastSuccessfulAt = now, IsStale = false }] };
         typeof(DiagnosticsViewModel).GetMethod("OnSnapshot", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(_vm.Diagnostics, [snapshot]);
         DrainDispatcher();
@@ -523,16 +582,28 @@ internal static class Program
         Check(!texts.Any(t => t.Text is "普通监听夹具不进入首页" or "静音夹具不进入首页"), "listener observations and muted warnings are not repeated on home");
         Check(texts.Any(t => t.Text.Contains("证据已过期", StringComparison.Ordinal)), "grouped stale evidence remains explicit");
         Check(texts.Any(t => t.Text == "严重" && Equals(t.Foreground, _app.TryFindResource("Brush.Danger"))) && texts.Any(t => t.Text == "警告" && Equals(t.Foreground, _app.TryFindResource("Brush.Warn"))), "group severity labels retain distinct danger and warning theme brushes");
+        var issueBorders = Descendants(issues).OfType<Border>().ToArray();
+        Check(issueBorders.Any(b => b.DataContext is DiagnosticIssue { Severity: AnomalySeverity.Critical } && Equals(b.BorderBrush, _app.TryFindResource("Brush.DangerSoftBorder")))
+            && issueBorders.Any(b => b.DataContext is DiagnosticIssue { Severity: AnomalySeverity.Warning } && Equals(b.BorderBrush, _app.TryFindResource("Brush.WarnSoftBorder"))), "home critical and warning cards retain distinct theme borders");
         var elevate = elements.OfType<Button>().Single(b => Equals(b.Content, "以管理员身份重新启动"));
         Check(ReferenceEquals(elevate.Command, _vm.ElevateCommand) && elevate.Visibility == (_vm.ShowElevateButton ? Visibility.Visible : Visibility.Collapsed), "home administrator command and visibility bind through Window.DataContext");
         var footerElevate = Descendants(_window).OfType<Button>().Single(b => Equals(b.Content, "以管理员身份重新打开"));
         Check(ReferenceEquals(footerElevate.Command, _vm.ElevateCommand) && footerElevate.Visibility == elevate.Visibility, "sidebar offers the same administrator restart entry without navigating to a restricted page");
-        var notice = elements.OfType<TextBlock>().Single(t => t.Text == _vm.Diagnostics.MonitoringNotice);
-        Check(notice.IsVisible && notice.Parent is Border { Visibility: Visibility.Visible }, "nonempty monitoring notice is displayed");
+        var notice = elements.OfType<Border>().Single(b => System.Windows.Automation.AutomationProperties.GetName(b) == "监测采集状态");
+        var expectedNotice = string.IsNullOrWhiteSpace(_vm.Diagnostics.MonitoringNotice) ? Visibility.Collapsed : Visibility.Visible;
+        Check(notice.Visibility == expectedNotice, "home monitoring notice is visible exactly when its message is nonempty");
         Check(_window.Icon is not null, "actual window loads the packaged application icon");
         details.IsExpanded = true; DrainDispatcher(); _window.UpdateLayout();
         var expandedTitles = Descendants(details).OfType<TextBlock>().Count(t => t.IsVisible && overview.Cards.Any(c => c.Title == t.Text));
         Check(expandedTitles == overview.Cards.Count, "hardware detail cards remain accessible by expanding the section");
+        var reachableTitles = 0;
+        foreach (var title in Descendants(details).OfType<TextBlock>().Where(t => overview.Cards.Any(c => c.Title == t.Text)))
+        {
+            title.BringIntoView(); DrainDispatcher(); _window.UpdateLayout();
+            var rect = title.TransformToAncestor(scroll).TransformBounds(new Rect(0, 0, title.ActualWidth, title.ActualHeight));
+            if (Rect.Intersect(rect, new Rect(0, 0, scroll.ActualWidth, scroll.ActualHeight)).Height > 1) reachableTitles++;
+        }
+        Check(reachableTitles == overview.Cards.Count, "every expanded hardware card is reachable by scrolling at " + width + "x" + height);
         details.IsExpanded = false; scroll.ScrollToTop(); DrainDispatcher(); _window.UpdateLayout();
         LayoutMeasurements.Add(new { Page = "overview-priority-visibility", RequestedWindowWidth = width, RequestedWindowHeight = height, WindowWidth = _window.ActualWidth, WindowHeight = _window.ActualHeight, PriorityIssues = issues.Items.Count, HardwareCards = overview.Cards.Count, DetailsCollapsed = !details.IsExpanded });
     }
@@ -544,98 +615,3 @@ internal static class Program
 
     private static void SaveScreenshot(FrameworkElement element, string path)
     {
-        var width = Math.Max(1, (int)Math.Ceiling(element.ActualWidth));
-        var height = Math.Max(1, (int)Math.Ceiling(element.ActualHeight));
-        var background = new DrawingVisual();
-        using (var dc = background.RenderOpen())
-            dc.DrawRectangle(_window.Background ?? Brushes.White, null, new Rect(0, 0, width, height));
-        var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
-        bitmap.Render(background);
-        // Render the arranged root directly, not an auto-bounded VisualBrush that can
-        // re-scale scroll extents or omit the native Window background.
-        bitmap.Render(element);
-        var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(bitmap));
-        using var output = File.Create(path); encoder.Save(output);
-    }
-
-    private static bool MeasuredClientSizeFits(Window window, double width, double height)
-    {
-        var client = window.Content as FrameworkElement;
-        var content = FindVisualChild<ContentControl>(window, c => c.Content == _vm.CurrentViewModel);
-        return client is not null && content is not null && Math.Abs(window.ActualWidth - width) < 1 && Math.Abs(window.ActualHeight - height) < 1
-            && content.ActualWidth > 0 && content.ActualHeight > 0 && content.ActualWidth <= client.ActualWidth + 1 && content.ActualHeight <= client.ActualHeight + 1;
-    }
-
-    private static IEnumerable<DependencyObject> Descendants(DependencyObject parent)
-    {
-        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
-        {
-            var child = VisualTreeHelper.GetChild(parent, i); yield return child;
-            foreach (var grandchild in Descendants(child)) yield return grandchild;
-        }
-    }
-
-    private static T? FindVisualChild<T>(DependencyObject root, Func<T, bool> predicate) where T : DependencyObject
-    {
-        if (root is T match && predicate(match)) return match;
-        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
-        {
-            var found = FindVisualChild(VisualTreeHelper.GetChild(root, i), predicate);
-            if (found is not null) return found;
-        }
-        return null;
-    }
-
-    private static void DrainDispatcher()
-    {
-        for (var i = 0; i < 3; i++) PumpDispatcher();
-    }
-    private static void PumpDispatcher()
-    {
-        var frame = new DispatcherFrame();
-        Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.SystemIdle, new Action(() => frame.Continue = false));
-        Dispatcher.PushFrame(frame);
-    }
-    private static void PumpUntil(Func<bool> predicate, TimeSpan timeout, string description)
-    {
-        var timer = Stopwatch.StartNew();
-        while (!predicate() && timer.Elapsed < timeout)
-        {
-            var frame = new DispatcherFrame();
-            Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.SystemIdle, new Action(() => frame.Continue = false));
-            Dispatcher.PushFrame(frame);
-        }
-        Check(predicate(), description);
-    }
-    private static void Wait(Task task)
-    {
-        var timer = Stopwatch.StartNew();
-        while (!task.IsCompleted && timer.Elapsed < TimeSpan.FromSeconds(4)) PumpDispatcher();
-        if (!task.IsCompleted) throw new TimeoutException("Fixture task did not finish");
-        task.GetAwaiter().GetResult();
-    }
-    private sealed class EmptyRecoveryStore : IRemediationRecoveryStore
-    {
-        public IReadOnlyList<RemediationRecoveryRecord> Load() => [];
-        public void Save(RemediationRecoveryRecord record, byte[]? originalConfig = null) => throw new InvalidOperationException("fixture store is read-only");
-        public byte[] ReadOriginalConfig(string id) => throw new InvalidOperationException("fixture store is read-only");
-    }
-
-    private static T GetField<T>(object instance, string name) => (T)instance.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(instance)!;
-    private static string Option(string[] args, string name, string fallback)
-    {
-        var i = Array.IndexOf(args, name); return i >= 0 && i + 1 < args.Length ? args[i + 1] : fallback;
-    }
-    private static string Hash(string path) { using var stream = File.OpenRead(path); return Convert.ToHexString(SHA256.HashData(stream)); }
-    private static string Fingerprint(string path) => File.Exists(path) ? Hash(path) : "<missing>";
-    private static void Check(bool condition, string description)
-    {
-        if (condition) Passes.Add(description); else Failures.Add(description);
-    }
-
-    private sealed class BindingErrorListener(List<string> errors) : TraceListener
-    {
-        public override void Write(string? message) { }
-        public override void WriteLine(string? message) { if (!string.IsNullOrWhiteSpace(message)) errors.Add(message); }
-    }
-}

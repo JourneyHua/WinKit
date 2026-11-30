@@ -315,7 +315,7 @@ public sealed class DiffViewModel : ObservableObject, IModule
         if (IsBusy || ResolveResultPath(entry, left) is not { } full) return;
         try
         {
-            if (File.Exists(full))
+            if (File.Exists(full) || Directory.Exists(full))
             {
                 Native.RevealInExplorer(full);
             }

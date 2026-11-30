@@ -152,7 +152,7 @@ public sealed class SystemOverviewService
         var cpuMhz = Reg.GetInt(RegPath.Hklm(CpuKey), "~MHz");
 
         var mem = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf<MEMORYSTATUSEX>() };
-        var memOk = GlobalMemoryStatusEx(ref mem);
+        var memOk = GlobalMemoryStatusEx(ref mem) && mem.ullTotalPhys > 0 && mem.ullAvailPhys <= mem.ullTotalPhys;
         var totalRam = memOk ? mem.ullTotalPhys : 0;
         var freeRam = memOk ? mem.ullAvailPhys : 0;
         var usedPercent = totalRam > 0 ? (int)Math.Round((totalRam - freeRam) * 100.0 / totalRam) : 0;
@@ -180,9 +180,9 @@ public sealed class SystemOverviewService
                 new()
                 {
                     Label = "内存",
-                    Value = $"{ThisPcService.FormatSize((long)totalRam)}（已用 {usedPercent}%）",
-                    Detail = $"可用 {ThisPcService.FormatSize((long)freeRam)}",
-                    Level = usedPercent >= 90 ? "warn" : "ok"
+                    Value = memOk ? $"{ThisPcService.FormatSize((long)totalRam)}（已用 {usedPercent}%）" : "未读取",
+                    Detail = memOk ? $"可用 {ThisPcService.FormatSize((long)freeRam)}" : "系统未返回有效的内存状态",
+                    Level = !memOk ? "" : usedPercent >= 90 ? "warn" : "ok"
                 },
                 new()
                 {
@@ -200,11 +200,10 @@ public sealed class SystemOverviewService
 
         foreach (var drive in DriveInfo.GetDrives())
         {
-            if (drive.DriveType is not (DriveType.Fixed or DriveType.Removable)) continue;
-            if (!drive.IsReady) continue;
-
             try
             {
+                if (drive.DriveType is not (DriveType.Fixed or DriveType.Removable)) continue;
+                if (!drive.IsReady) continue;
                 var total = drive.TotalSize;
                 var free = drive.AvailableFreeSpace;
                 var usedPercent = total > 0 ? (int)Math.Round((total - free) * 100.0 / total) : 0;
@@ -253,23 +252,25 @@ public sealed class SystemOverviewService
 
         // Defender
         var defenderStart = Reg.GetInt(RegPath.Hklm(@"SYSTEM\CurrentControlSet\Services\WinDefend"), "Start");
-        var defenderRunning = Process.GetProcessesByName("MsMpEng").Length > 0;
+        var defenderProcesses = Process.GetProcessesByName("MsMpEng");
+        var defenderRunning = defenderProcesses.Length > 0;
+        foreach (var process in defenderProcesses) process.Dispose();
         items.Add(new OverviewItem
         {
             Label = "Microsoft Defender",
-            Value = defenderStart is null or 4 ? "已禁用" : defenderRunning ? "运行中" : "已停止",
-            Detail = defenderStart is null or 4 ? "服务启动类型为禁用" : "实时保护由系统策略控制",
-            Level = defenderStart is null or 4 ? "warn" : defenderRunning ? "ok" : "warn"
+            Value = defenderStart is null ? "未读取" : defenderStart == 4 ? "已禁用" : defenderRunning ? "运行中" : "未发现运行进程",
+            Detail = defenderStart is null ? "系统未提供 Defender 服务状态" : defenderStart == 4 ? "服务启动类型为禁用" : "进程状态不代表实时保护状态；请在 Windows 安全中心确认",
+            Level = defenderStart is null ? "" : defenderStart == 4 ? "warn" : defenderRunning ? "ok" : "warn"
         });
 
-        // 防火墙
+        // 服务启动类型不能证明各网络配置文件的防火墙开关状态。
         var firewallStart = Reg.GetInt(RegPath.Hklm(@"SYSTEM\CurrentControlSet\Services\mpssvc"), "Start");
         items.Add(new OverviewItem
         {
-            Label = "Windows 防火墙",
-            Value = firewallStart is null or 4 ? "已禁用" : "已启用",
-            Detail = firewallStart is null or 4 ? "mpssvc 服务被禁用" : "mpssvc 服务随系统启动",
-            Level = firewallStart is null or 4 ? "warn" : "ok"
+            Label = "Windows 防火墙服务",
+            Value = firewallStart is null ? "未读取" : firewallStart == 4 ? "已禁用" : "未禁用启动",
+            Detail = firewallStart == 4 ? "mpssvc 服务启动类型为禁用" : "尚未检查各网络配置文件的防火墙开关，请在 Windows 安全中心确认",
+            Level = firewallStart == 4 ? "warn" : ""
         });
 
         // 安全启动

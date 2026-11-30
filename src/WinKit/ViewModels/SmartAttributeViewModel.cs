@@ -95,11 +95,11 @@ public sealed class SmartAttributeViewModel : ObservableObject, IModule
             Disks.Clear();
             foreach (var disk in disks) Disks.Add(disk);
 
+            ErrorText = error ?? "";
             SelectedDisk = disks.FirstOrDefault(d => d.Index == previous)
                            ?? disks.FirstOrDefault(d => d.Attributes.Count > 0)
                            ?? disks.FirstOrDefault();
 
-            ErrorText = error ?? "";
             if (disks.Count == 0)
             {
                 // 一块盘都读不到时 SelectedDisk 为 null，ShowSelectedDisk 不会被调用，
@@ -129,8 +129,7 @@ public sealed class SmartAttributeViewModel : ObservableObject, IModule
         foreach (var attribute in _selectedDisk?.Attributes ?? new List<SmartAttributeItem>())
             Attributes.Add(attribute);
 
-        if (_selectedDisk is not null && Attributes.Count == 0 && _selectedDisk.Error is { Length: > 0 } reason)
-            SetError(reason);
+        if (_selectedDisk is not null) SetError(_selectedDisk.Error);
 
         UpdateSummary();
         OnPropertyChanged(nameof(ShowEmptyState));

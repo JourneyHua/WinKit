@@ -11,7 +11,9 @@ public enum DiffKind
     NewerLeft,
     NewerRight,
     Same,
-    Unknown
+    Unknown,
+    // 兼容已有调用方；读取失败也是“未能比较”，不能作为相同或不同的证据。
+    Unreadable = Unknown
 }
 
 public sealed class DiffEntry
@@ -229,7 +231,7 @@ public sealed class DiffService
         List<DiffEntry> issues, string side)
     {
         var map = new Dictionary<string, ScanEntry>(StringComparer.OrdinalIgnoreCase);
-        var rootFull = Path.GetFullPath(root);
+        var rootFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         var pending = new Stack<string>();
         pending.Push(rootFull);
         var complete = true;
@@ -297,7 +299,8 @@ public sealed class DiffService
         try
         {
             // 在整个校验期间拒绝并发写入，避免把正在变化的内容判成相同。
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+                64 * 1024, FileOptions.SequentialScan);
             return HashStream(stream, token);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)

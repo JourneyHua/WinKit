@@ -210,7 +210,10 @@ public static class Reg
 
     public static void DeleteValue(RegPath path, string name)
     {
-        using var key = Open(path, true);
+        var (opened, status) = TryOpen(path, true);
+        using var key = opened;
+        if (status == OpenStatus.Denied)
+            throw new UnauthorizedAccessException($"无法打开注册表键以删除值：{path.DisplayPath}");
         key?.DeleteValue(name, false);
     }
 

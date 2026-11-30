@@ -1,3 +1,6 @@
+using System.Buffers.Binary;
+using System.IO.Pipes;
+using System.Text.Json;
 using WinKit.Services;
 
 namespace WinKit.UpdateInstallerProbe;
@@ -26,6 +29,7 @@ internal static class Program
             Console.WriteLine($"Read-only fixture {fixture.Version}; {fixture.Size:N0} bytes. No fixture is executed.");
             var cases = new (string Name, Func<Task> Run)[]
             {
+                ("null handshake fields are rejected as malformed messages", HandshakeNullFieldsAsync),
                 ("recovery paths are normalized, bounded and isolated", () => RecoveryPathsAsync(root)),
                 ("renamed handles retain exact path and file identity", () => RenameIdentityAsync(root)),
                 ("successful original-path replacement and complete cleanup", () => SuccessAsync(root, fixture)),
@@ -85,6 +89,27 @@ internal static class Program
         if (error is AggregateException aggregate)
             foreach (var inner in aggregate.InnerExceptions) WriteFailureDetails(inner);
         else if (error.InnerException is not null) WriteFailureDetails(error.InnerException);
+    }
+
+    private static async Task HandshakeNullFieldsAsync()
+    {
+        foreach (var field in new[] { "Kind", "Capability", "Target", "OriginalHash", "PackagePath", "VersionText", "Code", "TransactionId", "RecoveryPaths" })
+        {
+            using var server = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.None);
+            using var writer = new AnonymousPipeClientStream(PipeDirection.Out, server.ClientSafePipeHandle);
+            var capability = AppUpdateInstallerPipe.Secret();
+            using var reader = new AppUpdateInstallerPipe(server, capability);
+            var body = JsonSerializer.SerializeToUtf8Bytes(new Dictionary<string, object?>
+            {
+                ["Capability"] = capability, [field] = null
+            });
+            var header = new byte[4];
+            BinaryPrimitives.WriteInt32LittleEndian(header, body.Length);
+            await writer.WriteAsync(header);
+            await writer.WriteAsync(body);
+            await writer.FlushAsync();
+            await Assert.ThrowsAsync<InvalidDataException>(() => reader.ReadAsync(CancellationToken.None));
+        }
     }
 
     private static async Task RecoveryPathsAsync(string root)

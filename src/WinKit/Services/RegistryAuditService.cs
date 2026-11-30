@@ -229,8 +229,8 @@ public sealed class RegistryAuditService
             {
                 if (!ext.StartsWith('.')) continue;
 
+                if (scanned == MaxItems) { truncated = true; break; }
                 scanned++;
-                if (scanned > MaxItems) { truncated = true; break; }
 
                 var progId = Reg.GetString(RegPath.Of(hive, $@"Software\Classes\{ext}")) ?? "";
                 if (string.IsNullOrWhiteSpace(progId)) continue;
@@ -260,6 +260,7 @@ public sealed class RegistryAuditService
                     CanRemove = false // 删关联风险高，只报告
                 });
             }
+            if (truncated) break;
         }
 
         return new RegistryAuditResult { Items = items, Scanned = scanned, Truncated = truncated };
@@ -315,8 +316,8 @@ public sealed class RegistryAuditService
         {
             foreach (var clsid in Reg.SubKeyNames(RegPath.Of(hive, @"Software\Classes\CLSID")))
             {
+                if (scanned == MaxClsidScan) { truncated = true; break; }
                 scanned++;
-                if (scanned > MaxClsidScan) { truncated = true; break; }
 
                 foreach (var server in new[] { "InprocServer32", "LocalServer32" })
                 {
@@ -345,6 +346,7 @@ public sealed class RegistryAuditService
                     break;
                 }
             }
+            if (truncated) break;
         }
 
         return new RegistryAuditResult { Items = items, Scanned = scanned, Truncated = truncated };

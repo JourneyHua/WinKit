@@ -60,15 +60,29 @@ public static class UiSettingsService
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "WinKit", "ui.json");
 
-    public static UiSettings Load()
+    public static UiSettings Load(string? filePath = null)
     {
         try
         {
-            if (!File.Exists(FilePath)) return new UiSettings();
+            var path = filePath ?? FilePath;
+            if (!File.Exists(path)) return new UiSettings();
 
-            var json = File.ReadAllText(FilePath);
-            var settings = JsonSerializer.Deserialize<UiSettings>(json, Options);
-            return settings ?? new UiSettings();
+            var json = File.ReadAllText(path);
+            var settings = JsonSerializer.Deserialize<UiSettings>(json, Options) ?? new UiSettings();
+            var defaults = new UiSettings();
+            // 合法 JSON 也可能包含 null、无穷大或旧版本枚举值；这些不能直接交给 WPF。
+            if (!Enum.IsDefined(settings.Theme)) settings.Theme = defaults.Theme;
+            if (!Enum.IsDefined(settings.Density)) settings.Density = defaults.Density;
+            if (!double.IsFinite(settings.WindowWidth) || settings.WindowWidth <= 0)
+                settings.WindowWidth = defaults.WindowWidth;
+            if (!double.IsFinite(settings.WindowHeight) || settings.WindowHeight <= 0)
+                settings.WindowHeight = defaults.WindowHeight;
+            if (!double.IsFinite(settings.WindowLeft)) settings.WindowLeft = double.NaN;
+            if (!double.IsFinite(settings.WindowTop)) settings.WindowTop = double.NaN;
+            if (string.IsNullOrWhiteSpace(settings.LastModuleKey)) settings.LastModuleKey = defaults.LastModuleKey;
+            settings.CollapsedGroups ??= new();
+            settings.ExpandedGroups ??= new();
+            return settings;
         }
         catch (Exception)
         {
@@ -153,7 +167,6 @@ public static class ThemeService
 {
     private const string LightColors = "Themes/Colors.xaml";
     private const string DarkColors = "Themes/Colors.Dark.xaml";
-    private const string Controls = "Themes/Controls.xaml";
 
     public static AppTheme Current { get; private set; } = AppTheme.System;
 

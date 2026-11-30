@@ -207,7 +207,7 @@ public sealed class NetworkViewModel : ObservableObject, IModule
     {
         try
         {
-            Native.OpenPath(@"C:\Windows\System32\drivers\etc\hosts");
+            Native.OpenPath(System.IO.Path.Combine(Environment.SystemDirectory, "drivers", "etc", "hosts"));
         }
         catch (Exception ex)
         {

@@ -8,13 +8,21 @@
     <LangVersion>latest</LangVersion>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <WinKitAssemblyDir Condition="'$(WinKitAssemblyDir)' == ''">$(MSBuildThisFileDirectory)..\..\src\WinKit\bin\Release\net10.0-windows</WinKitAssemblyDir>
-    <!-- Compile the current ReportViewModel against an existing WinKit assembly. -->
+    <!-- Compile the audited sources against an existing WinKit assembly; never build the app. -->
     <!-- Its local type intentionally takes precedence over the reference copy. -->
     <NoWarn>$(NoWarn);CS0436</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
     <Compile Include="ReportUxChecks.cs" />
+    <Compile Include="..\..\src\WinKit\Services\HealthReportService.cs" Link="Services/HealthReportService.cs" />
+    <Compile Include="..\..\src\WinKit\Services\SystemOverviewService.cs" Link="Services/SystemOverviewService.cs" />
+    <Compile Include="..\..\src\WinKit\Services\NetworkDiagnosticService.cs" Link="Services/NetworkDiagnosticService.cs" />
+    <Compile Include="..\..\src\WinKit\Services\EventLogService.cs" Link="Services/EventLogService.cs" />
+    <Compile Include="..\..\src\WinKit\Services\WindowsUpdateService.cs" Link="Services/WindowsUpdateService.cs" />
+    <Compile Include="..\..\src\WinKit\ViewModels\WindowsUpdateViewModel.cs" Link="ViewModels/WindowsUpdateViewModel.cs" />
+    <Compile Include="..\..\src\WinKit\ViewModels\NetworkViewModel.cs" Link="ViewModels/NetworkViewModel.cs" />
+    <Compile Include="..\..\src\WinKit\ViewModels\OverviewViewModel.cs" Link="ViewModels/OverviewViewModel.cs" />
     <Compile Include="..\..\src\WinKit\ViewModels\ReportViewModel.cs" Link="ReportViewModel.cs" />
     <Reference Include="WinKit">
       <HintPath>$(WinKitAssemblyDir)\WinKit.dll</HintPath>

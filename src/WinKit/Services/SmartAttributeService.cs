@@ -154,11 +154,12 @@ public sealed class SmartAttributeService
                     ? new List<SmartAttributeItem>()
                     : Parse(block, thresholdMap.TryGetValue(instance, out var limit) ? limit : null);
 
+                var statusInstance = MatchInstance(pnp, statusMap.Keys);
                 disks.Add(new SmartDiskItem
                 {
                     Index = index,
                     Model = string.IsNullOrWhiteSpace(model) ? $"磁盘 {index}" : model.Trim(),
-                    PredictText = instance is not null && statusMap.TryGetValue(instance, out var fail)
+                    PredictText = statusInstance is not null && statusMap.TryGetValue(statusInstance, out var fail)
                         ? (fail ? "预测将故障" : "未预测故障")
                         : "不可用",
                     Attributes = attributes,
@@ -194,7 +195,7 @@ public sealed class SmartAttributeService
         var limits = new Dictionary<int, int>();
         if (thresholds is { Length: > 13 })
         {
-            for (var offset = 2; offset + 12 <= thresholds.Length; offset += 12)
+            for (var offset = 2; offset + 12 <= Math.Min(thresholds.Length, 362); offset += 12)
             {
                 var id = thresholds[offset];
                 if (id == 0) continue;
@@ -205,7 +206,8 @@ public sealed class SmartAttributeService
         var result = new List<SmartAttributeItem>();
         if (data.Length < 14) return result;
 
-        for (var offset = 2; offset + 12 <= data.Length; offset += 12)
+        // ATA 表只有 30 个属性槽；512 字节的余下部分是离线状态、能力和校验和。
+        for (var offset = 2; offset + 12 <= Math.Min(data.Length, 362); offset += 12)
         {
             var id = data[offset];
             if (id == 0) continue;
@@ -288,24 +290,29 @@ public sealed class SmartAttributeService
         _ => $"属性 {id}"
     };
 
-    private static string? MatchInstance(string pnp, IEnumerable<string> instances)
+    internal static string? MatchInstance(string pnp, IEnumerable<string> instances)
     {
         if (string.IsNullOrWhiteSpace(pnp)) return null;
 
-        var trimmed = pnp.Trim();
+        var id = pnp.Trim();
+        string? match = null;
         foreach (var instance in instances)
         {
-            // WMI 的实例名是 PNPDeviceID 加上 "_0" 之类的后缀，前缀比对即可
-            if (instance.StartsWith(trimmed, StringComparison.OrdinalIgnoreCase)) return instance;
+            // 只接受完整 PNP 标识或 WMI 附加的 _数字；包含/普通前缀可能把另一块盘认成这块盘。
+            var same = instance.Equals(id, StringComparison.OrdinalIgnoreCase);
+            if (!same && instance.StartsWith(id + "_", StringComparison.OrdinalIgnoreCase))
+            {
+                var suffix = instance.AsSpan(id.Length + 1);
+                same = suffix.Length > 0;
+                foreach (var c in suffix)
+                    if (c is < '0' or > '9') { same = false; break; }
+            }
+            if (!same) continue;
+            if (match is not null) return null; // 多条候选时宁可不可用，不猜。
+            match = instance;
         }
 
-        // 有些控制器会改写大小写或路径分隔符，退一步做包含匹配
-        foreach (var instance in instances)
-        {
-            if (instance.Contains(trimmed, StringComparison.OrdinalIgnoreCase)) return instance;
-        }
-
-        return null;
+        return match;
     }
 
     private static byte[] DecodeBase64(string text)

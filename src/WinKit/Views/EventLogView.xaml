@@ -87,7 +87,7 @@
                             </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
-                    <DataGridTemplateColumn Header="最后出现" Width="110" SortMemberPath="LastText">
+                    <DataGridTemplateColumn Header="最后出现" Width="110" SortMemberPath="LastTime">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <TextBlock Text="{Binding LastText}" Style="{StaticResource CellMuted}" />

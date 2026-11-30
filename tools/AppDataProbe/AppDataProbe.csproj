@@ -14,6 +14,7 @@
     <Compile Include="../../src/WinKit/Services/AppManagerService.cs" Link="Services/AppManagerService.cs" />
     <Compile Include="../../src/WinKit/Services/RegistryCleanupSafety.cs" Link="Services/RegistryCleanupSafety.cs" />
     <Compile Include="../../src/WinKit/Services/ScoopService.cs" Link="Services/ScoopService.cs" />
+    <Compile Include="../../src/WinKit/Services/UninstallService.cs" Link="Services/UninstallService.cs" />
     <Compile Include="../../src/WinKit/Services/RuntimeCheckService.cs" Link="Services/RuntimeCheckService.cs" />
     <Compile Include="../../src/WinKit/Services/SystemToolCatalogService.cs" Link="Services/SystemToolCatalogService.cs" />
   </ItemGroup>

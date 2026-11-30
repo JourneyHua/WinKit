@@ -141,8 +141,10 @@ public sealed class OverviewViewModel : ObservableObject, IModule, IDisposable
             var item = cards.SelectMany(card => card.Items).FirstOrDefault(item => item.Label == key);
             if (item is not null) KeyMetrics.Add(item);
         }
+        var systemRoot = System.IO.Path.GetPathRoot(Environment.SystemDirectory)?.TrimEnd('\\');
         var systemVolume = cards.FirstOrDefault(card => card.Title == "存储")?.Items
-            .FirstOrDefault(item => item.Label.StartsWith("C:", StringComparison.OrdinalIgnoreCase));
+            .FirstOrDefault(item => !string.IsNullOrEmpty(systemRoot)
+                && item.Label.StartsWith(systemRoot + " ", StringComparison.OrdinalIgnoreCase));
         if (systemVolume is not null) KeyMetrics.Add(systemVolume);
         var pendingReboot = cards.FirstOrDefault(card => card.Title == "健康与安全")?.Items
             .FirstOrDefault(item => item.Label == "待重启");

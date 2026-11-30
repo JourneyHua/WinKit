@@ -175,7 +175,7 @@ public sealed class DiagnosticsViewModel : ObservableObject, IModule, IDisposabl
                 }
                 break;
             case "diagnostics":
-                SelectedTabIndex = issue.RuleId switch { "collector.unavailable" or "coverage" => 3, "exposure.listener" => 1, _ => 0 };
+                SelectedTabIndex = issue.RuleId switch { "collector.unavailable" or "coverage" => 3, "exposure.listener" => 1, "login.failures" or "login.success-after-failures" or "exposure.frp" => 2, _ => 0 };
                 _navigate?.Invoke("diagnostics");
                 Message = $"已定位：{issue.Title}。" + (issue.IsStale ? "证据含过期项，请先重新采集确认。" : "请结合原始证据核对实际影响。");
                 break;
@@ -288,7 +288,7 @@ public sealed class DiagnosticsViewModel : ObservableObject, IModule, IDisposabl
     private void AllowSelectedSource() { if (SelectedConnection is { RemoteAddress: var address } && System.Net.IPAddress.TryParse(address, out _)) ChangeDraft(s => s with { WhitelistedSourceAddresses = s.WhitelistedSourceAddresses.Append(address).Distinct().ToArray() }); }
     private void ChangeDraft(Func<MonitoringSettings, MonitoringSettings> change)
     {
-        try { var draft = JsonSerializer.Deserialize<MonitoringSettings>(SettingsJson, JsonOptions) ?? _settings; SettingsJson = JsonSerializer.Serialize(change(draft).Normalize(), JsonOptions); Message = "规则已加入草稿，请到设置页检查并保存。"; }
+        try { var draft = (JsonSerializer.Deserialize<MonitoringSettings>(SettingsJson, JsonOptions) ?? _settings).Normalize(); SettingsJson = JsonSerializer.Serialize(change(draft).Normalize(), JsonOptions); Message = "规则已加入草稿，请到设置页检查并保存。"; }
         catch (JsonException) { Message = "配置草稿无效，未修改规则。"; }
     }
     private async Task LoadHistoryAsync()

@@ -55,8 +55,8 @@ public sealed class DiskHealthItem
             if (PredictFailure == true) return "bad";
             if (Wear is >= 90 and <= 100) return "bad";
             if (Wear is >= 80 and <= 100 || Temperature is >= 70) return "warn";
-            if (HealthText.Equals("Unhealthy", StringComparison.OrdinalIgnoreCase) || HealthText == "不正常") return "bad";
-            if (HealthText.Equals("Warning", StringComparison.OrdinalIgnoreCase) || HealthText == "警告") return "warn";
+            if (HealthText == "2" || HealthText.Equals("Unhealthy", StringComparison.OrdinalIgnoreCase) || HealthText == "不正常") return "bad";
+            if (HealthText == "1" || HealthText.Equals("Warning", StringComparison.OrdinalIgnoreCase) || HealthText == "警告") return "warn";
             return PredictFailure == false ? "ok" : "unknown";
         }
     }
@@ -162,8 +162,10 @@ public sealed class DiskHealthService
                 return (disks, volumes, error);
             }
 
+            if (code != 0)
+                error = string.IsNullOrWhiteSpace(err) ? $"读取磁盘健康未完成（退出码 {code}）" : err.Trim();
             disks.AddRange(ParseDisks(output));
-            if (disks.Count == 0) error = "未能读取物理磁盘健康信息；请刷新重试，必要时使用厂商工具核实。";
+            if (disks.Count == 0) error ??= "未能读取物理磁盘健康信息；请刷新重试，必要时使用厂商工具核实。";
         }
         catch (Exception ex)
         {

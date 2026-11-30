@@ -647,6 +647,9 @@ public sealed class AppManagerService
         catch { return null; }
     }
 
+    internal static bool IsPathInDirectory(string path, string directory)
+        => CleanupSafety.IsWithinDirectory(path, directory);
+
     private static string NormalizeLocation(string? path)
     {
         if (string.IsNullOrWhiteSpace(path)) return "";

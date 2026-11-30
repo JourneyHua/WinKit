@@ -37,6 +37,9 @@ internal static class Program
             Run("late UDP/IPv6, bounded listener selection and stable coverage", ListenerCoverage);
             Run("collection gaps remain visible and initial work is not failure", CollectionGaps);
             Run("history encryption, closed export schema and fresh aliases", HistoryPrivacy);
+            Run("same-hour history segments return latest alerts before random names", HistorySegmentOrder);
+            Run("malformed history envelopes preserve readable peers and skipped counts", HistoryCorruptEnvelopes);
+            Run("redacted history keeps allowlisted collector logon codes only", HistoryLogonTypes);
             Run("7/30 day retention, hard capacity and scoped clear", HistoryRetentionCapacity);
             Run("history disable and protection failure have no plaintext fallback", HistoryDisableFailure);
             Run("settings atomic protected persistence rejects tampering and unknown fields", SettingsPersistence);
@@ -296,6 +299,43 @@ internal static class Program
         var cipher = Convert.FromBase64String(doc.RootElement.GetProperty("Data").GetString()!); cipher[^1] ^= 1;
         File.WriteAllText(damaged, JsonSerializer.Serialize(new { Version = 1, Time = Epoch, Data = Convert.ToBase64String(cipher) }) + "\n");
         Check(h.ExportRedacted(Path.Combine(path, "damaged-export.jsonl")).SkippedRecords == 1, "tampered ciphertext skipped, never interpreted as plaintext");
+    }
+    private static void HistorySegmentOrder()
+    {
+        var path = DirectoryFor("history-order"); var protector = new TestProtector();
+        var history = new DiagnosticHistoryStore(path, protector: protector);
+        string Envelope(DateTimeOffset time, string title) => JsonSerializer.Serialize(new { Version = 1, Time = time,
+            Data = Convert.ToBase64String(protector.Protect(JsonSerializer.SerializeToUtf8Bytes(new { Time = time, State = "Observed",
+                Alert = new AnomalyAlert { Id = "process.handles:" + title, Title = title, Source = "Processes", FirstSeen = time, LastSeen = time } }))) });
+        var older = Path.Combine(path, "alert-" + Epoch.ToString("yyyyMMddHH") + "-ffffffffffffffffffffffffffffffff.jsonl");
+        var newer = Path.Combine(path, "alert-" + Epoch.ToString("yyyyMMddHH") + "-00000000000000000000000000000000.jsonl");
+        File.WriteAllText(older, Envelope(Epoch, "older") + "\n");
+        File.WriteAllText(newer, Envelope(Epoch.AddMinutes(1), "newer") + "\n");
+        File.SetLastWriteTimeUtc(older, Epoch.UtcDateTime); File.SetLastWriteTimeUtc(newer, Epoch.AddMinutes(1).UtcDateTime);
+        Check(history.ReadRecentAlerts(1).Single().Title == "newer", "latest segment wins when GUID lexical order is reversed");
+        Check(history.ReadRecentAlerts(2).Select(a => a.Title).SequenceEqual(new[] { "newer", "older" }), "cross-segment recent order follows write time");
+    }
+    private static void HistoryCorruptEnvelopes()
+    {
+        var path = DirectoryFor("history-corruption"); var history = new DiagnosticHistoryStore(path, protector: new TestProtector());
+        history.Append(PrivateSnapshot(Epoch));
+        var alertFile = Directory.GetFiles(path, "alert-*.jsonl").Single();
+        File.AppendAllLines(alertFile, new[] { "null", "{", "{\"Version\":1,\"Data\":null}", "{\"Version\":1}", "{\"Version\":1,\"Data\":\"\"}", "{\"Version\":2,\"Data\":\"AA==\"}", "{\"Version\":1,\"Data\":\"invalid-base64!\"}" });
+        Check(history.ReadRecentAlerts().Single().Title == "PRIVATE_MARKER", "damaged envelopes never discard valid alert peers");
+        var exported = history.ExportRedacted(Path.Combine(path, "corrupt-export.jsonl"));
+        Check(exported.AlertRecords == 1 && exported.DetailRecords == 1 && exported.SkippedRecords == 7, "each malformed or unsupported envelope is counted and skipped");
+    }
+    private static void HistoryLogonTypes()
+    {
+        var path = DirectoryFor("history-logon-types"); var history = new DiagnosticHistoryStore(path, protector: new TestProtector());
+        history.Append(Snapshot(Epoch) with { Exposure = new() { CollectedAt = Epoch, LoginEvents =
+            [new() { TimeCreated = Epoch, EventId = 4624, LogonType = "10 · 远程交互（RDP）" }, new() { TimeCreated = Epoch, EventId = 4624, LogonType = "3 · 网络" },
+             new() { TimeCreated = Epoch, EventId = 4624, LogonType = "2" }, new() { TimeCreated = Epoch, EventId = 4624, LogonType = "PRIVATE_MARKER" }] } });
+        var destination = Path.Combine(path, "types-export.jsonl"); history.ExportRedacted(destination);
+        using var detail = JsonDocument.Parse(File.ReadLines(destination).Skip(1).Single());
+        var codes = detail.RootElement.GetProperty("logins").EnumerateArray().Select(e => e.GetProperty("logonType").GetString());
+        Check(codes.SequenceEqual(new[] { "10", "3", "2", "Unknown" }), "collector descriptions become closed numeric codes while arbitrary strings stay denied");
+        Check(!File.ReadAllText(destination).Contains("PRIVATE_MARKER", StringComparison.Ordinal), "login descriptions cannot leak arbitrary values into export");
     }
     private static void HistoryRetentionCapacity()
     {

@@ -86,6 +86,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Selftest failed with exit code $LASTEXITCODE" }
           dotnet run --project tools/Probe/Probe.csproj -c Release --no-build -- --diff-disk-selftest
           if ($LASTEXITCODE -ne 0) { throw "Diff/disk uncertainty regression failed with exit code $LASTEXITCODE" }
+          dotnet run --project tools/Probe/Probe.csproj -c Release --no-build -- --ui-settings-selftest
+          if ($LASTEXITCODE -ne 0) { throw "UI settings regression failed with exit code $LASTEXITCODE" }
 
       - name: Package management and page-cache regression tests
         shell: pwsh

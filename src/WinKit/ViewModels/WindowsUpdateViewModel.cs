@@ -138,6 +138,7 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
 
     private void Pause(int days)
     {
+        if (IsBusy) return;
         if (Native.RequireAdmin("暂停系统更新") is { } adminNeeded)
         {
             SetError(adminNeeded);
@@ -165,6 +166,7 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
 
     private void Resume()
     {
+        if (IsBusy) return;
         if (Native.RequireAdmin("恢复系统更新") is { } adminNeeded)
         {
             SetError(adminNeeded);
@@ -194,7 +196,7 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
         if (IsBusy) return;
 
         var confirm = MessageBox.Show(
-            "将清空 Windows 更新的下载缓存（C:\\Windows\\SoftwareDistribution\\Download）。\n\n" +
+            $"将清空 Windows 更新的下载缓存（{WindowsUpdateService.DownloadFolder}）。\n\n" +
             "若 wuauserv 原本运行，将临时停止并在结束后恢复；原本停止的服务保持停止。\n" +
             "已安装的补丁不受影响，正在下载的更新需要重新下载。确定继续吗？",
             "清理更新下载缓存", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
@@ -251,8 +253,13 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
         _setBusy?.Invoke(true);
         try
         {
-            // sc stop 会等 service 真正停下，可能在 UI 线程阻塞几十秒，必须放后台
+            // 服务请求完成后还需确认实际状态，整个等待放在后台。
             var (stopOk, stopMsg) = await Task.Run(() => _service.RunService("wuauserv", "stop"));
+            if (!stopOk)
+            {
+                SetError($"重启服务失败（停止阶段）：{stopMsg}");
+                return;
+            }
             var (startOk, startMsg) = await Task.Run(() => _service.RunService("wuauserv", "start"));
 
             if (startOk)
@@ -284,7 +291,7 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
         => Open("ms-settings:windowsupdate");
 
     private void OpenCacheFolder()
-        => Open(@"C:\Windows\SoftwareDistribution\Download");
+        => Open(WindowsUpdateService.DownloadFolder);
 
     private void Open(string target)
     {

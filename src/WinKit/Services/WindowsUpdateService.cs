@@ -43,7 +43,8 @@ public sealed class WindowsUpdateService
     private const string UsoKeyHkcu = @"Software\Microsoft\WindowsUpdate\UX\Settings";
     private const string WuPolicyKey = @"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate";
     private const string WuKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update";
-    private const string DownloadFolder = @"C:\Windows\SoftwareDistribution\Download";
+    internal static string DownloadFolder { get; } = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.Windows), "SoftwareDistribution", "Download");
 
     private readonly ChangeJournal _journal;
 
@@ -151,13 +152,12 @@ public sealed class WindowsUpdateService
         {
             var match = System.Text.RegularExpressions.Regex.Match(sub, @"KB\d{6,8}");
             if (!match.Success) continue;
-            if (!seen.Add(match.Value)) continue;
-
             var path = RegPath.Hklm($@"{cbs}\{sub}");
             var state = Reg.GetInt(path, "CurrentState") ?? 0;
 
             // 0x70 = 已安装；其它状态（已取代/暂存）不列
             if ((state & 0x70) != 0x70) continue;
+            if (!seen.Add(match.Value)) continue;
 
             DateTime? installed = null;
             var high = Reg.GetInt(path, "InstallTimeHigh");
@@ -386,121 +386,99 @@ public sealed class WindowsUpdateService
         if (!Directory.Exists(DownloadFolder))
             return (0, 0, "无法访问更新下载缓存目录，未执行清理");
 
-        return CleanCacheCore(
-            () => QueryServiceStatus("wuauserv"),
-            verb => RunService("wuauserv", verb),
-            expected => WaitForServiceStatus("wuauserv", expected),
-            () => new DirectoryInfo(DownloadFolder).EnumerateFiles("*", SearchOption.AllDirectories),
-            progress);
+        return CleanCacheCore(() => QueryServiceStatus("wuauserv"),
+            verb => RunService("wuauserv", verb), CleanDownloadFiles, progress);
     }
 
-    // 将系统边界作为委托传入，fixture 可验证失败与恢复路径而不接触真实服务。
-    private static (long Freed, int Count, string? Error) CleanCacheCore(
-        Func<string> queryStatus,
-        Func<string, (bool Ok, string Message)> changeService,
-        Func<string, bool> waitForStatus,
-        Func<IEnumerable<FileInfo>> enumerateFiles,
-        Action<string>? progress)
+    // 状态转换与文件操作分离，回归检查可注入模拟行为，不接触系统服务或更新目录。
+    internal static (long Freed, int Count, string? Error) CleanCacheCore(
+        Func<string> queryState, Func<string, (bool Ok, string Message)> runService,
+        Func<(long Freed, int Count, string? Error)> cleanFiles, Action<string>? progress = null)
     {
-        long freed = 0;
-        var count = 0;
-        var failedCount = 0;
-        var failedFiles = new List<string>();
-        var errors = new List<string>();
-        var wasRunning = false;
-        var stopRequested = false;
+        var initialState = queryState();
+        if (initialState is not ("RUNNING" or "STOPPED"))
+            return (0, 0, "无法确认 Windows 更新服务的稳定状态，未清理缓存；请稍后重试");
 
+        var restoreRunning = initialState == "RUNNING";
+        (long Freed, int Count, string? Error) result = (0, 0, null);
         try
         {
-            var initialState = queryStatus();
-            if (initialState is not ("RUNNING" or "STOPPED"))
+            var canClean = true;
+            if (restoreRunning)
             {
-                errors.Add("无法确认 Windows 更新服务原状态，未执行清理；请稍后刷新后重试");
-            }
-            else
-            {
-                wasRunning = initialState == "RUNNING";
-                var canDelete = true;
-                if (wasRunning)
+                Notify("停止 Windows 更新服务…");
+                var stop = runService("stop");
+                if (!stop.Ok)
                 {
-                    progress?.Invoke("停止 Windows 更新服务…");
-                    stopRequested = true;
-                    var (ok, message) = changeService("stop");
-                    if (!ok)
-                    {
-                        errors.Add($"停止 Windows 更新服务失败，未删除缓存：{message}");
-                        canDelete = false;
-                    }
-                    else if (!waitForStatus("STOPPED"))
-                    {
-                        errors.Add("未能确认 Windows 更新服务已停止，未删除缓存；请稍后重试");
-                        canDelete = false;
-                    }
+                    result.Error = $"停止更新服务失败，未清理缓存：{stop.Message}";
+                    canClean = false;
                 }
+            }
 
-                if (canDelete)
-                {
-                    progress?.Invoke("正在清理更新下载缓存…");
-                    foreach (var file in enumerateFiles())
-                    {
-                        try
-                        {
-                            var size = file.Length;
-                            file.Delete();
-                            freed += size;
-                            count++;
-                        }
-                        catch (Exception ex)
-                        {
-                            failedCount++;
-                            if (failedFiles.Count < 3) failedFiles.Add($"{file.Name}：{ex.Message}");
-                        }
-                    }
-                }
+            if (canClean && queryState() != "STOPPED")
+            {
+                result.Error = "未确认 Windows 更新服务已停止，未清理缓存";
+                canClean = false;
             }
+            if (canClean) result = cleanFiles();
         }
         catch (Exception ex)
         {
-            errors.Add($"缓存清理未完成：{ex.Message}");
+            result.Error = ex.Message;
         }
         finally
         {
-            // 原先停止的服务必须保持停止；恢复失败也属于本次结果的一部分。
-            if (wasRunning && stopRequested)
+            if (restoreRunning)
+            {
+                Notify("恢复 Windows 更新服务…");
+                try
+                {
+                    var start = runService("start");
+                    if (!start.Ok) AppendError($"恢复更新服务失败：{start.Message}");
+                    else if (queryState() != "RUNNING")
+                        AppendError("未确认 Windows 更新服务已恢复运行，请在系统服务中检查 wuauserv");
+                }
+                catch (Exception ex) { AppendError($"恢复更新服务失败：{ex.Message}"); }
+            }
+        }
+        return result;
+
+        void AppendError(string error) => result.Error = string.IsNullOrEmpty(result.Error) ? error : $"{result.Error}；{error}";
+        void Notify(string message)
+        {
+            // 状态显示回调失败不能中断服务恢复。
+            try { progress?.Invoke(message); } catch (Exception) { }
+        }
+    }
+
+    private static (long Freed, int Count, string? Error) CleanDownloadFiles()
+    {
+        long freed = 0;
+        var count = 0;
+        var failed = 0;
+        var failedFiles = new List<string>();
+        string? error = null;
+        try
+        {
+            foreach (var file in new DirectoryInfo(DownloadFolder).EnumerateFiles("*", SearchOption.AllDirectories))
             {
                 try
                 {
-                    if (queryStatus() != "RUNNING")
-                    {
-                        try { progress?.Invoke("恢复 Windows 更新服务原运行状态…"); }
-                        catch (Exception ex) { errors.Add($"报告恢复进度失败：{ex.Message}"); }
-                        var (ok, message) = changeService("start");
-                        if (!ok) errors.Add($"恢复 Windows 更新服务失败：{message}；请在系统服务中检查 wuauserv");
-                        else if (!waitForStatus("RUNNING"))
-                            errors.Add("未能确认 Windows 更新服务已恢复运行，请在系统服务中检查 wuauserv");
-                    }
+                    var size = file.Length;
+                    file.Delete();
+                    freed += size;
+                    count++;
                 }
                 catch (Exception ex)
                 {
-                    errors.Add($"恢复 Windows 更新服务失败：{ex.Message}；请在系统服务中检查 wuauserv");
+                    failed++;
+                    if (failedFiles.Count < 3) failedFiles.Add($"{file.Name}：{ex.Message}");
                 }
             }
         }
-
-        if (failedCount > 0)
-            errors.Add($"有 {failedCount} 个缓存文件未删除（可能被占用或无权限）：{string.Join("；", failedFiles)}");
-        return (freed, count, errors.Count == 0 ? null : string.Join("\n", errors));
-    }
-
-    private static bool WaitForServiceStatus(string name, string expected)
-    {
-        var timer = Stopwatch.StartNew();
-        do
-        {
-            if (QueryServiceStatus(name) == expected) return true;
-            Thread.Sleep(200);
-        } while (timer.Elapsed < TimeSpan.FromSeconds(15));
-        return false;
+        catch (Exception ex) { error = ex.Message; }
+        if (failed > 0) error = $"{failed} 个文件被占用或无法删除：{string.Join("；", failedFiles)}" + (error is null ? "" : $"；{error}");
+        return (freed, count, error);
     }
 
     /// <summary>解析 sc query 的 STATE 行，返回 RUNNING / STOPPED / START_PENDING 等；查不到返回空串。</summary>
@@ -509,11 +487,10 @@ public sealed class WindowsUpdateService
         try
         {
             var (code, output, _) = AppManagerService
-                .RunProcessAsync("sc.exe", $"query \"{name}\"", TimeSpan.FromSeconds(10), AppManagerService.GetOemEncoding())
+                .RunProcessAsync("sc.exe", $"query \"{name}\"", TimeSpan.FromSeconds(2), AppManagerService.GetOemEncoding())
                 .GetAwaiter()
                 .GetResult();
             if (code != 0) return "";
-
             foreach (var line in output.Split('\n'))
             {
                 var trimmed = line.Trim();
@@ -536,17 +513,31 @@ public sealed class WindowsUpdateService
 
     public (bool Ok, string Message) RunService(string name, string verb)
     {
-        // 走统一的 RunProcessAsync：OEM 代码页解码、超时杀掉进程、避免
-        // ReadToEnd 阻塞在 WaitForExit 之后这些细节它都已经处理好了。
+        if (verb is not ("stop" or "start")) return (false, "不支持的服务操作");
+        var targetState = verb == "stop" ? "STOPPED" : "RUNNING";
+        if (QueryServiceStatus(name) == targetState) return (true, $"{name} 已处于 {targetState}");
+
         var (code, output, err) = AppManagerService
             .RunProcessAsync("sc.exe", $"{verb} \"{name}\"", TimeSpan.FromSeconds(15), AppManagerService.GetOemEncoding())
             .GetAwaiter()
             .GetResult();
 
-        if (code == 0) return (true, $"已{(verb == "stop" ? "停止" : "启动")} {name}");
+        if (code != 0)
+        {
+            if (QueryServiceStatus(name) == targetState) return (true, $"{name} 已处于 {targetState}");
+            var message = string.IsNullOrWhiteSpace(output) ? err : output;
+            return (false, string.IsNullOrWhiteSpace(message) ? $"sc.exe 退出码 {code}" : message.Trim());
+        }
 
-        var message = string.IsNullOrWhiteSpace(output) ? err : output;
-        return (false, string.IsNullOrWhiteSpace(message) ? $"sc.exe 退出码 {code}" : message.Trim());
+        // sc.exe 成功只表示请求已接受，不能把 STOP_PENDING / START_PENDING 当成完成。
+        var clock = Stopwatch.StartNew();
+        do
+        {
+            if (QueryServiceStatus(name) == targetState)
+                return (true, $"已{(verb == "stop" ? "停止" : "启动")} {name}");
+            Thread.Sleep(250);
+        } while (clock.Elapsed < TimeSpan.FromSeconds(15));
+        return (false, $"{name} 操作已请求，但在超时前未确认达到 {targetState}");
     }
 
     /// <summary>是否存在被策略托管的更新配置（企业环境会覆盖暂停开关）。</summary>

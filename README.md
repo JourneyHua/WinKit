@@ -397,7 +397,9 @@ Windows 11 上的一站式轻量系统管家：**体检与维护（一键体检�
 
 SDK 装在用户目录（避免 UAC）：`%USERPROFILE%\dotnet-sdk\dotnet.exe`，或直接用你机器上任意 `dotnet`（.NET 10 SDK）。
 
-```bash
+以下命令从仓库根目录运行；构建与探针各自的副作用见命令注释和对应说明。
+
+```powershell
 # 编译
 dotnet build WinKit.slnx
 
@@ -418,7 +420,19 @@ dist\WinKit-v1.15.0-win-x64.exe --motion-smoke C:\temp\smoke-motion
 dotnet run --project tools/Probe -- report.txt
 
 # 自测：快照/撤销/还原保真/32-64 视图、解析器、分类器与交互状态等；用例数随版本变化
+# 写入类用例会使用带唯一标识的专用 HKCU 键（WinKitSelfTest / Classes\WinKitViewSelfTest_*）与隔离文件
+# 还会读取真实本机状态；结束时尝试清理本次夹具
 dotnet run --project tools/Probe -- --selftest
+
+# 撤销可靠性专项：隔离文件/备份目录与专用 HKCU 键，不是纯只读测试
+dotnet run --project tools/Probe -- --journal-selftest
+
+# UI 设置损坏/默认值/有效偏好回归：只写专用临时目录，不改真实 ui.json 或注册表
+# 需要测试进程可写的 TEMP；隔离目录通过不能替代默认环境的通过证据
+dotnet run --project tools/Probe -- --ui-settings-selftest
+
+# 应用图标只读校验（需 Python + Pillow）：ICO 各尺寸、Windows 原生加载及项目资源声明
+python tools/Generate-AppIcon.py --verify-only
 
 # npm、共享软件快照、目录搜索与大文件 Top300 专项（只写各自隔离夹具，不修改实际软件）
 dotnet run --project tools/NpmProbe -c Release
@@ -443,12 +457,13 @@ dotnet run --project tools/UpdateProbe -- --fixture dist/publish/WinKit.exe
 
 # Windows 文件替换事务：仅写入探针自己的临时目录，不执行夹具
 dotnet run --project tools/UpdateInstallerProbe -- --fixture dist/publish/WinKit.exe
-
-# 无人值守维护（计划任务用的就是这条命令）：清理 + 体检报告 + 写日志
-WinKit.exe --maintain
 ```
 
 `build.cmd` 在 `dist/` 生成 `WinKit-v<版本>-win-x64.exe` 与 `WinKit-v<版本>-win-x64.update.json`。这是内置更新使用的默认 EXE 和配套元数据；普通 solution build 与 Probe 仍使用框架依赖构建，避免项目引用受自包含设置影响。
+
+### 无人值守维护（真实操作）
+
+`WinKit.exe --maintain` 是计划任务使用的实际维护入口：会按默认清理规则删除满足 120 分钟年龄限制的文件，生成体检报告并写入日志。只在明确需要维护的机器上执行，不要把它作为构建或探针自测命令。它不会自行提权。
 
 ### 无参数直接启动验收
 
@@ -487,8 +502,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/StartupProbe/Invoke-St
 
 GitHub Actions 对 `master` 推送、面向 `master` 的 pull request、`v*` 标签及手动触发运行构建与检查；只有标签触发创建 Release。手动触发还会构建并验收两个可选 EXE，便于打 tag 前完成全部产物预检，不创建 Release。以工作流中的断言和本次运行日志为准，以下不是当前工作树已通过测试的声明。
 
-1. **服务层自测**：`tools/Probe --selftest` 与 npm、软件快照、结果集、导航生命周期、报告缓存专项返回非零即失败；用例数随代码变化，不固定为某个总数。`--selftest` 属于 Probe，不是 `WinKit.exe` 的参数。
-2. **界面离屏自检**：直接运行 `asInvoker`、win-x64 自包含单 EXE；通过自检的同一个 EXE 才用于 Release。检查进程退出码、`SMOKE OK`、模块渲染数量达到工作流要求及关键模块数据、空态/错误原因。另检查列宽拖动、子视图隐藏、应用操作列未挤压或横向溢出、拖放放行、非模态导航/可撤销反馈，以及 14 页错误提示均不遮挡操作按钮。
+1. **服务层自测**：`tools/Probe --selftest`、`--ui-settings-selftest` 与 npm、软件快照、结果集、导航生命周期、报告缓存专项返回非零即失败；用例数随代码变化，不固定为某个总数。`--selftest` 属于 Probe，不是 `WinKit.exe` 的参数。
+2. **界面离屏自检**：直接运行 `asInvoker`、win-x64 自包含单 EXE；通过自检的同一个 EXE 才用于 Release。检查进程退出码、`SMOKE OK`、模块渲染数量达到工作流要求及关键模块数据、空态/错误原因。另检查列宽拖动、子视图隐藏、应用操作列未挤压或横向溢出、拖放放行、非模态导航/可撤销反馈，以及 15 页错误提示均不遮挡操作按钮。
 3. **更新协议与替换事务**：更新探针检查正式版筛选、来源及重定向限制、24 小时节流、流式进度、取消/失败清理、版本与自包含单文件校验，并拒绝同版本的框架依赖 EXE；事务探针验证原路径替换、占用、取消、硬链接/目录重解析点防护、失败时保留原文件与成功后的临时保护清理。
 4. **发布清单与普通启动核对**：直接读取 exe 中嵌入的清单，要求 `level="asInvoker"`，拒绝 `level="requireAdministrator"`；最终命名的 EXE 还必须无参数、默认环境通过真实主窗口交互和正常关闭检查，并核对进程 SID 与完整性。这用于验证启动权限模型，不用于保证 SmartScreen 行为。
 5. **公开包真实更新**：标签发行完成后，在独立 Windows job 中运行低版本单 EXE 探针，通过生产服务从本仓库正式 Release 下载新版，完成助手就绪、旧进程退出、同路径替换和新 GUI 启动；核对 SHA-256、版本、用户 SID、完整性级别、更新成功提示以及临时保护清理。探针仅在自己创建的 GUID 临时目录运行，不替换用户已有程序。
@@ -504,7 +519,7 @@ GitHub Actions 对 `master` 推送、面向 `master` 的 pull request、`v*` 标
 - `elevation: ... navigation=nonmodal` / `ux-interactions: ... result=OK`：浏览走正常的非模态导航路径，并检查权限说明与可撤销反馈状态。
 - `ux-backup` / `ux-path` / `ux-diff` / `ux-close`：分别验证完整恢复预览与内容变化拒绝、分作用域草稿和冲突保留、结果与比较范围绑定，以及操作完成后安全关闭。
 - `ux-update: ... result=OK`：在真实更新面板操作按钮，验证手动检查失败重试、更新说明、下载取消/重试/校验、操作忙碌保护、助手就绪后才允许关闭，以及 PATH 草稿丢弃提醒；网络边界使用隔离夹具。
-- `ux-errors: pages=14 buttons=unobstructed result=OK`：逐页显示真实错误提示，检查其不遮挡任何可见操作按钮，并保留截图。
+- `ux-errors: pages=15 buttons=unobstructed result=OK`：逐页显示真实错误提示，检查其不遮挡任何可见操作按钮，并保留截图。
 - `theme: ... visual=True result=OK`：在同一真实窗口验证浅色/深色背景与已创建文本的前景同步切换。
 
 失败时可查看上传的 `smoke-log` artifact，其中包括 `smoke-out/smoke.log`、各模块及错误状态的 PNG 截图，以及标准输出/错误；权限相关写入与真实桌面操作仍需在相应桌面权限下验证。

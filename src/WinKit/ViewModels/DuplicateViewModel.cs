@@ -202,7 +202,8 @@ public sealed class DuplicateViewModel : ObservableObject, IModule
             if (!raw.EndsWith(suffix, StringComparison.Ordinal)) continue;
 
             var numberPart = raw[..^suffix.Length].Trim();
-            if (!double.TryParse(numberPart, out var value) || value < 0)
+            if (!double.TryParse(numberPart, out var value) || !double.IsFinite(value)
+                || value < 0 || value * factor >= 9223372036854775808d)
             {
                 error = $"无法识别的最小体积：{text}";
                 return 1024;
@@ -211,7 +212,8 @@ public sealed class DuplicateViewModel : ObservableObject, IModule
             return (long)(value * factor);
         }
 
-        if (double.TryParse(raw, out var bytes) && bytes >= 0) return (long)bytes;
+        if (double.TryParse(raw, out var bytes) && double.IsFinite(bytes)
+            && bytes >= 0 && bytes < 9223372036854775808d) return (long)bytes;
 
         error = $"无法识别的最小体积：{text}";
         return 1024;
