@@ -427,6 +427,7 @@ internal static class Program
         var view = FindVisualChild<UserControl>(root, c => c.GetType().Namespace == "WinKit.Views" && c.GetType().Name == expectedView);
         Check(view is not null && ReferenceEquals(view.DataContext, _vm.CurrentViewModel), page + " resolves actual compiled " + expectedView + " with correct DataContext");
         if (view is null) return;
+        if (page == "diagnostics") InspectDiagnosticGuidance(view);
         var tabs = FindVisualChild<TabControl>(view, _ => true);
         var tabsInspected = 0;
         if (tabs is not null)
@@ -454,6 +455,25 @@ internal static class Program
         });
         if (page == "overview") InspectOverviewVisibility(view, width, height);
         if (screenshotPath is not null) SaveScreenshot(root, screenshotPath);
+    }
+
+    private static void InspectDiagnosticGuidance(UserControl view)
+    {
+        var panel = Descendants(view).OfType<ContentControl>().Single(c => c.Name == "SelectedGuidancePanel");
+        _vm.Diagnostics.SelectedAlert = null; DrainDispatcher(); _window.UpdateLayout();
+        Check(panel.Content is null && panel.Visibility == Visibility.Collapsed, "diagnostic guidance has no content before a warning is selected");
+        InspectBindings(view, "diagnostics/no-selection");
+        _vm.Diagnostics.SelectedAlert = _vm.Diagnostics.Snapshot.Alerts.First(a => a.Id == "process.handles:fixture-a");
+        DrainDispatcher(); _window.UpdateLayout();
+        var issue = panel.Content as DiagnosticIssue;
+        Check(panel.IsVisible && issue is { RuleId: "process.handles", IsStale: true }, "selecting a warning displays its factual guidance and stale state");
+        var button = Descendants(panel).OfType<Button>().Single();
+        Check(ReferenceEquals(button.Command, _vm.Diagnostics.OpenIssueCommand) && button.CommandParameter is DiagnosticIssue { RuleId: "process.handles" }, "selected diagnostic guidance binds its action and exact issue");
+        Check(Descendants(panel).OfType<TextBlock>().Any(t => t.IsVisible && t.Text == issue?.Recommendation), "selected diagnostic guidance displays its concrete recommendation");
+        InspectBindings(view, "diagnostics/selected-guidance");
+        _vm.Diagnostics.SelectedAlert = null; DrainDispatcher(); _window.UpdateLayout();
+        Check(panel.Content is null && panel.Visibility == Visibility.Collapsed, "clearing selection removes the guidance template safely");
+        InspectBindings(view, "diagnostics/cleared-selection");
     }
 
     private static void InspectBindings(DependencyObject root, string page)
