@@ -6,7 +6,7 @@
 
 ## 交付与基线
 
-- 以 origin/master 的 `44e55b7`（v1.17.0）为基线，先用 `c7f4243` 保存原有工作，再以 `c62224f` 合并到本地 master，逐个解决冲突并保留双方安全边界。原有未提交修改未被覆盖；其它工作树未改动。
+- 以 origin/master 的 `44e55b7`（v1.17.0）为基线，先用 `c7f4243` 保存原有工作，再以 `c62224f` 合并到本地 master，逐个解决冲突并保留双方安全边界。实现提交为 `05cbd83`。原有未提交修改未被覆盖；其它工作树未改动。
 - 最终 Release 构建 **0 警告、0 错误**；实际 DLL 的 WPF 集成 **890 项通过、0 失败、0 绑定错误**，15 条布局记录，用户设置哈希前后相同。
 - 已移除 65 个核实后的本地副本/缓存文件，逻辑长度合计 **1,069,643,198 字节（约 1,020.1 MiB）**；保留唯一包、更新夹具、原始失败日志、补丁和其它工作树。
 - R22 采用关闭自动回收的安全收口；R19/R24/R42 对无法可靠判断的数据保留未知，避免以推测替代结果。
@@ -600,7 +600,7 @@ sc 返回成功后仍确认目标状态；停服失败拒绝删缓存；保留�
 | SecurityBackupMutationProbe / JournalPrewriteProbe | 29/29 / 40/40 | 默认 TEMP/TMP、系统 dotnet 宿主，假外部边界；GUID 夹具清理完毕，源码/目标程序集哈希核对一致。 |
 | 有时限进程 / 工作区清理 | 3 场景 20 项 / 26/26 | 使用现有 PowerShell 7.6.10，不更改执行策略；成功/非零/超时、同一进程身份、精确文件授权清理与拒绝路径夹具。 |
 | 先前保留结果 | 历史证据 | 首轮 UpdateInstaller 18 组 513 项、Exposure 85、npm 50、图标 9 帧与身份策略 21 项通过。未将其计为本轮最终 DLL 的重新验收。 |
-| 静态及交付一致性 | 核对中 | 源码/文档/规则与完成记录一致；最终 diff 空白检查、文档链接、HTML 脚本检查随交付记录补齐。 |
+| 静态及交付一致性 | 通过 | 16 份文档、156 处本地引用、101 个唯一本地目标全部存在；5/5 PowerShell AST 无语法错误；发布门槛、git diff --check 与 HTML 脚本语法检查通过。 |
 
 最终集成证据：[integration-report.json](<tools/IntegrationProbe/artifacts/master-delivery/integration-report.json>)；构建日志：[product-build.log](<tools/IntegrationProbe/artifacts/master-delivery/product-build.log>)、[integration-build.log](<tools/IntegrationProbe/artifacts/master-delivery/integration-build.log>)。
 
