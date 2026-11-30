@@ -12,8 +12,17 @@ internal static class Program
     {
         Console.OutputEncoding = Encoding.UTF8;
 
+        if (args.Length > 1)
+        {
+            Console.Error.WriteLine("只能指定一个探针模式或报告文件路径。");
+            return 2;
+        }
+
         if (args.Length > 0 && args[0] == "--selftest")
             return SelfTest();
+
+        if (args.Length > 0 && args[0] == "--ui-settings-selftest")
+            return UiSettingsChecks.Run();
 
         if (args.Length > 0 && args[0] == "--journal-selftest")
             return JournalSelfTest() == 0 ? 0 : 1;
@@ -29,6 +38,12 @@ internal static class Program
 
         if (args.Length > 0 && args[0] == "--shelltree")
             return ShellTree();
+
+        if (args.Length > 0 && args[0].StartsWith("-", StringComparison.Ordinal))
+        {
+            Console.Error.WriteLine($"未知探针模式：{args[0]}");
+            return 2;
+        }
 
         var report = new StringBuilder();
 
@@ -689,18 +704,26 @@ internal static class Program
             // ---------- 任务栏固定项：读取不依赖管理员 ----------
             var taskbar = new TaskbarService(journal);
             var pinned = taskbar.LoadPinned();
-            Check("任务栏固定项可读取", pinned.Count > 0, $"实际 {pinned.Count} 个");
-            Check("固定项都有快捷方式路径", pinned.All(p => File.Exists(p.ShortcutPath)));
-            Check("CLSID 链接不算失效",
-                pinned.Where(p => p.IsShellItem).All(p => p.IsTargetMissing is null),
-                "空目标路径必须返回未知");
+            Console.WriteLine($"任务栏固定项读取完成：{pinned.Count} 个（允许为空）");
+            if (pinned.Count == 0)
+                Skip("固定项内容校验", "当前用户没有可读取的任务栏固定项");
+            else
+            {
+                Check("固定项都有快捷方式路径", pinned.All(p => File.Exists(p.ShortcutPath)));
+                Check("CLSID 链接不算失效",
+                    pinned.Where(p => p.IsShellItem).All(p => p.IsTargetMissing is null),
+                    "空目标路径必须返回未知");
+            }
 
             // ---------- 托盘图标记录 ----------
             var tray = taskbar.LoadTrayIcons();
-            Check("托盘记录可读取", tray.Count > 0, $"实际 {tray.Count} 条");
-            Check("托盘路径都已解析 KnownFolder",
-                tray.All(t => string.IsNullOrWhiteSpace(t.ResolvedPath) || !t.ResolvedPath.Contains('{')),
-                "解析后不该残留 GUID 前缀");
+            Console.WriteLine($"托盘记录读取完成：{tray.Count} 条（允许为空）");
+            if (tray.Count == 0)
+                Skip("托盘路径内容校验", "当前用户没有可读取的托盘记录");
+            else
+                Check("托盘路径都已解析 KnownFolder",
+                    tray.All(t => string.IsNullOrWhiteSpace(t.ResolvedPath) || !t.ResolvedPath.Contains('{')),
+                    "解析后不该残留 GUID 前缀");
             // 非空路径也可能因权限不足而未知；用确定性记录覆盖三态，避免依赖本机访问权限。
             Check("托盘记录的失效判定为三态",
                 new TrayIconItem { IsMissing = true }.IsMissingFile
@@ -1354,6 +1377,9 @@ internal static class Program
                 Check("Record拒绝无法完整捕获的注册表路径", Error(() => journal.Record("捕获失败",
                     new[] { (HiveKind.CurrentUser, invalidPath) }, () => executed = true)) is not null
                     && !executed && !journal.CanUndo);
+                Check("无法打开键时删除值不会假报成功", Error(() => Reg.DeleteValue(RegPath.Hkcu(invalidPath), "v"))
+                    is UnauthorizedAccessException);
+                Check("不存在的键删除值仍是幂等操作", Error(() => Reg.DeleteValue(RegPath.Hkcu(registryRoot + @"\missing"), "v")) is null);
                 Check("注册表删除失败返回值会转成恢复失败", Error(() => SnapshotEngine.Restore(new SnapshotKey
                 {
                     Hive = "HKCU", SubKey = invalidPath, Existed = false

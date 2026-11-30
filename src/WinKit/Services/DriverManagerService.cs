@@ -160,8 +160,10 @@ public sealed class DriverManagerService
             var output = outTask.GetAwaiter().GetResult();
             var err = errTask.GetAwaiter().GetResult();
 
-            if (process.ExitCode != 0 && string.IsNullOrWhiteSpace(output))
-                return (new List<DriverPackageItem>(), string.IsNullOrWhiteSpace(err) ? "调用 pnputil 失败" : err);
+            if (process.ExitCode != 0)
+                return (new List<DriverPackageItem>(), string.IsNullOrWhiteSpace(err)
+                    ? (string.IsNullOrWhiteSpace(output) ? $"调用 pnputil 失败（退出码 {process.ExitCode}）" : output.Trim())
+                    : err.Trim());
 
             return (ParsePnpUtilDrivers(output), null);
         }
@@ -309,7 +311,7 @@ public sealed class DriverManagerService
         if (string.IsNullOrWhiteSpace(safeOrig)) safeOrig = "driver";
         safeOrig = string.Concat(safeOrig.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c));
 
-        var folderName = $"{DateTime.Now:yyyyMMdd_HHmmss}_{Path.GetFileNameWithoutExtension(driver.PublishedName)}_{safeOrig}";
+        var folderName = $"{DateTime.Now:yyyyMMdd_HHmmss}_{Path.GetFileNameWithoutExtension(driver.PublishedName)}_{safeOrig}_{Guid.NewGuid():N}";
         var targetDir = Path.Combine(DriverBackupRoot, folderName);
         Directory.CreateDirectory(targetDir);
 

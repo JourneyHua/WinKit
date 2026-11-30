@@ -24,7 +24,7 @@ public sealed class DiskHealthItem
     public string HoursText => PowerOnHours is > 0 ? $"{PowerOnHours} 小时" : "—";
     public string ErrorText => ReadErrors is null && WriteErrors is null
         ? "—"
-        : $"{ReadErrors ?? 0} / {WriteErrors ?? 0}";
+        : $"{ReadErrors?.ToString() ?? "—"} / {WriteErrors?.ToString() ?? "—"}";
 
     /// <summary>
     /// 合并列：磨损 / 温度 / 通电 / 读写错误原先占 4 列共 360px，
@@ -40,7 +40,7 @@ public sealed class DiskHealthItem
             if (Temperature is > 0) parts.Add($"{Temperature} °C");
             if (PowerOnHours is > 0) parts.Add($"{PowerOnHours} 小时");
             if (ReadErrors is not null || WriteErrors is not null)
-                parts.Add($"错误 {ReadErrors ?? 0}/{WriteErrors ?? 0}");
+                parts.Add($"错误 {ErrorText}");
 
             return parts.Count == 0 ? "—" : string.Join(" · ", parts);
         }
@@ -52,17 +52,19 @@ public sealed class DiskHealthItem
         get
         {
             if (PredictFailure == true) return "bad";
-            if (Wear is >= 90) return "bad";
-            if (Wear is >= 80 || Temperature is >= 70) return "warn";
-            if (HealthText.Contains("警告", StringComparison.OrdinalIgnoreCase) ||
+            if (Wear is >= 90 and <= 100) return "bad";
+            if (Wear is >= 80 and <= 100 || Temperature is >= 70) return "warn";
+            if (HealthText == "1" || HealthText.Contains("警告", StringComparison.OrdinalIgnoreCase) ||
                 HealthText.Contains("Warning", StringComparison.OrdinalIgnoreCase)) return "warn";
-            if (HealthText.Contains("不正常", StringComparison.OrdinalIgnoreCase) ||
+            if (HealthText == "2" || HealthText.Contains("不正常", StringComparison.OrdinalIgnoreCase) ||
                 HealthText.Contains("Unhealthy", StringComparison.OrdinalIgnoreCase)) return "bad";
-            return "ok";
+            return PredictFailure == false || HealthText == "0"
+                || HealthText.Equals("Healthy", StringComparison.OrdinalIgnoreCase)
+                || HealthText is "正常" or "健康" ? "ok" : "unknown";
         }
     }
 
-    public string LevelText => Level switch { "bad" => "异常", "warn" => "注意", "ok" => "正常", _ => "" };
+    public string LevelText => Level switch { "bad" => "异常", "warn" => "注意", "ok" => "正常", _ => "未知" };
 
     public string SmartText => PredictFailure is null ? "不可用" : PredictFailure.Value ? "预测将故障" : "未预测故障";
 }
@@ -86,7 +88,10 @@ public sealed class DiskHealthService
 {
     private const string Script = """
         $ErrorActionPreference = 'SilentlyContinue'
+        $devices = @(Get-CimInstance -ClassName Win32_DiskDrive)
         $disks = @(Get-PhysicalDisk | ForEach-Object {
+            $serial = ([string]$_.SerialNumber).Trim()
+            $device = @($devices | Where-Object { $serial.Length -gt 0 -and ([string]$_.SerialNumber).Trim() -eq $serial })
             $r = $_ | Get-StorageReliabilityCounter
             [pscustomobject]@{
                 name = [string]$_.FriendlyName
@@ -94,11 +99,12 @@ public sealed class DiskHealthService
                 health = [string]$_.HealthStatus
                 size = [long]$_.Size
                 serial = [string]$_.SerialNumber
-                temp = if ($r) { [int]$r.Temperature } else { $null }
-                wear = if ($r) { [int]$r.Wear } else { $null }
-                hours = if ($r) { [long]$r.PowerOnHours } else { $null }
-                readErr = if ($r) { [long]$r.ReadErrorsTotal } else { $null }
-                writeErr = if ($r) { [long]$r.WriteErrorsTotal } else { $null }
+                pnp = if ($device.Count -eq 1) { [string]$device[0].PNPDeviceID } else { '' }
+                temp = if ($null -ne $r.Temperature) { [int]$r.Temperature } else { $null }
+                wear = if ($null -ne $r.Wear) { [int]$r.Wear } else { $null }
+                hours = if ($null -ne $r.PowerOnHours) { [long]$r.PowerOnHours } else { $null }
+                readErr = if ($null -ne $r.ReadErrorsTotal) { [long]$r.ReadErrorsTotal } else { $null }
+                writeErr = if ($null -ne $r.WriteErrorsTotal) { [long]$r.WriteErrorsTotal } else { $null }
             }
         })
         $smart = @(Get-CimInstance -Namespace root/wmi -ClassName MSStorageDriver_FailurePredictStatus |
@@ -151,18 +157,21 @@ public sealed class DiskHealthService
                 return (disks, volumes, error);
             }
 
+            if (code != 0)
+                error = string.IsNullOrWhiteSpace(err) ? $"读取磁盘健康未完成（退出码 {code}）" : err.Trim();
+
             using var doc = JsonDocument.Parse(output);
             var root = doc.RootElement;
 
-            var smartFailures = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var smartStatus = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
             if (root.TryGetProperty("smart", out var smart) && smart.ValueKind == JsonValueKind.Array)
             {
                 foreach (var s in smart.EnumerateArray())
                 {
-                    if (!s.TryGetProperty("predict", out var predict) || !predict.GetBoolean()) continue;
+                    if (!s.TryGetProperty("predict", out var predict) || predict.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) continue;
 
                     var instance = s.TryGetProperty("instance", out var inst) ? inst.GetString() ?? "" : "";
-                    smartFailures.Add(instance);
+                    if (instance.Length > 0) smartStatus[instance] = predict.GetBoolean();
                 }
             }
 
@@ -173,13 +182,11 @@ public sealed class DiskHealthService
                 {
                     var name = d.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
 
-                    bool? predictFailure = null;
-                    if (smartFailures.Count > 0)
-                    {
-                        // InstanceName 形如 SCSI\Disk&Ven_...\_0，用序号做匹配
-                        predictFailure = smartFailures.Any(x => x.Contains($"_{index}", StringComparison.OrdinalIgnoreCase))
-                                         || smartFailures.Count > index;
-                    }
+                    // Get-PhysicalDisk 的枚举顺序不是 WMI 实例身份。只在序列号能唯一连接到 PNP 标识时关联。
+                    var pnp = d.TryGetProperty("pnp", out var p) ? p.GetString() ?? "" : "";
+                    var instance = SmartAttributeService.MatchInstance(pnp, smartStatus.Keys);
+                    bool? predictFailure = instance is not null && smartStatus.TryGetValue(instance, out var prediction)
+                        ? prediction : null;
 
                     disks.Add(new DiskHealthItem
                     {
@@ -199,6 +206,7 @@ public sealed class DiskHealthService
                     index++;
                 }
             }
+            if (disks.Count == 0) error ??= "没有读到物理磁盘健康信息：可能是权限不足或存储控制器不支持";
         }
         catch (Exception ex)
         {

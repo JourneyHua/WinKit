@@ -126,7 +126,7 @@ public sealed class SystemRestoreService
         var script = $$"""
             $ErrorActionPreference = 'Stop'
             try {
-                Checkpoint-Computer -Description '{{safe}}' -RestorePointType 'MODIFY_SETTINGS'
+                Checkpoint-Computer -Description '{{safe}}' -RestorePointType 'MODIFY_SETTINGS' -WarningAction Stop
                 'OK'
             } catch {
                 'ERR ' + $_.Exception.Message

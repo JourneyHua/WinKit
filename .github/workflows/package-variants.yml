@@ -5,6 +5,7 @@ on:
     branches: ['**']
     paths:
       - 'src/WinKit/**'
+      - 'tools/StartupProbe/**'
       - 'build-variants.ps1'
       - '.github/workflows/package-variants.yml'
   workflow_dispatch:

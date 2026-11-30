@@ -17,8 +17,11 @@
             <WrapPanel Margin="0,6,0,4">
                 <TextBlock Text="{Binding CurrentVersionText}" Style="{StaticResource Muted}" Margin="0,0,12,0" />
                 <TextBlock Text="{Binding ReleaseSummary}" Style="{StaticResource Muted}"
+                           ToolTip="{Binding AvailableRelease.FileName}"
                            Visibility="{Binding HasUpdate, Converter={StaticResource BoolToVis}}" />
             </WrapPanel>
+            <TextBlock Text="下载格式：未压缩的 Windows x64 独立 EXE，内含 .NET 运行时，无需另装依赖。"
+                       Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,8" />
             <ScrollViewer MaxHeight="90" VerticalScrollBarVisibility="Auto" Margin="0,0,0,8"
                           Visibility="{Binding HasUpdate, Converter={StaticResource BoolToVis}}">
                 <TextBlock Text="{Binding ReleaseNotes}" TextWrapping="Wrap" Foreground="{DynamicResource Brush.Text}" />
@@ -36,8 +39,10 @@
                        Foreground="{DynamicResource Brush.Text}" AutomationProperties.LiveSetting="Polite" />
             <WrapPanel>
                 <Button Content="检查更新" Style="{StaticResource BtnSmall}" Command="{Binding CheckCommand}" Margin="0,0,8,4"
+                        ToolTip="只读取发布与校验信息，不下载 EXE，也不会自动重启。"
                         Visibility="{Binding ShowCheckAction, Converter={StaticResource BoolToVis}}" />
-                <Button Content="下载更新" Style="{StaticResource BtnPrimary}" Command="{Binding DownloadCommand}" Margin="0,0,8,4"
+                <Button Content="下载独立 EXE" Style="{StaticResource BtnPrimary}" Command="{Binding DownloadCommand}" Margin="0,0,8,4"
+                        ToolTip="下载完整独立 EXE；下载完成并校验后，由你选择重启更新。"
                         Visibility="{Binding CanDownload, Converter={StaticResource BoolToVis}}" />
                 <Button Content="重启并更新" Style="{StaticResource BtnPrimary}" Command="{Binding RestartCommand}" Margin="0,0,8,4"
                         Visibility="{Binding ShowRestartAction, Converter={StaticResource BoolToVis}}"

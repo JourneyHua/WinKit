@@ -13,13 +13,19 @@ namespace WinKit.Core
     {
         public static string ResolveIndirectString(string value) => value.StartsWith('@') ? "" : value;
         public static void NotifyAssociationsChanged() => throw new InvalidOperationException("Shell mutation is forbidden.");
-        public static void OpenPath(string value) => throw new InvalidOperationException("Launching is forbidden.");
+        public static bool OpenPath(string value, string? arguments = null) => throw new InvalidOperationException("Launching is forbidden.");
+    }
+    public static class Shortcuts
+    {
+        public static string ResolveLinkTarget(string value) => throw new InvalidOperationException("Shortcut COM access is forbidden.");
+        public static string Expand(string value) => Environment.ExpandEnvironmentVariables(value);
     }
 }
 namespace WinKit.Services
 {
     public static class ContextMenuService
     {
+        public static bool IsBlocked(string clsid) => throw new InvalidOperationException("Registry inspection is forbidden.");
         public static string? ExtractExecutable(string? command)
         {
             if (string.IsNullOrWhiteSpace(command)) return null;

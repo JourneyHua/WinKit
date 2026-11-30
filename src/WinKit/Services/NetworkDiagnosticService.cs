@@ -245,7 +245,8 @@ public sealed class NetworkDiagnosticService
             var watch = Stopwatch.StartNew();
             try
             {
-                var addresses = await Dns.GetHostAddressesAsync(domain);
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                var addresses = await Dns.GetHostAddressesAsync(domain, timeout.Token);
                 watch.Stop();
 
                 var text = string.Join(", ", addresses
@@ -273,33 +274,25 @@ public sealed class NetworkDiagnosticService
 
     public WifiInfo LoadWifi()
     {
+        var (code, output, error) = AppManagerService.RunProcessAsync(
+            "netsh.exe", "wlan show interfaces", TimeSpan.FromSeconds(8), AppManagerService.GetOemEncoding())
+            .GetAwaiter().GetResult();
+
+        if (code != 0)
+        {
+            var detail = string.Join(" · ", new[] { output, error }.Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
+            return new WifiInfo { State = string.IsNullOrWhiteSpace(detail) ? $"Wi-Fi 详情读取失败（错误码 {code}）" : detail };
+        }
+
+        return ParseWifiOutput(output);
+    }
+
+    internal static WifiInfo ParseWifiOutput(string output)
+    {
         var info = new WifiInfo();
 
         try
         {
-            var psi = new ProcessStartInfo
-            {
-                FileName = "netsh.exe",
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                // netsh 在中文 Windows 上按 OEM 代码页（CP936）输出，用 UTF-8 解会把
-                // “状态/信号/无线电类型”全变成替换字符，后面的键名匹配永远失败
-                StandardOutputEncoding = AppManagerService.GetOemEncoding(),
-                StandardErrorEncoding = AppManagerService.GetOemEncoding()
-            };
-            psi.ArgumentList.Add("wlan");
-            psi.ArgumentList.Add("show");
-            psi.ArgumentList.Add("interfaces");
-
-            using var process = Process.Start(psi);
-            if (process is null) return info;
-
-            var output = process.StandardOutput.ReadToEnd();
-            var error = process.StandardError.ReadToEnd();
-            process.WaitForExit(8000);
-
             if (string.IsNullOrWhiteSpace(output) ||
                 output.Contains("error 5", StringComparison.OrdinalIgnoreCase) ||
                 output.Contains("requires elevation", StringComparison.OrdinalIgnoreCase))
@@ -319,9 +312,8 @@ public sealed class NetworkDiagnosticService
                 foreach (var line in output.Split('\n'))
                 {
                     var trimmed = line.Trim();
-                    if (!trimmed.StartsWith(key, StringComparison.OrdinalIgnoreCase)) continue;
                     var idx = trimmed.IndexOf(':');
-                    if (idx < 0) continue;
+                    if (idx < 0 || !trimmed[..idx].Trim().Equals(key, StringComparison.OrdinalIgnoreCase)) continue;
                     return trimmed[(idx + 1)..].Trim();
                 }
 
@@ -345,8 +337,8 @@ public sealed class NetworkDiagnosticService
                 Channel = channel,
                 ReceiveRate = receive,
                 TransmitRate = transmit,
-                Connected = state.Contains("已连接", StringComparison.OrdinalIgnoreCase)
-                            || state.Contains("connected", StringComparison.OrdinalIgnoreCase)
+                Connected = state.Equals("已连接", StringComparison.OrdinalIgnoreCase)
+                            || state.Equals("connected", StringComparison.OrdinalIgnoreCase)
             };
         }
         catch (Exception)

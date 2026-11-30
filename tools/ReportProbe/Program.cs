@@ -36,6 +36,8 @@ internal static class Program
 
     private static async Task RunAsync()
     {
+        await CheckAsync("network state parsing, provider-specific events and safe report export", () => Task.FromResult(DiagnosticFixtures()));
+        await CheckAsync("update cache lifecycle refuses uncertain state and restores only originally running services", () => Task.FromResult(UpdateLifecycleFixtures()));
         await CheckAsync("first read stays asynchronous; repeated entries share in-flight work and completed snapshot", FirstReadAsync);
         await CheckAsync("manual recheck replaces report and timestamp; export serializers receive the current snapshot", RecheckAndExportAsync);
         await CheckAsync("unknown maintenance state stays cached; explicit maintenance refresh bypasses it", MaintenanceRefreshAsync);
@@ -58,6 +60,79 @@ internal static class Program
         {
             throw new InvalidOperationException(name, ex);
         }
+    }
+
+    private static object DiagnosticFixtures()
+    {
+        var disconnected = NetworkDiagnosticService.ParseWifiOutput("State : disconnected\nSSID : stale\nSignal : 12%");
+        var connected = NetworkDiagnosticService.ParseWifiOutput("State : connected\nSSID : office\nBSSID : 11:22:33:44:55:66\nSignal : 92%");
+        var chinese = NetworkDiagnosticService.ParseWifiOutput("状态 : 已连接\nSSID : 办公室\n信号 : 80%");
+        Require(!disconnected.Connected, "disconnected must not match connected as a substring");
+        Require(connected.Connected && connected.Ssid == "office" && connected.Signal == "92%", "connected Wi-Fi fields must match exact keys");
+        Require(chinese.Connected && chinese.Ssid == "办公室", "Chinese Wi-Fi state must remain supported");
+        Require(!NetworkDiagnosticService.ParseWifiOutput("State : not connected").Connected, "unknown state must not become connected");
+        Require(EventLogService.Categorize("Windows Error Reporting", "1001") == "应用崩溃", "WER 1001 is not by itself a blue screen");
+        Require(EventLogService.Categorize("Microsoft-Windows-WER-SystemErrorReporting", "1001") == "蓝屏 / 意外关机", "system bugcheck provider must retain blue-screen classification");
+        Require(EventLogService.Categorize("UnrelatedProvider", "1000") == "其它", "event IDs are provider-scoped");
+        var report = new HealthReport
+        {
+            Machine = "probe", User = "probe",
+            Sections = [new ReportSection { Title = "fixture", Level = "", Items = [new ReportItem { Label = "label|line\nnext", Value = "<script>&value", Detail = "path\\file\r\nnext" }] }]
+        };
+        var markdown = HealthReportService.ToMarkdown(report);
+        Require(markdown.Contains(@"label\|line<br>next"), "label pipes and newlines must stay within one Markdown cell");
+        Require(markdown.Contains("&lt;script&gt;&amp;value") && !markdown.Contains("<script>"), "Markdown cells must not interpret raw HTML");
+        Require(markdown.Contains(@"path\\file<br>next"), "backslashes and CRLF must survive export");
+        Require(markdown.Contains("## ℹ️ fixture") && !report.SummaryText.Contains("全部检查项正常"), "unassessed items must not claim all checks passed");
+        using var json = JsonDocument.Parse(HealthReportService.ToJson(report));
+        Require(json.RootElement.GetProperty("Sections")[0].GetProperty("Items")[0].GetProperty("Value").GetString() == "<script>&value", "JSON must preserve the original value");
+        return new { wifiStates = 4, eventProviders = 3, escapedExportCells = 3, realMachineActions = 0 };
+    }
+
+    private static object UpdateLifecycleFixtures()
+    {
+        var cases = 0;
+        var cleans = 0;
+        var verbs = new List<string>();
+        var state = "RUNNING";
+        (long Freed, int Count, string? Error) Clean() { cleans++; return (512, 2, null); }
+        (bool Ok, string Message) Run(string verb) { verbs.Add(verb); state = verb == "stop" ? "STOPPED" : "RUNNING"; return (true, "simulated"); }
+        var success = WindowsUpdateService.CleanCacheCore(() => state, Run, Clean);
+        Require(success == (512, 2, (string?)null) && verbs.SequenceEqual(new[] { "stop", "start" }) && state == "RUNNING", "running service must stop, clean and restore");
+        cases++;
+        verbs.Clear(); cleans = 0; state = "STOPPED";
+        var alreadyStopped = WindowsUpdateService.CleanCacheCore(() => state, Run, Clean);
+        Require(alreadyStopped.Freed == 512 && cleans == 1 && verbs.Count == 0 && state == "STOPPED", "originally stopped service must stay stopped");
+        cases++;
+        foreach (var uncertain in new[] { "", "STOP_PENDING", "START_PENDING" })
+        {
+            verbs.Clear(); cleans = 0; state = uncertain;
+            var refused = WindowsUpdateService.CleanCacheCore(() => state, Run, Clean);
+            Require(refused.Error is not null && cleans == 0 && verbs.Count == 0, "unknown or transitioning service must not clean or mutate");
+            cases++;
+        }
+        verbs.Clear(); cleans = 0; state = "RUNNING";
+        var stopFailure = WindowsUpdateService.CleanCacheCore(() => state, verb => { verbs.Add(verb); return (verb != "stop", "simulated stop failure"); }, Clean);
+        Require(stopFailure.Error?.Contains("停止更新服务失败") == true && cleans == 0 && verbs.SequenceEqual(new[] { "stop", "start" }), "stop failure must refuse deletion and attempt original-state recovery");
+        cases++;
+        verbs.Clear(); cleans = 0; state = "RUNNING";
+        var unconfirmed = WindowsUpdateService.CleanCacheCore(() => state, verb => { verbs.Add(verb); return (true, "request accepted only"); }, Clean);
+        Require(unconfirmed.Error?.Contains("未确认") == true && cleans == 0, "a successful command without stopped state must not clean");
+        cases++;
+        verbs.Clear(); cleans = 0; state = "RUNNING";
+        var restoreFailure = WindowsUpdateService.CleanCacheCore(() => state, verb =>
+        {
+            verbs.Add(verb);
+            if (verb == "start") return (false, "simulated start failure");
+            state = "STOPPED"; return (true, "simulated");
+        }, () => (128, 1, "one locked file"));
+        Require(restoreFailure.Freed == 128 && restoreFailure.Error?.Contains("one locked file") == true && restoreFailure.Error.Contains("恢复更新服务失败"), "partial cleanup and restoration errors must both survive");
+        cases++;
+        verbs.Clear(); state = "RUNNING";
+        var thrownCleanup = WindowsUpdateService.CleanCacheCore(() => state, Run, () => throw new IOException("simulated enumeration failure"), _ => throw new InvalidOperationException("simulated status callback failure"));
+        Require(thrownCleanup.Error == "simulated enumeration failure" && state == "RUNNING" && verbs.SequenceEqual(new[] { "stop", "start" }), "cleanup and progress exceptions must not prevent service restoration");
+        cases++;
+        return new { cases, injectedCommandsOnly = true, realServiceOrFileActions = 0 };
     }
 
     private static async Task<object> FirstReadAsync()

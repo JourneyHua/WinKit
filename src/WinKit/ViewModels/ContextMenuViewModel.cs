@@ -762,8 +762,7 @@ public sealed class ContextMenuViewModel : ObservableObject, IModule, IModuleAct
     {
         if (Native.RequireAdmin("修改右键菜单") is { } adminNeeded)
         {
-            Rollback(entry, enabled);
-            SetError(adminNeeded);
+            SetError(RollbackFailure(entry, enabled, adminNeeded));
             return;
         }
 
@@ -777,8 +776,7 @@ public sealed class ContextMenuViewModel : ObservableObject, IModule, IModuleAct
         }
         catch (Exception ex)
         {
-            Rollback(entry, enabled);
-            SetError($"{(enabled ? "启用" : "禁用")}「{entry.DisplayName}」失败：{ex.Message}");
+            SetError(RollbackFailure(entry, enabled, $"{(enabled ? "启用" : "禁用")}「{entry.DisplayName}」失败：{ex.Message}"));
         }
     }
 
@@ -806,16 +804,23 @@ public sealed class ContextMenuViewModel : ObservableObject, IModule, IModuleAct
     }
 
     /// <summary>
-    /// 回滚勾选状态。必须先摘掉回调：IsDisabled 的 setter 会再次触发 ToggleRequested，
-    /// 若反向写入也失败就会无限互递归，StackOverflow 会直接杀掉进程、连提示都留不下。
-    /// 其它四个页面（此电脑/导航栏/任务栏/系统调优）早就是这么写的，这里之前只写回了属性。
+    /// 回滚失败的启用请求。IsEnabledOn 不预先更改模型，attempted 是期望的启用状态，
+    /// 因此原始禁用状态等于 attempted；源值未变时仍须通知绑定恢复复选框。
     /// </summary>
     private static void Rollback(MenuEntry entry, bool attempted)
     {
         var handler = entry.ToggleRequested;
         entry.ToggleRequested = null;
-        entry.IsDisabled = !attempted;
-        entry.ToggleRequested = handler;
+        try { entry.IsDisabled = attempted; }
+        finally { entry.ToggleRequested = handler; }
+        entry.RefreshEnabledState();
+    }
+
+    private static string RollbackFailure(MenuEntry entry, bool attempted, string failure)
+    {
+        try { Rollback(entry, attempted); }
+        catch (Exception ex) { return $"{failure}；恢复界面状态失败：{ex.Message}"; }
+        return failure;
     }
 
     private static void Rollback(NewMenuItem item, bool attempted)

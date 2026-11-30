@@ -86,10 +86,10 @@ public sealed class EventLogService
     {
         var p = provider.ToLowerInvariant();
 
-        if (p.Contains("bugcheck") || p.Contains("wer-systemerror") || (eventId == "1001" && p.Contains("wer")))
+        if (p.Contains("bugcheck") || p.Contains("wer-systemerror"))
             return "蓝屏 / 意外关机";
         if (p.Contains("application error") || p.Contains("application hang") || p.Contains(".net runtime")
-            || p.Contains("sidebyside") || eventId is "1000" or "1002" or "1026")
+            || p.Contains("sidebyside") || (eventId == "1001" && p == "windows error reporting"))
             return "应用崩溃";
         if (p.Contains("windowsupdate") || p.Contains("wuauclt") || p.Contains("update orchestrator"))
             return "更新失败";

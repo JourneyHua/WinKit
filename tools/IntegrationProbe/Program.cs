@@ -95,6 +95,7 @@ internal static class Program
         {
             VerifySettingsFixture();
             VerifyStartupCommand();
+            VerifyContextMenuRollbackBinding();
             BuildWindowAndInspectBindings();
             VerifyDeferredWindowClose();
             Check(_startupGuardIntercepted, "App real Startup was intercepted before production startup side effects");
@@ -238,6 +239,60 @@ internal static class Program
         }
     }
 
+    private static void VerifyContextMenuRollbackBinding()
+    {
+        var rollback = typeof(ContextMenuViewModel).GetMethod("Rollback", BindingFlags.Static | BindingFlags.NonPublic,
+            null, [typeof(MenuEntry), typeof(bool)], null)
+            ?? throw new MissingMethodException(nameof(ContextMenuViewModel), "Rollback(MenuEntry, bool)");
+        foreach (var initiallyDisabled in new[] { false, true })
+        {
+            var entry = new MenuEntry { IsDisabled = initiallyDisabled };
+            var callbacks = 0;
+            var refreshes = 0;
+            entry.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(MenuEntry.IsEnabledOn)) refreshes++; };
+            // Call only the production rollback branch: no VM construction or registry operation.
+            Action<MenuEntry, bool> handler = (item, attemptedEnabled) =>
+            {
+                callbacks++;
+                rollback.Invoke(null, [item, attemptedEnabled]);
+            };
+            entry.ToggleRequested = handler;
+            var checkbox = new CheckBox();
+            var binding = checkbox.SetBinding(CheckBox.IsCheckedProperty, new Binding(nameof(MenuEntry.IsEnabledOn))
+            {
+                Source = entry, Mode = BindingMode.TwoWay, UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged
+            });
+            DrainDispatcher();
+            var direction = initiallyDisabled ? "enable" : "disable";
+            Check(binding.Status == BindingStatus.Active && checkbox.IsChecked == !initiallyDisabled,
+                "classic menu " + direction + " fixture starts with actual model/checkbox binding");
+            checkbox.SetCurrentValue(CheckBox.IsCheckedProperty, initiallyDisabled);
+            DrainDispatcher();
+            Check(callbacks == 1 && ReferenceEquals(entry.ToggleRequested, handler),
+                "classic menu failed " + direction + " restores callback without recursive write");
+            Check(entry.IsDisabled == initiallyDisabled && entry.IsEnabledOn == !initiallyDisabled,
+                "classic menu failed " + direction + " preserves original model state");
+            Check(refreshes > 0 && checkbox.IsChecked == !initiallyDisabled && binding.Status == BindingStatus.Active,
+                "classic menu failed " + direction + " refreshes unchanged source back into checkbox");
+            BindingOperations.ClearBinding(checkbox, CheckBox.IsCheckedProperty);
+        }
+
+        var reportFailure = typeof(ContextMenuViewModel).GetMethod("RollbackFailure", BindingFlags.Static | BindingFlags.NonPublic)
+            ?? throw new MissingMethodException(nameof(ContextMenuViewModel), "RollbackFailure");
+        var interrupted = new MenuEntry { IsDisabled = false };
+        Action<MenuEntry, bool> retainedHandler = (_, _) => { };
+        interrupted.ToggleRequested = retainedHandler;
+        interrupted.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(MenuEntry.IsDisabled)) throw new InvalidOperationException("rollback-notification-fixture");
+        };
+        var failure = (string)reportFailure.Invoke(null, [interrupted, true, "operation-denied-fixture"])!;
+        Check(failure.Contains("operation-denied-fixture") && failure.Contains("rollback-notification-fixture"),
+            "classic menu preserves both operation and rollback notification errors");
+        Check(ReferenceEquals(interrupted.ToggleRequested, retainedHandler),
+            "classic menu restores toggle callback when rollback property notification throws");
+    }
+
     private static void VerifySnapshotShareAndProcessIdentity()
     {
         var diagnostics = _vm.Diagnostics;
@@ -357,10 +412,15 @@ internal static class Program
         var now = DateTimeOffset.Now;
         var alerts = new[]
         {
-            new AnomalyAlert { Id = "ui-critical", Source = "Processes", ProcessId = 9123, ProcessStartTimeUtcTicks = 2002, Severity = AnomalySeverity.Critical, Title = "测试夹具：工作集快速增长", Detail = "合成证据，不代表真实主机风险。", Evidence = ["fixture PID + start ticks"], FirstSeen = now.AddMinutes(-2), LastSeen = now, IsStale = true, IsMuted = true },
-            new AnomalyAlert { Id = "ui-warning", Source = "System", Severity = AnomalySeverity.Warning, Title = "测试夹具：提交余量降低", Detail = "仅验证注意状态和窄窗口布局。", FirstSeen = now.AddMinutes(-1), LastSeen = now },
-            new AnomalyAlert { Id = "ui-info", Source = "Connections", Severity = AnomalySeverity.Information, Title = "测试夹具：连接证据待核实", Detail = "Unknown 不等于外网入站或攻击。", FirstSeen = now.AddMinutes(-1), LastSeen = now }
+            new AnomalyAlert { Id = "ui-critical", Source = "Processes", ProcessId = 9123, ProcessStartTimeUtcTicks = 2002, Severity = AnomalySeverity.Critical, Title = "测试夹具：工作集快速增长", Detail = "合成证据，不代表真实主机风险。", Evidence = ["fixture PID + start ticks"], FirstSeen = now.AddMinutes(-2), LastSeen = now },
+            new AnomalyAlert { Id = "ui-warning", Source = "System", Severity = AnomalySeverity.Warning, Title = "测试夹具：提交余量降低", Detail = "仅验证警告状态和窄窗口布局。", FirstSeen = now.AddMinutes(-1), LastSeen = now, IsStale = true },
+            new AnomalyAlert { Id = "ui-info", Source = "Connections", Severity = AnomalySeverity.Information, Title = "测试夹具：连接证据待核实", Detail = "Unknown 不等于外网入站或攻击。", FirstSeen = now.AddMinutes(-1), LastSeen = now },
+            new AnomalyAlert { Id = "ui-muted", Source = "System", Severity = AnomalySeverity.Critical, Title = "测试夹具：已静音项仍保留证据", Detail = "不进入首页优先问题。", FirstSeen = now.AddMinutes(-1), LastSeen = now, IsMuted = true }
         };
+        // Muting is a settings policy in the current grouped-issue UI; set only the isolated VM.
+        var settingsField = typeof(DiagnosticsViewModel).GetField("_settings", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var monitoringSettings = (MonitoringSettings)settingsField.GetValue(_vm.Diagnostics)!;
+        settingsField.SetValue(_vm.Diagnostics, monitoringSettings with { Enabled = true, MutedRules = ["ui-muted"], MuteUntil = null });
         var snapshot = new MonitoringSnapshot { CapturedAt = now, IsMonitoringEnabled = true, Alerts = alerts, Collectors = [new() { Source = "Fixture", LastSuccessfulAt = now, IsStale = false }] };
         typeof(DiagnosticsViewModel).GetMethod("OnSnapshot", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(_vm.Diagnostics, [snapshot]);
         DrainDispatcher();
@@ -451,20 +511,43 @@ internal static class Program
     private static void InspectOverviewVisibility(UserControl view, double width, double height)
     {
         var overview = (OverviewViewModel)_vm.NavItems.Single(x => x.Key == "overview").ViewModel;
-        var titles = Descendants(view).OfType<TextBlock>().Where(t => overview.Cards.Any(c => c.Title == t.Text)).ToArray();
-        var scroll = titles.Length == 0 ? null : Ancestors(titles[0]).OfType<ScrollViewer>().FirstOrDefault();
-        var visibleTitles = 0;
-        if (scroll is not null)
-            foreach (var title in titles)
+        var details = FindVisualChild<Expander>(view, e => System.Windows.Automation.AutomationProperties.GetName(e) == "展开系统硬件与技术明细");
+        Check(details is { IsExpanded: false }, "overview keeps technical details collapsed by default at " + width + "x" + height);
+        if (details is not null)
+        {
+            details.IsExpanded = true; DrainDispatcher(); _window.UpdateLayout();
+            try
             {
-                var rect = title.TransformToAncestor(scroll).TransformBounds(new Rect(0, 0, title.ActualWidth, title.ActualHeight));
-                if (Rect.Intersect(rect, new Rect(0, 0, scroll.ActualWidth, scroll.ActualHeight)).Height > 1) visibleTitles++;
+                var titles = Descendants(details).OfType<TextBlock>().Where(t => overview.Cards.Any(c => c.Title == t.Text)).ToArray();
+                var scroll = titles.Length == 0 ? null : Ancestors(titles[0]).OfType<ScrollViewer>().FirstOrDefault();
+                if (titles.Length > 0) { titles[0].BringIntoView(); DrainDispatcher(); _window.UpdateLayout(); }
+                var visibleTitles = 0;
+                if (scroll is not null)
+                    foreach (var title in titles)
+                    {
+                        var rect = title.TransformToAncestor(scroll).TransformBounds(new Rect(0, 0, title.ActualWidth, title.ActualHeight));
+                        if (Rect.Intersect(rect, new Rect(0, 0, scroll.ActualWidth, scroll.ActualHeight)).Height > 1) visibleTitles++;
+                    }
+                LayoutMeasurements.Add(new { Page = "overview-expanded-detail-visibility", WindowWidth = width, WindowHeight = height, SystemCardViewportHeight = scroll?.ActualHeight, VisibleSystemCardTitles = visibleTitles, CardCount = overview.Cards.Count });
+                Check(titles.Length == overview.Cards.Count && scroll is { ActualHeight: > 20 } && visibleTitles > 0,
+                    "overview technical cards remain reachable after expanding and scrolling at " + width + "x" + height);
             }
-        LayoutMeasurements.Add(new { Page = "overview-card-visibility", WindowWidth = width, WindowHeight = height, SystemCardViewportHeight = scroll?.ActualHeight, VisibleSystemCardTitles = visibleTitles, CardCount = overview.Cards.Count });
-        Check(scroll is { ActualHeight: > 20 } && visibleTitles > 0, "overview priority card does not push ALL system cards outside viewport at " + width + "x" + height);
+            finally
+            {
+                details.IsExpanded = false;
+                FindVisualChild<ScrollViewer>(view, _ => true)?.ScrollToTop(); DrainDispatcher(); _window.UpdateLayout();
+            }
+        }
+        var priority = FindVisualChild<ItemsControl>(view, c => System.Windows.Automation.AutomationProperties.GetName(c) == "首页优先问题");
+        Check(priority is not null && priority.Items.Count == 2 && _vm.Diagnostics.AllPriorityIssues.All(i => i.RuleId is "ui-critical" or "ui-warning"),
+            "overview groups unmuted warnings and keeps muted/information evidence out of priority cards");
         var texts = Descendants(view).OfType<TextBlock>().Where(t => t.IsVisible).ToArray();
-        Check(texts.Any(t => t.Text == "证据过期") && texts.Any(t => t.Text == "已静音"), "overview displays separate stale and muted labels");
-        Check(texts.Any(t => t.Text == "严重" && Equals(t.Foreground, _app.TryFindResource("Brush.Danger"))) && texts.Any(t => t.Text == "注意" && Equals(t.Foreground, _app.TryFindResource("Brush.Warn"))), "overview severity uses distinct danger/warning theme brushes");
+        Check(texts.Any(t => t.Text.Contains("证据已过期")) && texts.Any(t => t.Text.Contains("另有 1 项警告已静音")),
+            "overview explains stale evidence and separately summarizes muted warning count");
+        var borders = priority is null ? Array.Empty<Border>() : Descendants(priority).OfType<Border>().ToArray();
+        Check(borders.Any(b => b.DataContext is DiagnosticIssue { Severity: AnomalySeverity.Critical } && Equals(b.BorderBrush, _app.TryFindResource("Brush.DangerSoftBorder")))
+            && borders.Any(b => b.DataContext is DiagnosticIssue { Severity: AnomalySeverity.Warning } && Equals(b.BorderBrush, _app.TryFindResource("Brush.WarnSoftBorder"))),
+            "overview grouped severity cards use distinct danger/warning theme borders");
     }
 
     private static IEnumerable<DependencyObject> Ancestors(DependencyObject element)

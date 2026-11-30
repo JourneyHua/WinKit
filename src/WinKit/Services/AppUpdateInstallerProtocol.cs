@@ -70,9 +70,9 @@ internal sealed class AppUpdateInstallerPipe : IDisposable
             ?? throw new InvalidDataException("更新握手消息无效。");
         if (!IsHex(message.Capability, 64) ||
             !CryptographicOperations.FixedTimeEquals(Convert.FromHexString(message.Capability), Convert.FromHexString(_capability)) ||
-            message.Kind.Length > 32 || message.Code.Length > 64 || message.VersionText.Length > 128 ||
-            message.Target.Length > 30000 || message.PackagePath.Length > 30000 || message.OriginalHash.Length > 64 ||
-            message.TransactionId.Length > 32 || message.RecoveryPaths is null || message.RecoveryPaths.Length > 2 ||
+            message.Kind is not { Length: <= 32 } || message.Code is not { Length: <= 64 } || message.VersionText is not { Length: <= 128 } ||
+            message.Target is not { Length: <= 30000 } || message.PackagePath is not { Length: <= 30000 } || message.OriginalHash is not { Length: <= 64 } ||
+            message.TransactionId is not { Length: <= 32 } || message.RecoveryPaths is null || message.RecoveryPaths.Length > 2 ||
             message.RecoveryPaths.Any(path => path is null || path.Length > 30000))
             throw new InvalidDataException("更新握手认证失败。");
         return message;

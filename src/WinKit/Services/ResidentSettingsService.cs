@@ -29,8 +29,9 @@ public static class ResidentSettingsService
             using var key = Registry.CurrentUser.OpenSubKey(RunKey, writable: true)
                 ?? (enabled ? Registry.CurrentUser.CreateSubKey(RunKey, writable: true) : null);
             if (key is null) return !enabled;
-            var existing = key.GetValue(ValueName) as string;
-            if (existing is not null && !string.Equals(existing, command, StringComparison.OrdinalIgnoreCase))
+            var existing = key.GetValue(ValueName, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+            if (existing is not null && (existing is not string existingCommand ||
+                !string.Equals(existingCommand, command, StringComparison.OrdinalIgnoreCase)))
             {
                 message = "存在指向其他路径的 WinKit 登录启动项，请先在「启动与服务」核对并删除旧项";
                 return false;

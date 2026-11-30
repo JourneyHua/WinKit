@@ -74,7 +74,8 @@ public partial class MainWindow : Window
     internal void RequestExit()
     {
         _exitRequested = true;
-        Close();
+        try { Close(); }
+        finally { _exitRequested = false; } // 取消退出后，下次点关闭仍应遵循托盘设置。
     }
 
     private bool UpdateTray()
@@ -305,17 +306,7 @@ public partial class MainWindow : Window
         var app = Application.Current;
         if (app is null) return;
 
-        var rowHeight = density == TableDensity.Compact ? 30.0 : 34.0;
-
-        foreach (var dict in app.Resources.MergedDictionaries)
-        {
-            if (dict.Contains("GridRow") && dict["GridRow"] is Style rowStyle)
-            {
-                // 样式已封存，替换成可写副本
-                var writable = new Style(typeof(System.Windows.Controls.DataGridRow), rowStyle);
-                writable.Setters.Add(new Setter(System.Windows.Controls.DataGridRow.HeightProperty, rowHeight));
-                dict["GridRow"] = writable;
-            }
-        }
+        // 动态尺寸资源会更新已创建的行；替换样式会留下静态引用并不断延长 BasedOn 链。
+        app.Resources["Grid.RowHeight"] = density == TableDensity.Compact ? 30.0 : 34.0;
     }
 }

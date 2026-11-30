@@ -39,27 +39,33 @@ public sealed class FileLockService
 
         var note = rmError;
         if (fallback.Count == 0)
-            note += sharing ? "\n文件当前确实被占用（无法独占打开）。" : "\n文件当前可以独占打开，可能并未被占用。";
+            note += sharing switch
+            {
+                true => "\n文件当前存在共享冲突（无法独占打开）。",
+                false => "\n文件当前可以独占打开，可能并未被占用。",
+                null => "\n无法通过独占读取确认占用状态（可能是目录、权限不足或其它读取错误）。"
+            };
 
         return (fallback, note);
     }
 
-    private static bool ProbeExclusiveOpen(string path)
+    private static bool? ProbeExclusiveOpen(string path)
     {
-        if (Directory.Exists(path)) return false;
+        if (Directory.Exists(path)) return null;
 
         try
         {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
             return false;
         }
-        catch (IOException)
+        catch (IOException ex)
         {
-            return true;
+            // 只有共享/锁冲突能说明占用；路径消失、设备 I/O 错误不能冒充占用。
+            return (ex.HResult & 0xFFFF) is 32 or 33 ? true : null;
         }
         catch (Exception)
         {
-            return false;
+            return null;
         }
     }
 
@@ -181,6 +187,9 @@ public sealed class FileLockService
                 count = needed;
                 infos = new RM_PROCESS_INFO[count];
             }
+
+            // 首次查询成功且数量为 0 时，API 不会分配数组，这是正常的“无占用”。
+            if (result == ErrorSuccess && count == 0) return (lockers, null);
 
             if (result != ErrorSuccess || infos is null)
             {

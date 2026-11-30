@@ -12,7 +12,8 @@ public enum DiffKind
     ContentDiffers,
     NewerLeft,
     NewerRight,
-    Same
+    Same,
+    Unreadable
 }
 
 public sealed class DiffEntry
@@ -32,6 +33,7 @@ public sealed class DiffEntry
         DiffKind.ContentDiffers => "内容不同",
         DiffKind.NewerLeft => "左侧较新",
         DiffKind.NewerRight => "右侧较新",
+        DiffKind.Unreadable => "无法读取",
         _ => "相同"
     };
 
@@ -87,20 +89,21 @@ public sealed class DiffService
         if (!leftIsFile && !Directory.Exists(left)) return (entries, $"左侧路径不存在：{left}");
         if (!rightIsFile && !Directory.Exists(right)) return (entries, $"右侧路径不存在：{right}");
 
-        // 单文件对单文件
-        if (leftIsFile || rightIsFile)
-        {
-            if (!leftIsFile || !rightIsFile)
-                return (entries, "两个路径必须都是文件或都是文件夹");
-
-            var l = new FileInfo(left);
-            var r = new FileInfo(right);
-            entries.Add(ComparePair(ToEntry(l), ToEntry(r), Path.GetFileName(left), compareHash));
-            return (entries, null);
-        }
-
         try
         {
+            token.ThrowIfCancellationRequested();
+
+            // 单文件路径同样需要捕获读取失败和取消，不能绕过目录对比的错误处理。
+            if (leftIsFile || rightIsFile)
+            {
+                if (!leftIsFile || !rightIsFile)
+                    return (entries, "两个路径必须都是文件或都是文件夹");
+
+                var l = new FileInfo(left);
+                var r = new FileInfo(right);
+                entries.Add(ComparePair(ToEntry(l), ToEntry(r), Path.GetFileName(left), compareHash, token));
+                return (entries, ReadError(entries));
+            }
             var leftMap = WalkDirectory(left, recursive, progress, token);
             var rightMap = WalkDirectory(right, recursive, progress, token);
 
@@ -140,7 +143,7 @@ public sealed class DiffService
                     continue;
                 }
 
-                entries.Add(ComparePair(l!, r!, key, compareHash));
+                entries.Add(ComparePair(l!, r!, key, compareHash, token));
             }
         }
         catch (OperationCanceledException)
@@ -152,8 +155,13 @@ public sealed class DiffService
             return (entries, ex.Message);
         }
 
-        return (entries, null);
+        return (entries, ReadError(entries));
     }
+
+    private static string? ReadError(IReadOnlyList<DiffEntry> entries)
+        => entries.Any(e => e.Kind == DiffKind.Unreadable)
+            ? "部分文件无法读取，无法确认是否相同；请检查权限或文件是否正在写入"
+            : null;
 
     private static ScanEntry ToEntry(FileInfo info)
     {
@@ -167,7 +175,7 @@ public sealed class DiffService
         };
     }
 
-    private static DiffEntry ComparePair(ScanEntry l, ScanEntry r, string key, bool compareHash)
+    private static DiffEntry ComparePair(ScanEntry l, ScanEntry r, string key, bool compareHash, CancellationToken token)
     {
         if (l.IsDirectory != r.IsDirectory)
         {
@@ -199,9 +207,17 @@ public sealed class DiffService
         {
             kind = DiffKind.ContentDiffers;
         }
-        else if (compareHash && HashFile(l.FullPath) != HashFile(r.FullPath))
+        else if (compareHash)
         {
-            kind = DiffKind.ContentDiffers;
+            var leftHash = HashFile(l.FullPath, token);
+            var rightHash = HashFile(r.FullPath, token);
+            kind = leftHash is null || rightHash is null
+                ? DiffKind.Unreadable
+                : !StringComparer.Ordinal.Equals(leftHash, rightHash)
+                    ? DiffKind.ContentDiffers
+                    : l.LastWriteTime == r.LastWriteTime
+                        ? DiffKind.Same
+                        : l.LastWriteTime > r.LastWriteTime ? DiffKind.NewerLeft : DiffKind.NewerRight;
         }
         else if (l.LastWriteTime == r.LastWriteTime)
         {
@@ -227,13 +243,13 @@ public sealed class DiffService
         string root, bool recursive, Action<string>? progress, CancellationToken token)
     {
         var map = new Dictionary<string, ScanEntry>(StringComparer.OrdinalIgnoreCase);
-        var rootFull = Path.GetFullPath(root).TrimEnd('\\');
+        var rootFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
 
         var options = new EnumerationOptions
         {
             RecurseSubdirectories = recursive,
             IgnoreInaccessible = true,
-            AttributesToSkip = FileAttributes.System,
+            AttributesToSkip = FileAttributes.System | FileAttributes.ReparsePoint,
             ReturnSpecialDirectories = false
         };
 
@@ -260,13 +276,28 @@ public sealed class DiffService
         return map;
     }
 
-    public static string? HashFile(string path)
+    public static string? HashFile(string path, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         try
         {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            using var sha = SHA256.Create();
-            return Convert.ToHexString(sha.ComputeHash(stream));
+            // 正在写入的文件不能作为可靠指纹；分块读取让大文件也能及时响应取消。
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+                64 * 1024, FileOptions.SequentialScan);
+            using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            var buffer = new byte[64 * 1024];
+            int read;
+            while ((read = stream.Read(buffer)) > 0)
+            {
+                token.ThrowIfCancellationRequested();
+                sha.AppendData(buffer, 0, read);
+            }
+            token.ThrowIfCancellationRequested();
+            return Convert.ToHexString(sha.GetHashAndReset());
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
         }
         catch (Exception)
         {
@@ -285,7 +316,9 @@ public sealed class DiffService
         var newerL = entries.Count(e => e.Kind == DiffKind.NewerLeft);
         var newerR = entries.Count(e => e.Kind == DiffKind.NewerRight);
 
+        var unreadable = entries.Count(e => e.Kind == DiffKind.Unreadable);
         var parts = new List<string>();
+        if (unreadable > 0) parts.Add($"无法读取 {unreadable}");
         if (differs > 0) parts.Add($"内容不同 {differs}");
         if (onlyLeft > 0) parts.Add($"仅左侧 {onlyLeft}");
         if (onlyRight > 0) parts.Add($"仅右侧 {onlyRight}");

@@ -702,7 +702,7 @@ public sealed class AppManagerViewModel : ObservableObject, IModule, IModuleActi
 
             var confirmScoop = MessageBox.Show(
                 $"将通过 scoop 卸载「{app.Name}」：\n\nscoop uninstall {app.ScoopName}\n\n" +
-                "不删除任何个人数据；如需保留配置可用 scoop uninstall 的 -p 参数（本工具不代传）。确定继续吗？",
+                "默认保留 Scoop persist 目录；本工具不传 -p（清除持久数据）参数。卸载脚本仍可能修改其它数据。确定继续吗？",
                 "卸载 Scoop 包", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
 
             if (confirmScoop != MessageBoxResult.OK) return;

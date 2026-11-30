@@ -159,7 +159,7 @@ public sealed class InstalledSoftwareSnapshotCache
                     if (key is null) continue;
                     var value = Text(key, "").Trim('"');
                     if (!string.IsNullOrWhiteSpace(value))
-                        paths[name] = Environment.ExpandEnvironmentVariables(value);
+                        paths.TryAdd(name, Environment.ExpandEnvironmentVariables(value));
                 }
                 catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or System.IO.IOException) { }
             }

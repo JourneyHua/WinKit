@@ -8,7 +8,8 @@
         WindowStartupLocation="CenterScreen"
         Background="{DynamicResource Brush.Window}"
         FontFamily="Microsoft YaHei UI, Segoe UI" FontSize="13"
-        UseLayoutRounding="True">
+        UseLayoutRounding="True"
+        Icon="Assets/WinKit.ico">
 
     <Window.Resources>
         <Style x:Key="NavButton" TargetType="Button" BasedOn="{StaticResource BtnBase}">
@@ -67,8 +68,14 @@
                 </Grid.RowDefinitions>
 
                 <StackPanel Grid.Row="0" Margin="16,17,16,8">
-                    <TextBlock Text="WinKit" FontSize="18" FontWeight="SemiBold" Margin="4,0,0,10"
-                               Foreground="{DynamicResource Brush.Text}" />
+                    <StackPanel Orientation="Horizontal" Margin="4,0,0,10">
+                        <Image Source="Assets/WinKit.png" Width="34" Height="34" Stretch="Uniform" Margin="0,0,10,0"
+                               AutomationProperties.Name="WinKit 应用图标" />
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="WinKit" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource Brush.Text}" />
+                            <TextBlock Text="系统管家" Style="{StaticResource Muted}" Margin="0,1,0,0" />
+                        </StackPanel>
+                    </StackPanel>
                     <DockPanel>
                         <Button DockPanel.Dock="Right" Content="清除" Style="{StaticResource BtnSmall}"
                                 Command="{Binding ClearNavSearchCommand}" Click="ClearNavSearch_Click" Margin="4,0,0,0"
@@ -163,6 +170,10 @@
 
                 <StackPanel Grid.Row="2" Margin="20,10,20,14">
                     <TextBlock Text="{Binding ElevationText}" Style="{StaticResource Muted}" />
+                    <Button Content="以管理员身份重新打开" Command="{Binding ElevateCommand}"
+                            Visibility="{Binding ShowElevateButton, Converter={StaticResource BoolToVis}}"
+                            Style="{StaticResource BtnSmall}" HorizontalAlignment="Stretch" Margin="0,6,0,0"
+                            ToolTip="以管理员身份重新启动；未应用的 PATH 草稿会先提示处理" />
 
                     <Grid Margin="0,6,0,0">
                         <Grid.ColumnDefinitions>

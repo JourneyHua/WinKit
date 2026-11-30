@@ -74,9 +74,11 @@ public sealed class OverviewViewModel : ObservableObject, IModule, IDisposable
                 if (item is not null) KeyMetrics.Add(item);
             }
 
+            var systemRoot = System.IO.Path.GetPathRoot(Environment.SystemDirectory)?.TrimEnd('\\');
             var systemVolume = cards
                 .FirstOrDefault(c => c.Title == "存储")?
-                .Items.FirstOrDefault(i => i.Label.StartsWith("C:", StringComparison.OrdinalIgnoreCase));
+                .Items.FirstOrDefault(i => !string.IsNullOrEmpty(systemRoot)
+                    && i.Label.StartsWith(systemRoot + " ", StringComparison.OrdinalIgnoreCase));
             if (systemVolume is not null) KeyMetrics.Add(systemVolume);
 
             var pendingReboot = cards

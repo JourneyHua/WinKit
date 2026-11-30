@@ -571,7 +571,7 @@ public sealed class AppManagerService
 
                         var exe = ContextMenuService.ExtractExecutable(Environment.ExpandEnvironmentVariables(raw));
                         if (string.IsNullOrWhiteSpace(exe)) continue;
-                        if (!NormalizeLocation(exe).StartsWith(normLoc, StringComparison.OrdinalIgnoreCase)) continue;
+                        if (!IsPathInDirectory(exe, normLoc)) continue;
                         if (File.Exists(exe)) continue;
 
                         var clsidKey = $@"Software\Classes\CLSID\{clsid}";
@@ -603,11 +603,19 @@ public sealed class AppManagerService
         _journal.Record($"清理「{report.AppName}」卸载残留（{tracked.Length} 项）", tracked, () =>
         {
             foreach (var (hive, subKey) in tracked)
-                Reg.DeleteTree(RegPath.Of(hive, subKey));
+                Reg.DeleteTreeOrThrow(RegPath.Of(hive, subKey));
         });
 
         Native.NotifyAssociationsChanged();
         return tracked.Length;
+    }
+
+    internal static bool IsPathInDirectory(string path, string directory)
+    {
+        var normalizedPath = NormalizeLocation(path);
+        var normalizedDirectory = NormalizeLocation(directory);
+        return normalizedDirectory.Length > 3
+            && normalizedPath.StartsWith(normalizedDirectory + "\\", StringComparison.OrdinalIgnoreCase);
     }
 
     private static string NormalizeLocation(string? path)

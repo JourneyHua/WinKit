@@ -85,6 +85,21 @@ public partial class App
             window.Show();
             window.UpdateLayout();
             RenderFor(180);
+            var rowStyle = Current.FindResource("GridRow");
+            var oldRowHeight = Current.FindResource("Grid.RowHeight");
+            try
+            {
+                var existingRow = VisualDescendants(grid).OfType<DataGridRow>().First();
+                global::WinKit.MainWindow.ApplyDensity(TableDensity.Compact);
+                window.UpdateLayout();
+                Require(Math.Abs(existingRow.ActualHeight - 30) < 0.1, "已显示表格未切换为紧凑密度");
+                global::WinKit.MainWindow.ApplyDensity(TableDensity.Comfortable);
+                window.UpdateLayout();
+                Require(Math.Abs(existingRow.ActualHeight - 34) < 0.1
+                    && ReferenceEquals(rowStyle, Current.FindResource("GridRow")), "密度切换未即时更新或重新堆叠了样式");
+                log.AppendLine("  table-density: existing-row=30/34 style=stable result=OK");
+            }
+            finally { Current.Resources["Grid.RowHeight"] = oldRowHeight; }
             var fill = (Border)progress.Template.FindName("Fill", progress);
             var feedback = (Border)button.Template.FindName("Feedback", button);
             var checkInk = (Border)check.Template.FindName("CheckInk", check);

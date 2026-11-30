@@ -24,6 +24,7 @@ internal static class Program
         await Group("Strict TOML byte-preserving edit and unsupported formats", TomlSafety);
         await Group("Exact frp process/config/listener/version identity", FrpIdentity);
         await Group("Official frpc 0.61.1 tables and malformed status refusal", FrpStatusSafety);
+        await Group("Pre-cancelled command refuses before attempting process start", PreCancelledCommand);
         await Group("Bounded output and fail-closed truncation at every command boundary", OutputTruncation);
         await Group("frp target-only reload and byte-perfect recovery", FrpLifecycle);
         await Group("frp external modification and partial failure retain recovery", FrpConflicts);
@@ -280,6 +281,15 @@ internal static class Program
         Check(singlePlan.CanExecute && (await single.Service.ExecuteAsync(singlePlan, true)).Success && single.Runner.Status.Count == 0, "disable final tunnel verifies official banner-only status");
         var recovery = await single.Service.PreviewRecoveryAsync(single.Store.Records.Values.Single());
         Check(recovery.CanExecute && (await single.Service.ExecuteRecoveryAsync(recovery, true)).Success && single.Runner.Status["alpha"] == "running", "recover final tunnel from empty status");
+    }
+    private static async Task PreCancelledCommand()
+    {
+        using var cancellation = new CancellationTokenSource(); cancellation.Cancel();
+        // A unique nonexistent executable cannot launch even on the old implementation.
+        // Cancellation must win over its launch error; no host command or system mutation runs.
+        var missing = Path.Combine(AppContext.BaseDirectory, "missing-probe-" + Guid.NewGuid().ToString("N") + ".exe");
+        var result = await new RemediationCommandRunner().RunAsync(new("cancelled-probe", missing, [], TimeSpan.FromSeconds(1)), cancellation.Token);
+        Check(!result.Success && result.TimedOut && result.Output == "已取消", "already-cancelled command never attempts executable launch");
     }
     private static async Task OutputTruncation()
     {

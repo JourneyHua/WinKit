@@ -22,6 +22,7 @@ internal static class Program
         Console.WriteLine("MonitorProbe: source-linked monitoring code + production Exposure service/models; fake providers + in-memory test encryption only.");
         try
         {
+            Run("diagnostic guidance groups rules and preserves stale evidence", DiagnosticGuidanceGroups);
             Run("settings normalization and defensive copies", SettingsNormalization);
             Run("absolute/spike cause merge and notification upgrades", AbsoluteSpikeNotifications);
             Run("sustained trends require elapsed samples", SustainedTrend);
@@ -36,6 +37,9 @@ internal static class Program
             Run("late UDP/IPv6, bounded listener selection and stable coverage", ListenerCoverage);
             Run("collection gaps remain visible and initial work is not failure", CollectionGaps);
             Run("history encryption, closed export schema and fresh aliases", HistoryPrivacy);
+            Run("same-hour history segments return latest alerts before random names", HistorySegmentOrder);
+            Run("malformed history envelopes preserve readable peers and skipped counts", HistoryCorruptEnvelopes);
+            Run("redacted history keeps allowlisted collector logon codes only", HistoryLogonTypes);
             Run("7/30 day retention, hard capacity and scoped clear", HistoryRetentionCapacity);
             Run("history disable and protection failure have no plaintext fallback", HistoryDisableFailure);
             Run("settings atomic protected persistence rejects tampering and unknown fields", SettingsPersistence);
@@ -81,6 +85,36 @@ internal static class Program
     private static MonitoringSettings TrendSettings => new() { HandleWarning = 100_000, HandleCritical = 200_000, GrowthSamples = 3, GrowthWindowSeconds = 30, SampleIntervalSeconds = 5, HandleGrowthMinimum = 50, GrowthRatio = .5, SpikeRatio = 100 };
     private static AnomalyAlert Handles(AnomalyEvaluation evaluation) => evaluation.Alerts.Single(a => a.Id.StartsWith("process.handles:", StringComparison.Ordinal));
     private static DiagnosticHistoryStore History(string name, MonitoringSettings? settings = null, IMonitoringDataProtector? protector = null) => new(DirectoryFor(name), settings ?? new(), protector ?? new TestProtector());
+
+    private static void DiagnosticGuidanceGroups()
+    {
+        AnomalyAlert Alert(string id, AnomalySeverity severity, int minute, bool stale = false, bool muted = false) => new()
+        {
+            Id = id, Severity = severity, Title = id, Detail = "fact from collector", Source = "Processes",
+            FirstSeen = Epoch, LastSeen = Epoch.AddMinutes(minute), IsStale = stale, IsMuted = muted
+        };
+        var groups = DiagnosticGuidance.Group(new[]
+        {
+            Alert("process.handles:1", AnomalySeverity.Warning, 2),
+            Alert("process.handles:2", AnomalySeverity.Critical, 1, stale: true),
+            Alert("process.handles:3", AnomalySeverity.Warning, 3, muted: true),
+            Alert("process.threads:1", AnomalySeverity.Warning, 1),
+            Alert("process.threads:2", AnomalySeverity.Warning, 5, stale: true),
+            Alert("system.commit:system", AnomalySeverity.Warning, 4),
+            Alert("coverage:Processes", AnomalySeverity.Information, 5)
+        });
+        Check(groups.Count == 3, "muted alerts and informational coverage do not enter priority groups");
+        Check(groups[0].RuleId == "process.handles" && groups[0].Count == 2 && groups[0].Severity == AnomalySeverity.Critical,
+            "related process warnings group by rule and retain the strongest severity");
+        Check(groups[0].IsStale && groups[0].Alert?.Id == "process.handles:2" && groups[0].Reason.Contains("已过期"),
+            "stale member and representative evidence stay explicit");
+        Check(groups[1].RuleId == "system.commit" && groups[1].Target == "processes",
+            "higher severity outranks freshness across rules");
+        Check(groups[2].RuleId == "process.threads" && groups[2].IsStale && groups[2].Alert?.Id == "process.threads:1",
+            "fresh evidence represents its rule while stale sibling remains surfaced");
+        Check(DiagnosticGuidance.ForAlert(Alert("security.firewall:system", AnomalySeverity.Warning, 5)).Target == "windowsdefender://network",
+            "security action opens the matching settings page");
+    }
 
     private static void SettingsNormalization()
     {
@@ -265,6 +299,43 @@ internal static class Program
         var cipher = Convert.FromBase64String(doc.RootElement.GetProperty("Data").GetString()!); cipher[^1] ^= 1;
         File.WriteAllText(damaged, JsonSerializer.Serialize(new { Version = 1, Time = Epoch, Data = Convert.ToBase64String(cipher) }) + "\n");
         Check(h.ExportRedacted(Path.Combine(path, "damaged-export.jsonl")).SkippedRecords == 1, "tampered ciphertext skipped, never interpreted as plaintext");
+    }
+    private static void HistorySegmentOrder()
+    {
+        var path = DirectoryFor("history-order"); var protector = new TestProtector();
+        var history = new DiagnosticHistoryStore(path, protector: protector);
+        string Envelope(DateTimeOffset time, string title) => JsonSerializer.Serialize(new { Version = 1, Time = time,
+            Data = Convert.ToBase64String(protector.Protect(JsonSerializer.SerializeToUtf8Bytes(new { Time = time, State = "Observed",
+                Alert = new AnomalyAlert { Id = "process.handles:" + title, Title = title, Source = "Processes", FirstSeen = time, LastSeen = time } }))) });
+        var older = Path.Combine(path, "alert-" + Epoch.ToString("yyyyMMddHH") + "-ffffffffffffffffffffffffffffffff.jsonl");
+        var newer = Path.Combine(path, "alert-" + Epoch.ToString("yyyyMMddHH") + "-00000000000000000000000000000000.jsonl");
+        File.WriteAllText(older, Envelope(Epoch, "older") + "\n");
+        File.WriteAllText(newer, Envelope(Epoch.AddMinutes(1), "newer") + "\n");
+        File.SetLastWriteTimeUtc(older, Epoch.UtcDateTime); File.SetLastWriteTimeUtc(newer, Epoch.AddMinutes(1).UtcDateTime);
+        Check(history.ReadRecentAlerts(1).Single().Title == "newer", "latest segment wins when GUID lexical order is reversed");
+        Check(history.ReadRecentAlerts(2).Select(a => a.Title).SequenceEqual(new[] { "newer", "older" }), "cross-segment recent order follows write time");
+    }
+    private static void HistoryCorruptEnvelopes()
+    {
+        var path = DirectoryFor("history-corruption"); var history = new DiagnosticHistoryStore(path, protector: new TestProtector());
+        history.Append(PrivateSnapshot(Epoch));
+        var alertFile = Directory.GetFiles(path, "alert-*.jsonl").Single();
+        File.AppendAllLines(alertFile, new[] { "null", "{", "{\"Version\":1,\"Data\":null}", "{\"Version\":1}", "{\"Version\":1,\"Data\":\"\"}", "{\"Version\":2,\"Data\":\"AA==\"}", "{\"Version\":1,\"Data\":\"invalid-base64!\"}" });
+        Check(history.ReadRecentAlerts().Single().Title == "PRIVATE_MARKER", "damaged envelopes never discard valid alert peers");
+        var exported = history.ExportRedacted(Path.Combine(path, "corrupt-export.jsonl"));
+        Check(exported.AlertRecords == 1 && exported.DetailRecords == 1 && exported.SkippedRecords == 7, "each malformed or unsupported envelope is counted and skipped");
+    }
+    private static void HistoryLogonTypes()
+    {
+        var path = DirectoryFor("history-logon-types"); var history = new DiagnosticHistoryStore(path, protector: new TestProtector());
+        history.Append(Snapshot(Epoch) with { Exposure = new() { CollectedAt = Epoch, LoginEvents =
+            [new() { TimeCreated = Epoch, EventId = 4624, LogonType = "10 · 远程交互（RDP）" }, new() { TimeCreated = Epoch, EventId = 4624, LogonType = "3 · 网络" },
+             new() { TimeCreated = Epoch, EventId = 4624, LogonType = "2" }, new() { TimeCreated = Epoch, EventId = 4624, LogonType = "PRIVATE_MARKER" }] } });
+        var destination = Path.Combine(path, "types-export.jsonl"); history.ExportRedacted(destination);
+        using var detail = JsonDocument.Parse(File.ReadLines(destination).Skip(1).Single());
+        var codes = detail.RootElement.GetProperty("logins").EnumerateArray().Select(e => e.GetProperty("logonType").GetString());
+        Check(codes.SequenceEqual(new[] { "10", "3", "2", "Unknown" }), "collector descriptions become closed numeric codes while arbitrary strings stay denied");
+        Check(!File.ReadAllText(destination).Contains("PRIVATE_MARKER", StringComparison.Ordinal), "login descriptions cannot leak arbitrary values into export");
     }
     private static void HistoryRetentionCapacity()
     {

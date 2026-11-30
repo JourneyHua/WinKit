@@ -677,7 +677,7 @@ public sealed class UninstallCenterViewModel : ObservableObject
                         {
                             if (!TryStopService(item, out var error)) throw new IOException(error);
                             if (!IsStillSame(item)) throw new IOException("服务配置已变化，未删除注册项。");
-                            Reg.DeleteTree(path);
+                            Reg.DeleteTreeOrThrow(path);
                         }
                         else Reg.DeleteValue(path, item.ValueName);
                         processed.Add(item);
@@ -706,25 +706,32 @@ public sealed class UninstallCenterViewModel : ObservableObject
 
         try
         {
-            // sc.exe 的输出在中文 Windows 上是 OEM 代码页，这里只看退出码与状态关键字
+            // sc.exe 使用 OEM 代码页；只相信成功查询中的明确状态字段，不能搜索服务名等任意文本。
             var output = RunProcess("sc.exe", $"query \"{name}\"", out var code);
-            if (code == 0 && output.Contains("RUNNING", StringComparison.OrdinalIgnoreCase))
+            var state = UninstallService.ParseServiceQueryState(code, output);
+            if (state == 1 /* STOPPED */) return true;
+            if (state != 4 /* RUNNING */)
             {
-                RunProcess("sc.exe", $"stop \"{name}\"", out _);
-
-                for (var i = 0; i < 20; i++)
-                {
-                    var state = RunProcess("sc.exe", $"query \"{name}\"", out var queryCode);
-                    if (queryCode != 0 || !state.Contains("RUNNING", StringComparison.OrdinalIgnoreCase))
-                        return true;
-                    Thread.Sleep(250);
-                }
-
-                error = "服务仍在运行，未删除注册项（先手工停止服务再清理）";
+                error = "未确认服务已停止，未删除注册项（查询失败、状态未知或服务正在转换状态）";
                 return false;
             }
 
-            return true;
+            RunProcess("sc.exe", $"stop \"{name}\"", out _);
+            for (var i = 0; i < 20; i++)
+            {
+                var next = RunProcess("sc.exe", $"query \"{name}\"", out var queryCode);
+                var nextState = UninstallService.ParseServiceQueryState(queryCode, next);
+                if (nextState == 1 /* STOPPED */) return true;
+                if (nextState is not (3 /* STOP_PENDING */ or 4 /* RUNNING */))
+                {
+                    error = "停止后的服务状态未确认，未删除注册项（查询失败或状态未知）";
+                    return false;
+                }
+                Thread.Sleep(250);
+            }
+
+            error = "服务尚未明确停止，未删除注册项（先手工停止服务再清理）";
+            return false;
         }
         catch (Exception ex)
         {

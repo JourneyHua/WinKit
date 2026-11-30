@@ -76,7 +76,8 @@ public sealed class DiagnosticHistoryStore
         lock (_gate)
         {
             var result = new List<AnomalyAlert>();
-            foreach (var file in Files().Where(f => f.Name.StartsWith("alert-", StringComparison.Ordinal)).OrderByDescending(f => f.Name))
+            foreach (var file in Files().Where(f => f.Name.StartsWith("alert-", StringComparison.Ordinal))
+                .OrderByDescending(f => ParseBucket(f.Name)).ThenByDescending(f => f.LastWriteTimeUtc))
             {
                 var records = Read(file).Select(e => Deserialize<AlertRecord>(e)).Where(r => r is not null).Select(r => r!).Reverse();
                 foreach (var record in records)
@@ -173,7 +174,7 @@ public sealed class DiagnosticHistoryStore
         using (var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read)) stream.Write(bytes);
         TrimCapacity();
     }
-    private IEnumerable<Envelope> Read(FileInfo file)
+    private IEnumerable<Envelope?> Read(FileInfo file)
     {
         MonitoringStorageSafety.CheckPath(file.FullName);
         // Segment size and the file-size guard bound ReadLine even if the file was externally corrupted.
@@ -183,13 +184,15 @@ public sealed class DiagnosticHistoryStore
         string? line;
         while ((line = reader.ReadLine()) is not null)
         {
-            Envelope? result;
-            try { result = JsonSerializer.Deserialize<Envelope>(line); } catch (JsonException) { continue; }
-            if (result is { Version: 1 } && result.Data.Length <= MaximumLineBytes) yield return result;
+            Envelope? result = null;
+            try { result = JsonSerializer.Deserialize<Envelope>(line); } catch (JsonException) { }
+            // Preserve a skipped-record marker so corruption cannot abort a read or disappear from export counts.
+            yield return result is { Version: 1, Data.Length: > 0 and <= MaximumLineBytes } ? result : null;
         }
     }
-    private T? Deserialize<T>(Envelope envelope) where T : class
+    private T? Deserialize<T>(Envelope? envelope) where T : class
     {
+        if (envelope is null) return null;
         byte[]? plaintext = null;
         try { plaintext = _protector.Unprotect(Convert.FromBase64String(envelope.Data)); return JsonSerializer.Deserialize<T>(plaintext); }
         catch (Exception ex) when (ex is JsonException or FormatException or CryptographicException or Win32Exception) { return null; }
@@ -230,7 +233,13 @@ public sealed class DiagnosticHistoryStore
     }
     private static string KnownSource(string value) => value is "Processes" or "System" or "Exposure" or "Security" ? value : "Unknown";
     private static string KnownProtocol(string value) => value.ToUpperInvariant() is "TCP" or "UDP" or "TCPV4" or "TCPV6" or "UDPV4" or "UDPV6" ? value.ToUpperInvariant() : "Unknown";
-    private static string KnownLogonType(string value) => value is "2" or "3" or "4" or "5" or "7" or "8" or "9" or "10" or "11" or "12" or "13" ? value : "Unknown";
+    private static string KnownLogonType(string value)
+    {
+        // The collector displays known codes as "10 · 远程交互（RDP）". Export only the allowlisted code.
+        var separator = value.IndexOf(" · ", StringComparison.Ordinal);
+        var code = separator < 0 ? value : value[..separator];
+        return code is "2" or "3" or "4" or "5" or "7" or "8" or "9" or "10" or "11" or "12" or "13" ? code : "Unknown";
+    }
     private static string KnownTunnelType(string value) => value.ToLowerInvariant() is "tcp" or "udp" or "http" or "https" or "stcp" or "xtcp" or "sudp" or "tcpmux" ? value.ToLowerInvariant() : "Unknown";
     private static bool KnownRule(string value) => value is "process.handles" or "process.commit" or "process.threads" or "system.commit" or "system.physical" or "system.disk" or "security.firewall" or "security.defender" or "login.failures" or "login.success-after-failures" or "exposure.listener" or "exposure.frp" or "collector.unavailable" or "coverage";
     private static string Clip(string value, int length) => value.Length <= length ? value : value[..length];

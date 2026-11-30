@@ -30,6 +30,7 @@ internal static class Program
             var cases = new List<(string Name, Func<Task> Run)>
             {
                 ("official release contract and exact asset selection", () => OfficialReleaseAsync(root, fixture)),
+                ("archives and alternate EXEs cannot replace the standalone x64 asset", () => StandaloneOnlyAsync(root, fixture)),
                 ("stable release filtering and version comparison", () => ReleaseFilteringAsync(root, fixture)),
                 ("strict invalid release tags", () => InvalidTagsAsync(root, fixture)),
                 ("metadata and GitHub digest agreement", () => MetadataFailuresAsync(root, fixture)),
@@ -111,6 +112,30 @@ internal static class Program
         Assert.Equal(1, w.Http.Count(w.Feed.MetadataUri), "Check must fetch verification metadata");
         Assert.Equal(0, w.Http.Count(w.Feed.ExecutableUri), "Check must not download the executable");
         Assert.True(!File.Exists(w.Destination), "Check alone must not produce an executable cache.");
+    }
+
+    private static async Task StandaloneOnlyAsync(string root, Fixture fixture)
+    {
+        foreach (var alternativeName in new[]
+        {
+            $"WinKit-v{fixture.VersionText}-win-x64.zip",
+            $"WinKit-v{fixture.VersionText}-win-x64.7z",
+            $"WinKit-v{fixture.VersionText}-win-x64-framework-dependent.exe",
+            $"WinKit-v{fixture.VersionText}-win-arm64.exe"
+        })
+        {
+            using var w = new World(root, fixture);
+            var alternativeUri = w.Feed.ExecutableUri.Replace(w.Feed.FileName, alternativeName, StringComparison.Ordinal);
+            w.Feed.ExecutableAsset["name"] = alternativeName;
+            w.Feed.ExecutableAsset["browser_download_url"] = alternativeUri;
+            var error = await Assert.ThrowsAsync<InvalidDataException>(() => w.Service.CheckAsync(w.Current, true));
+            Assert.True(error.Message.Contains(w.Feed.FileName, StringComparison.Ordinal),
+                "A missing standalone EXE must identify the expected canonical filename.");
+            Assert.Equal(1, w.Http.Requests.Count, "An alternate asset must be rejected using release metadata alone");
+            Assert.Equal(0, w.Http.Count(alternativeUri), "An archive or alternate EXE must never be downloaded as fallback");
+            Assert.Equal(0, w.Http.Count(w.Feed.MetadataUri), "Missing canonical EXE must fail before verification metadata is fetched");
+            Assert.True(!File.Exists(w.Destination), "An alternate asset cannot create an install-ready cache.");
+        }
     }
 
     private static async Task ReleaseFilteringAsync(string root, Fixture fixture)
@@ -369,8 +394,17 @@ internal static class Program
     private static async Task ValidDownloadAsync(string root, Fixture fixture)
     {
         using var w = new World(root, fixture);
+        var archiveName = $"WinKit-v{fixture.VersionText}-win-x64.zip";
+        var archiveUri = w.Feed.ExecutableUri.Replace(w.Feed.FileName, archiveName, StringComparison.Ordinal);
+        var archive = (JsonObject)w.Feed.ExecutableAsset.DeepClone();
+        archive["name"] = archiveName;
+        archive["browser_download_url"] = archiveUri;
+        ((JsonArray)w.Feed.Release["assets"]!).Insert(0, archive);
         var release = await w.CheckAsync();
+        Assert.Equal(2, w.Http.Requests.Count, "Check fetches only release and verification metadata even when an archive is listed");
         var download = await w.Service.DownloadAsync(release);
+        Assert.Equal(3, w.Http.Requests.Count, "Download adds only the canonical standalone EXE request");
+        Assert.Equal(0, w.Http.Count(archiveUri), "A listed archive must not be downloaded alongside the EXE");
         Assert.Equal(w.Destination, download.FilePath, "Download must use the dedicated cache and canonical filename");
         Assert.Equal(release, download.Release, "Downloaded record retains the verified release");
         Assert.True(await w.Service.ValidateDownloadAsync(download), "Valid AMD64 executable must validate.");

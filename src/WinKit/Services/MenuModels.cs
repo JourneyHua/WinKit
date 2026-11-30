@@ -93,6 +93,8 @@ public sealed class MenuEntry : ObservableObject
 
     public Action<MenuEntry, bool>? ToggleRequested { get; set; }
 
+    internal void RefreshEnabledState() => OnPropertyChanged(nameof(IsEnabledOn));
+
     public string StatusText => IsDisabled ? "已禁用" : "启用中";
 
     public string SearchBlob =>

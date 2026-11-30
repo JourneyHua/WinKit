@@ -102,6 +102,7 @@ public sealed class SystemCleanService
     {
         var localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        var commonApp = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
         var winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
 
         return new List<CleanupTargetItem>
@@ -149,8 +150,8 @@ public sealed class SystemCleanService
                 {
                     Path.Combine(localApp, "CrashDumps"),
                     Path.Combine(winDir, "Minidump"),
-                    @"C:\ProgramData\Microsoft\Windows\WER\ReportArchive",
-                    @"C:\ProgramData\Microsoft\Windows\WER\ReportQueue"
+                    Path.Combine(commonApp, "Microsoft", "Windows", "WER", "ReportArchive"),
+                    Path.Combine(commonApp, "Microsoft", "Windows", "WER", "ReportQueue")
                 },
                 DefaultSelected = false,
                 IsSelected = false
@@ -506,6 +507,8 @@ public sealed class SystemCleanService
         var resultLimit = Math.Clamp(maxResults, 0, MaxLargeFileResults);
         return await Task.Run(() =>
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (resultLimit == 0) return new List<LargeFileItem>();
             var found = new PriorityQueue<(LargeFileItem File, long Sequence), (long Size, long Sequence)>();
             var roots = new List<string>();
             long sequence = 0;
@@ -525,7 +528,7 @@ public sealed class SystemCleanService
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!string.IsNullOrWhiteSpace(r) && Directory.Exists(r))
-                    stack.Push(r);
+                    stack.Push(Path.GetFullPath(r));
             }
 
             while (stack.Count > 0)
@@ -534,8 +537,8 @@ public sealed class SystemCleanService
                 var current = stack.Pop();
 
                 // 跳过系统受保护的 WinSxS / System32 内部文件，避免误导用户删除系统核心镜像
-                if (current.StartsWith(Path.Combine(winDir, "WinSxS"), StringComparison.OrdinalIgnoreCase)
-                    || current.StartsWith(Path.Combine(winDir, "System32"), StringComparison.OrdinalIgnoreCase)
+                if (IsWithinDirectory(current, Path.Combine(winDir, "WinSxS"))
+                    || IsWithinDirectory(current, Path.Combine(winDir, "System32"))
                     || current.EndsWith("$RECYCLE.BIN", StringComparison.OrdinalIgnoreCase)
                     || current.EndsWith("System Volume Information", StringComparison.OrdinalIgnoreCase))
                 {
@@ -544,12 +547,14 @@ public sealed class SystemCleanService
 
                 try
                 {
+                    if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) continue;
                     foreach (var file in Directory.EnumerateFiles(current))
                     {
                         cancellationToken.ThrowIfCancellationRequested();
                         try
                         {
                             var fi = new FileInfo(file);
+                            if ((fi.Attributes & FileAttributes.ReparsePoint) != 0) continue;
                             var size = fi.Length;
                             if (size < minBytes) continue;
                             if (fi.Name.Equals("pagefile.sys", StringComparison.OrdinalIgnoreCase)
@@ -618,6 +623,11 @@ public sealed class SystemCleanService
                 .ToList();
         }, cancellationToken);
     }
+
+    private static bool IsWithinDirectory(string path, string directory)
+        => path.Equals(directory, StringComparison.OrdinalIgnoreCase)
+           || path.StartsWith(Path.TrimEndingDirectorySeparator(directory) + Path.DirectorySeparatorChar,
+               StringComparison.OrdinalIgnoreCase);
 
     public async Task<(bool Success, string Message)> RunDismComponentCleanupAsync(Action<string>? progress = null)
     {

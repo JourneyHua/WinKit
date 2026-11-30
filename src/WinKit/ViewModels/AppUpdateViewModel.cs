@@ -26,7 +26,7 @@ public sealed class AppUpdateViewModel : ObservableObject, IDisposable
     private bool _hasOpenedPanel;
     private bool _showCheckOutcome;
     private bool _restartFailed;
-    private string _statusText = "检查是否有新版本。不会自动下载或重启。";
+    private string _statusText = "检查仅获取发布与校验信息，不会自动下载或重启。";
     private string _errorText = "";
     private double _downloadPercent;
     private string _progressText = "";
@@ -72,7 +72,7 @@ public sealed class AppUpdateViewModel : ObservableObject, IDisposable
         {
             _hasOpenedPanel = true;
             _showCheckOutcome = true;
-            StatusText = "正在检查新版…";
+            StatusText = "正在获取发布与校验信息，不会下载 EXE…";
         }
         else if (!_hasOpenedPanel)
         {
@@ -128,7 +128,7 @@ public sealed class AppUpdateViewModel : ObservableObject, IDisposable
     public string Title => _release is null ? "WinKit 更新" : $"WinKit {_release.VersionText} 可更新";
     public string CurrentVersionText => $"当前版本 v{_currentVersion}";
     public string ReleaseNotes => string.IsNullOrWhiteSpace(_release?.ReleaseNotes) ? "此版本未提供更新说明。" : _release!.ReleaseNotes;
-    public string ReleaseSummary => _release is null ? "" : $"{_release.PublishedAt.ToLocalTime():yyyy-MM-dd} 发布 · {FormatSize(_release.Size)}";
+    public string ReleaseSummary => _release is null ? "" : $"{_release.PublishedAt.ToLocalTime():yyyy-MM-dd} 发布 · 完整 EXE {FormatSize(_release.Size)}";
     public string EntryText => IsPanelOpen ? "收起 WinKit 更新" : _isDownloading ? $"下载更新 {_downloadPercent:0}%"
         : IsReady ? "更新已下载" : _release is not null ? $"WinKit 新版 {_release.VersionText}" : "WinKit 更新";
     public string StatusText { get => _statusText; private set => Set(ref _statusText, value); }
@@ -193,7 +193,7 @@ public sealed class AppUpdateViewModel : ObservableObject, IDisposable
             _hasOpenedPanel = true;
             IsPanelOpen = true;
             ErrorText = "";
-            StatusText = "正在检查新版…";
+            StatusText = "正在获取发布与校验信息，不会下载 EXE…";
         }
         _showCheckOutcome = manual;
         _isChecking = true;
@@ -225,7 +225,7 @@ public sealed class AppUpdateViewModel : ObservableObject, IDisposable
                     ErrorText = "";
                 }
                 _release = release;
-                StatusText = IsReady ? "下载已核验，可在方便时重启更新。" : "下载不会中断当前工作。";
+                StatusText = IsReady ? "独立 EXE 已核验，可在方便时重启更新。" : "可下载完整独立 EXE；下载期间可继续工作，完成后由你选择重启更新。";
             }
         }
         catch (OperationCanceledException) { if (!_closed && _showCheckOutcome) StatusText = "已取消检查，可随时重试。"; }
@@ -233,7 +233,9 @@ public sealed class AppUpdateViewModel : ObservableObject, IDisposable
         {
             if (!_closed && _showCheckOutcome)
             {
-                ErrorText = "检查失败：" + ex.Message;
+                ErrorText = ex is InvalidDataException
+                    ? "兼容的 Windows x64 独立 EXE 或校验信息暂不可用。请稍后重新检查；若持续失败，请向发布者反馈以下详情。\n详情：" + ex.Message
+                    : "检查失败，可稍后点击“检查更新”重试。详情：" + ex.Message;
                 StatusText = "当前程序未更改，可重新检查。";
             }
         }
@@ -249,7 +251,7 @@ public sealed class AppUpdateViewModel : ObservableObject, IDisposable
         _isDownloading = true;
         DownloadPercent = 0;
         ProgressText = "";
-        StatusText = "正在下载新版；你可以继续使用工具。";
+        StatusText = "正在下载完整独立 EXE；你可以继续使用工具。";
         _operation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         NotifyState();
         try
@@ -264,10 +266,19 @@ public sealed class AppUpdateViewModel : ObservableObject, IDisposable
             _download = await _service.DownloadAsync(release, progress, _operation.Token);
             if (_closed) return;
             DownloadPercent = 100;
-            StatusText = "下载已完成并通过校验。当前程序未更改。";
+            StatusText = "独立 EXE 已下载并通过校验；点击“重启并更新”后才会替换当前程序。";
         }
         catch (OperationCanceledException) { if (!_closed) StatusText = "已取消下载。当前程序未更改，可重新下载。"; }
-        catch (Exception ex) { if (!_closed) { ErrorText = "下载失败：" + ex.Message; StatusText = "当前程序未更改，可重新下载。"; } }
+        catch (Exception ex)
+        {
+            if (!_closed)
+            {
+                ErrorText = ex is InvalidDataException
+                    ? "独立 EXE 未通过完整性或兼容性校验。请先点击“检查更新”，再重新下载。\n详情：" + ex.Message
+                    : "下载失败，可重新下载。详情：" + ex.Message;
+                StatusText = "当前程序未更改。";
+            }
+        }
         finally { _isDownloading = false; EndOperation(); }
     }
 
@@ -321,12 +332,12 @@ public sealed class AppUpdateViewModel : ObservableObject, IDisposable
 
     private void NotifyState()
     {
-        foreach (var property in new[] { nameof(HasUpdate), nameof(IsVisible), nameof(IsWorking), nameof(IsChecking), nameof(IsDownloading), nameof(IsPreparing), nameof(IsReady), nameof(CanDownload), nameof(CanCancel), nameof(Title), nameof(ReleaseNotes), nameof(ReleaseSummary), nameof(EntryText), nameof(ShowCheckAction), nameof(CanOpenDownloadFolder) }) OnPropertyChanged(property);
+        foreach (var property in new[] { nameof(AvailableRelease), nameof(HasUpdate), nameof(IsVisible), nameof(IsWorking), nameof(IsChecking), nameof(IsDownloading), nameof(IsPreparing), nameof(IsReady), nameof(CanDownload), nameof(CanCancel), nameof(Title), nameof(ReleaseNotes), nameof(ReleaseSummary), nameof(EntryText), nameof(ShowCheckAction), nameof(CanOpenDownloadFolder) }) OnPropertyChanged(property);
         NotifyHostStateChanged();
         EntryCommand.RaiseCanExecuteChanged(); CheckCommand.RaiseCanExecuteChanged(); DownloadCommand.RaiseCanExecuteChanged(); CancelCommand.RaiseCanExecuteChanged(); DismissCommand.RaiseCanExecuteChanged(); OpenDownloadFolderCommand.RaiseCanExecuteChanged();
     }
 
-    private static string FormatSize(long bytes) => bytes >= 1024 * 1024 ? $"{bytes / 1024d / 1024d:0.0} MB" : $"{Math.Max(0, bytes) / 1024d:0.0} KB";
+    private static string FormatSize(long bytes) => bytes >= 1024 * 1024 ? $"{bytes / 1024d / 1024d:0.0} MiB" : $"{Math.Max(0, bytes) / 1024d:0.0} KiB";
 
     public void Dispose()
     {

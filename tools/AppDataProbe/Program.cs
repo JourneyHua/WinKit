@@ -20,6 +20,8 @@ internal static class Program
             CheckServiceSnapshotConsumers();
             CheckScoopManifests();
             CheckExecutableSearch();
+            CheckUninstallBoundaries();
+            CheckServiceQueryFixtures();
             Console.WriteLine($"PASS: {_checks} deterministic application-data checks; no installed-software scan or package command ran.");
             return 0;
         }
@@ -249,6 +251,85 @@ internal static class Program
             Check("complete tool catalog candidate set shares one enumeration", catalogScans == 1);
         }
         Console.WriteLine($"Tool target coverage: {catalog.Length} catalog entries, {allNames.Length} unique candidate filenames.");
+    }
+
+    private static void CheckUninstallBoundaries()
+    {
+        var service = new UninstallService();
+        var exact = new UninstallEntry { Name = "Unrelated label", InstallLocation = @"C:\Apps\Alpha" };
+        var child = new UninstallEntry { Name = "Child label", InstallLocation = @"C:\Apps\Alpha\Tools" };
+        var sibling = new UninstallEntry { Name = "Other label", InstallLocation = @"C:\Apps\AlphaExtra" };
+        var matches = service.Match(@"C:\Apps\Alpha", "No display-name match", [exact, child, sibling]);
+        Check("uninstall matching includes exact and nested directories only", matches.Count == 2 && !matches.Contains(sibling));
+        Check("COM residuals exclude similarly prefixed directories", !AppManagerService.IsPathInDirectory(@"C:\Apps\AlphaExtra\missing.dll", @"C:\Apps\Alpha"));
+        Check("COM residuals include actual child files", AppManagerService.IsPathInDirectory(@"C:\Apps\Alpha\missing.dll", @"C:\Apps\Alpha"));
+        var spaced = UninstallService.ParseLaunchCommand(@"C:\Program Files\Alpha\Uninstall Alpha.exe /quiet");
+        Check("unquoted spaced executable remains intact", spaced == (@"C:\Program Files\Alpha\Uninstall Alpha.exe", "/quiet"));
+        var quoted = UninstallService.ParseLaunchCommand("\"C:\\Program Files\\Alpha\\uninstall.exe\" /quiet");
+        Check("quoted uninstall arguments remain separate", quoted == (@"C:\Program Files\Alpha\uninstall.exe", "/quiet"));
+        var msi = UninstallService.ParseLaunchCommand(@"MsiExec.exe /I{fixture-product-id}");
+        Check("bare MSI repair command becomes uninstall", msi == ("MsiExec.exe", "/X{fixture-product-id}"));
+        var fullMsi = UninstallService.ParseLaunchCommand(@"C:\Windows\System32\msiexec.exe /i {fixture-product-id}");
+        Check("full MSI repair command becomes uninstall", fullMsi.Arguments == "/X {fixture-product-id}");
+
+        var root = Path.Combine(_fixtureRoot, "uninstall-depth");
+        var childFolder = Path.Combine(root, "child");
+        var grandchild = Path.Combine(childFolder, "grandchild");
+        Directory.CreateDirectory(grandchild);
+        File.WriteAllText(Path.Combine(root, "uninstall.exe"), "fixture, not executable");
+        File.WriteAllText(Path.Combine(childFolder, "uninstall.exe"), "fixture, not executable");
+        File.WriteAllText(Path.Combine(grandchild, "uninstall.exe"), "fixture, not executable");
+        File.WriteAllText(Path.Combine(root, "uninstall.dat"), "fixture");
+        Check("uninstaller depth one never returns child files", service.FindCandidateUninstallers(root, 1).Count == 1);
+        Check("uninstaller depth two returns root and direct child only", service.FindCandidateUninstallers(root, 2).Count == 2);
+        Console.WriteLine("Uninstall checks use parsing and inert files only; no Launch or registry operation is called.");
+    }
+
+    private static void CheckServiceQueryFixtures()
+    {
+        static string Query(string state, string label = "STATE", string serviceName = "fixture")
+            => $"SERVICE_NAME: {serviceName}\r\n        TYPE               : 10  WIN32_OWN_PROCESS\r\n        {label}              : {state}\r\n        WIN32_EXIT_CODE    : 0  (0x0)\r\n";
+
+        var fixtures = new (string Description, int ExitCode, string Output, int? Expected)[]
+        {
+            ("successful explicit STOPPED is confirmed", 0, Query("1  STOPPED"), 1),
+            ("simplified Chinese state field is supported", 0, Query("1  STOPPED", "状态"), 1),
+            ("traditional Chinese state field is supported", 0, Query("1  STOPPED", "狀態"), 1),
+            ("LF and horizontal whitespace are accepted", 0, "STATE\t:  1\tSTOPPED\n", 1),
+            ("query failure cannot reuse STOPPED text", 5, Query("1  STOPPED"), null),
+            ("missing service query is not confirmation", 1060, "[SC] OpenService FAILED 1060", null),
+            ("query runner failure cannot confirm STOPPED", -1, Query("1  STOPPED"), null),
+            ("empty successful query stays unknown", 0, "", null),
+            ("missing state delimiter stays unknown", 0, "STATE 1 STOPPED", null),
+            ("missing numeric state stays unknown", 0, Query("STOPPED"), null),
+            ("missing symbolic state stays unknown", 0, Query("1"), null),
+            ("unknown numeric state stays unknown", 0, Query("8  STOPPED"), null),
+            ("unknown symbolic state stays unknown", 0, Query("1  UNKNOWN"), null),
+            ("numeric and symbolic state must agree", 0, Query("4  STOPPED"), null),
+            ("STOPPED substring is not an exact state", 0, Query("1  NOT_STOPPED"), null),
+            ("unexpected trailing state text is rejected", 0, Query("1  STOPPED RUNNING"), null),
+            ("duplicate state fields are ambiguous", 0, Query("1  STOPPED") + "STATE : 1 STOPPED\n", null),
+            ("conflicting state fields are rejected", 0, Query("1  STOPPED") + "STATE : 4 RUNNING\n", null),
+            ("STOPPED service name alone is not a state", 0, "SERVICE_NAME: 1 STOPPED\n", null),
+            ("state-looking service name is not a field", 0, "SERVICE_NAME: STATE : 1 STOPPED\n", null),
+            ("STOPPED service name cannot override RUNNING", 0, Query("4  RUNNING", serviceName: "STOPPED"), 4),
+            ("RUNNING service name cannot override STOPPED", 0, Query("1  STOPPED", serviceName: "RUNNING"), 1),
+            ("exit-code field cannot masquerade as state", 0, "WIN32_EXIT_CODE : 1 STOPPED\n", null),
+            ("unrecognized localized field fails closed", 0, Query("1  STOPPED", "unknown-field"), null)
+        };
+        foreach (var fixture in fixtures)
+            Check(fixture.Description, UninstallService.ParseServiceQueryState(fixture.ExitCode, fixture.Output) == fixture.Expected);
+
+        foreach (var (code, symbol) in new[]
+        {
+            (2, "START_PENDING"), (3, "STOP_PENDING"), (4, "RUNNING"),
+            (5, "CONTINUE_PENDING"), (6, "PAUSE_PENDING"), (7, "PAUSED")
+        })
+        {
+            var state = UninstallService.ParseServiceQueryState(0, Query($"{code}  {symbol}"));
+            Check($"{symbol} is recognized but never confirmed stopped", state == code && state != 1);
+        }
+        Console.WriteLine("Service query fixtures are text only; no sc.exe, service control or registry operation ran.");
     }
 
     private static void Check(string description, bool passed)

@@ -136,7 +136,7 @@ public sealed class DuplicateFinderService
                     foreach (var path in group)
                     {
                         token.ThrowIfCancellationRequested();
-                        var full = DiffService.HashFile(path);
+                        var full = DiffService.HashFile(path, token);
                         if (full is null) continue;
 
                         if (!byFull.TryGetValue(full, out var list))
@@ -208,7 +208,13 @@ public sealed class DuplicateFinderService
 
     private static IEnumerable<FileInfo> Enumerate(string root, bool includeHidden, CancellationToken token)
     {
-        if (File.Exists(root))
+        FileAttributes attributes;
+        try { attributes = File.GetAttributes(root); }
+        catch (Exception) { yield break; }
+        // 链接不参与内容分组，也不沿目录连接点走出用户选择的范围。
+        var skip = FileAttributes.ReparsePoint | (includeHidden ? FileAttributes.None : FileAttributes.System | FileAttributes.Hidden);
+        if ((attributes & skip) != 0) yield break;
+        if ((attributes & FileAttributes.Directory) == 0)
         {
             yield return new FileInfo(root);
             yield break;
@@ -219,7 +225,7 @@ public sealed class DuplicateFinderService
             RecurseSubdirectories = true,
             IgnoreInaccessible = true,
             ReturnSpecialDirectories = false,
-            AttributesToSkip = includeHidden ? FileAttributes.None : (FileAttributes.System | FileAttributes.Hidden)
+            AttributesToSkip = skip
         };
 
         IEnumerator<FileInfo>? enumerator = null;
@@ -232,22 +238,25 @@ public sealed class DuplicateFinderService
             yield break;
         }
 
-        while (true)
+        using (enumerator)
         {
-            token.ThrowIfCancellationRequested();
-
-            FileInfo? current;
-            try
+            while (true)
             {
-                if (!enumerator.MoveNext()) break;
-                current = enumerator.Current;
-            }
-            catch (Exception)
-            {
-                break;
-            }
+                token.ThrowIfCancellationRequested();
 
-            yield return current;
+                FileInfo? current;
+                try
+                {
+                    if (!enumerator.MoveNext()) break;
+                    current = enumerator.Current;
+                }
+                catch (Exception)
+                {
+                    break;
+                }
+
+                yield return current;
+            }
         }
     }
 
@@ -255,12 +264,11 @@ public sealed class DuplicateFinderService
     {
         try
         {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            var buffer = new byte[Math.Min(HeadBytes, (int)Math.Min(stream.Length, HeadBytes))];
-            var read = stream.Read(buffer, 0, buffer.Length);
-            if (read <= 0) return null;
-
-            return Convert.ToHexString(SHA1.HashData(buffer.AsSpan(0, read)));
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            var buffer = new byte[(int)Math.Min(stream.Length, HeadBytes)];
+            // 单次 Read 允许短读；读满预期头部，避免相同文件被分进不同候选组。
+            stream.ReadExactly(buffer);
+            return Convert.ToHexString(SHA1.HashData(buffer));
         }
         catch (Exception)
         {

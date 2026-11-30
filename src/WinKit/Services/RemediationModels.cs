@@ -85,6 +85,7 @@ public sealed class RemediationCommandRunner : IRemediationCommandRunner
         timeout.CancelAfter(command.Timeout);
         try
         {
+            timeout.Token.ThrowIfCancellationRequested();
             if (!process.Start()) return new(-1, "无法启动命令");
             var output = DrainAsync(process.StandardOutput, timeout.Token);
             var error = DrainAsync(process.StandardError, timeout.Token);

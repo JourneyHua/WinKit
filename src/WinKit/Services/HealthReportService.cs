@@ -33,7 +33,7 @@ public sealed class HealthReport
     public int BadCount => Sections.SelectMany(s => s.Items).Count(i => i.Level == "bad");
 
     public string SummaryText => BadCount == 0 && WarnCount == 0
-        ? "全部检查项正常"
+        ? "已完成的检查未发现告警；未读取或未评估项目见各节"
         : $"{BadCount} 项异常 · {WarnCount} 项注意";
 }
 
@@ -132,12 +132,12 @@ public sealed class HealthReportService
             });
         }
 
-        if (disks.Count == 0 && error is not null)
+        if (!string.IsNullOrWhiteSpace(error))
         {
             items.Add(new ReportItem
             {
-                Label = "磁盘 · SMART",
-                Value = "不可用",
+                Label = "磁盘 · 采集状态",
+                Value = disks.Count == 0 ? "不可用" : "采集不完整",
                 Detail = error,
                 Level = ""
             });
@@ -305,7 +305,7 @@ public sealed class HealthReportService
         var list = items.ToList();
         if (list.Any(i => i.Level == "bad")) return "bad";
         if (list.Any(i => i.Level == "warn")) return "warn";
-        return "ok";
+        return list.Any(i => i.Level == "ok") ? "ok" : "";
     }
 
     /// <summary>导出 Markdown：给人看，也能直接贴到 issue / 笔记里。</summary>
@@ -322,7 +322,7 @@ public sealed class HealthReportService
 
         foreach (var section in report.Sections)
         {
-            var badge = section.Level switch { "bad" => "❌", "warn" => "⚠️", _ => "✅" };
+            var badge = section.Level switch { "bad" => "❌", "warn" => "⚠️", "ok" => "✅", _ => "ℹ️" };
             sb.AppendLine($"## {badge} {section.Title}");
             sb.AppendLine();
             sb.AppendLine($"> {section.Summary}");
@@ -333,10 +333,11 @@ public sealed class HealthReportService
             foreach (var item in section.Items)
             {
                 var level = item.Level switch { "bad" => "❌", "warn" => "⚠️", "ok" => "✅", _ => "" };
-                var value = item.Value.Replace("|", "\\|");
-                var detail = item.Detail.Replace("|", "\\|");
+                var label = EscapeMarkdownCell(item.Label);
+                var value = EscapeMarkdownCell(item.Value);
+                var detail = EscapeMarkdownCell(item.Detail);
                 var mark = string.IsNullOrEmpty(level) ? "" : level + " ";
-                sb.AppendLine($"| {item.Label} | {mark}{value} | {detail} |");
+                sb.AppendLine($"| {label} | {mark}{value} | {detail} |");
             }
 
             sb.AppendLine();
@@ -346,6 +347,11 @@ public sealed class HealthReportService
         sb.AppendLine("由 WinKit 生成。报告只包含只读检查结果，未做任何修改。");
         return sb.ToString();
     }
+
+    private static string EscapeMarkdownCell(string text) => text
+        .Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;")
+        .Replace("\\", "\\\\").Replace("|", "\\|")
+        .Replace("\r\n", "<br>").Replace("\r", "<br>").Replace("\n", "<br>");
 
     public static string ToJson(HealthReport report) => JsonSerializer.Serialize(report, JsonOptions);
 
