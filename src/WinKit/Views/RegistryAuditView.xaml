@@ -97,8 +97,6 @@
                     <Button Content="{Binding RemoveAllText}" Style="{StaticResource BtnDanger}" Margin="0,0,8,0"
                             Visibility="{Binding CanRemoveAll, Converter={StaticResource BoolToVis}}"
                             Command="{Binding RemoveAllCommand}" />
-                    <Button Content="全分类体检" Style="{StaticResource BtnBase}" Margin="0,0,8,0"
-                            Command="{Binding ScanAllCategoriesCommand}" />
                     <Button Content="重新扫描" Style="{StaticResource BtnBase}" Command="{Binding RefreshCommand}" />
                 </StackPanel>
             </Grid>
@@ -124,9 +122,11 @@
                         <DataGrid.ContextMenu>
                             <ContextMenu>
                                 <MenuItem Header="复制注册表路径"
+                                          Visibility="{Binding PlacementTarget.SelectedItem.HasRegistryPath, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BoolToVis}}"
                                           Command="{Binding PlacementTarget.DataContext.CopyPathCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                                           CommandParameter="{Binding PlacementTarget.SelectedItem, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
                                 <MenuItem Header="在注册表编辑器 (regedit) 中定位"
+                                          Visibility="{Binding PlacementTarget.SelectedItem.HasRegistryPath, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BoolToVis}}"
                                           Command="{Binding PlacementTarget.DataContext.OpenRegeditCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                                           CommandParameter="{Binding PlacementTarget.SelectedItem, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
                                 <MenuItem Header="复制详情内容"
@@ -158,7 +158,7 @@
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
-                            <DataGridTemplateColumn Header="状态" Width="76" SortMemberPath="IsInvalid">
+                            <DataGridTemplateColumn Header="状态" Width="76" SortMemberPath="StatusOrder">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <TextBlock Text="{Binding StatusText}" Style="{StaticResource CellMuted}" />
@@ -170,10 +170,12 @@
                                     <DataTemplate>
                                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                             <Button Content="定位" Style="{StaticResource BtnSmall}" Margin="0,0,6,0"
+                                                    Visibility="{Binding HasRegistryPath, Converter={StaticResource BoolToVis}}"
                                                     ToolTip="在注册表编辑器 (regedit) 中定位"
                                                     Command="{Binding DataContext.OpenRegeditCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
                                                     CommandParameter="{Binding}" />
                                             <Button Content="复制路径" Style="{StaticResource BtnSmall}" Margin="0,0,6,0"
+                                                    Visibility="{Binding HasRegistryPath, Converter={StaticResource BoolToVis}}"
                                                     Command="{Binding DataContext.CopyPathCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
                                                     CommandParameter="{Binding}" />
                                             <Button Content="清理" Style="{StaticResource BtnSmall}"

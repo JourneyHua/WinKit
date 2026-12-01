@@ -204,8 +204,6 @@ public sealed class UninstallCenterViewModel : ObservableObject
         : string.IsNullOrEmpty(ScanSummary) ? "软件卸载完成后，可扫描相关项目。"
         : "没有可显示的扫描结果。";
 
-    public string ScanHint => IsScanning ? "正在扫描…" : "";
-
     private static bool IsSelectedForCleanup(ResidualItem item) => item.IsSelected && item.CanClean;
 
     private TargetSnapshot CaptureTarget() => new(TargetPath, TargetFolder, TargetKindText,
@@ -280,25 +278,47 @@ public sealed class UninstallCenterViewModel : ObservableObject
         }
 
         TargetFolder = _folderAtSelection!.Path;
-        var leaf = Path.GetFileName(TargetFolder);
-        var entries = _uninstall.LoadAll();
-        var byPath = entries.Where(entry => ResidualScanService.NormalizeLocalPath(entry.InstallLocation) is { } location &&
-            (string.Equals(location, TargetFolder, StringComparison.OrdinalIgnoreCase) ||
-             location.StartsWith(TargetFolder + '\\', StringComparison.OrdinalIgnoreCase))).ToList();
-        if (byPath.Count == 0)
-        {
-            byPath = entries.Where(entry => string.IsNullOrWhiteSpace(entry.InstallLocation) &&
-                string.Equals(entry.Name, leaf, StringComparison.OrdinalIgnoreCase)).ToList();
-        }
-        foreach (var entry in byPath) Matches.Add(entry);
-        if (Matches.Count == 0)
-            foreach (var candidate in _uninstall.FindCandidateUninstallers(TargetFolder)) Candidates.Add(candidate);
+        _ = IdentifyUninstallersAsync(TargetFolder, kind);
+    }
 
-        IdentifySummary = Matches.Count > 0 ? $"找到 {Matches.Count} 个卸载登记。请核对程序名称后再运行。"
-            : Candidates.Count > 0 ? $"找到 {Candidates.Count} 个候选卸载器。文件名仅作线索，请确认来源后再运行。"
-            : "未找到卸载程序。若软件已经卸载，可以继续扫描残留。";
+    private async Task IdentifyUninstallersAsync(string folder, string kind)
+    {
+        var leaf = Path.GetFileName(folder);
+        IsBusy = true;
+        IdentifySummary = "正在查找卸载入口…";
         UpdateTargetState();
-        _status($"已识别：{kind} {leaf}");
+        try
+        {
+            var (matches, candidates) = await Task.Run(() =>
+            {
+                var entries = _uninstall.LoadAll();
+                var byPath = entries.Where(entry => ResidualScanService.NormalizeLocalPath(entry.InstallLocation) is { } location &&
+                    (string.Equals(location, folder, StringComparison.OrdinalIgnoreCase) ||
+                     location.StartsWith(folder + '\\', StringComparison.OrdinalIgnoreCase))).ToList();
+                if (byPath.Count == 0)
+                    byPath = entries.Where(entry => string.IsNullOrWhiteSpace(entry.InstallLocation) &&
+                        string.Equals(entry.Name, leaf, StringComparison.OrdinalIgnoreCase)).ToList();
+                var found = byPath.Count == 0 ? _uninstall.FindCandidateUninstallers(folder) : [];
+                return (byPath, found);
+            });
+            foreach (var entry in matches) Matches.Add(entry);
+            foreach (var candidate in candidates) Candidates.Add(candidate);
+            IdentifySummary = Matches.Count > 0 ? $"找到 {Matches.Count} 个卸载登记。请核对程序名称后再运行。"
+                : Candidates.Count > 0 ? $"找到 {Candidates.Count} 个候选卸载器。文件名仅作线索，请确认来源后再运行。"
+                : "未找到卸载程序。若软件已经卸载，可以继续扫描残留。";
+            _status($"已识别：{kind} {leaf}");
+        }
+        catch (Exception ex)
+        {
+            IdentifySummary = "未能完成卸载入口识别，请重新选择目标后重试。";
+            CleanupFeedback = $"查找卸载入口失败：{ex.Message}";
+            _status(CleanupFeedback);
+        }
+        finally
+        {
+            IsBusy = false;
+            UpdateTargetState();
+        }
     }
 
     private void PickFolder()
@@ -611,7 +631,13 @@ public sealed class UninstallCenterViewModel : ObservableObject
             _setGlobalBusy?.Invoke(true);
             CleanupFeedback = $"正在处理「{target.Name}」的 {selected.Length} 个所选项目…";
             if (registryItems.Length > 0)
-                await Task.Run(() => CleanRegistryItems(target.Name, registryItems, completed, failures));
+            {
+                try { await Task.Run(() => CleanRegistryItems(target.Name, registryItems, completed, failures)); }
+                catch (Exception ex)
+                {
+                    failures.Add($"注册表处理或撤销记录失败：{ex.Message}。文件项目仍继续处理，请在存档核对结果。");
+                }
+            }
 
             // Windows 的回收界面依赖 STA；这部分在界面线程交给系统处理。
             foreach (var item in selected.Where(item => item.Kind == ResidualKind.Shortcut))
@@ -633,8 +659,8 @@ public sealed class UninstallCenterViewModel : ObservableObject
             foreach (var item in completed) item.IsSelected = false;
             var archiveNote = string.IsNullOrEmpty(ArchivePath) ? "未能保存清理记录。" : "可在「清理存档」查看详情。";
             CleanupFeedback = failures.Count == 0 ? $"已处理 {completed.Count} 项。{archiveNote}"
-                : $"已处理 {completed.Count} 项；{failures.Count} 项未完成。{archiveNote}\n" + string.Join("\n", failures.Take(3));
-            _status($"已处理 {completed.Count} 项，{failures.Count} 项未完成");
+                : $"已处理 {completed.Count} 项；{selected.Length - completed.Count} 项未完成，存在处理或记录问题。{archiveNote}\n" + string.Join("\n", failures.Take(3));
+            _status($"已处理 {completed.Count} 项，{selected.Length - completed.Count} 项未完成");
         }
         catch (Exception ex)
         {
@@ -702,8 +728,9 @@ public sealed class UninstallCenterViewModel : ObservableObject
                         else Reg.DeleteValue(path, item.ValueName);
                         processed.Add(item);
                     }
-                    catch (Exception ex) { failures.Add($"{item.Path}：{ex.Message}"); }
+                    catch (Exception ex) { failures.Add($"{ArchiveItemPath(item)}：{ex.Message}"); }
                 }
+                if (processed.Count == 0) throw new IOException("没有注册表项被移除，未创建撤销记录。");
             });
         }
         finally
@@ -862,7 +889,7 @@ public sealed class UninstallCenterViewModel : ObservableObject
             lines.AddRange(target.Candidates.Select(candidate => $"- {candidate.FilePath}"));
             lines.Add("");
             lines.Add("## 之前扫描到的其他项目（未处理）");
-            lines.AddRange(target.Residuals.Select(item => $"- [{item.ConfidenceText}] {item.KindText}：{item.Path}"));
+            lines.AddRange(target.Residuals.Select(item => $"- [{item.ConfidenceText}] {item.KindText}：{ArchiveItemPath(item)}"));
             ResetArchive();
             _archiveStatusFile = WriteArchiveFile(target.Name, lines);
             ArchivePath = _archiveStatusFile;
@@ -870,7 +897,7 @@ public sealed class UninstallCenterViewModel : ObservableObject
 
             ClearTarget();
             CleanupFeedback = $"「{target.Name}」已从原位置移除，未运行卸载程序。可在回收站查找仍保留的文件。" +
-                (string.IsNullOrEmpty(ArchivePath) ? "未能保存清理记录。" : "");
+                (string.IsNullOrEmpty(ArchivePath) ? "未能保存清理记录。" : "可在「清理存档」查看详情。");
             _status(CleanupFeedback);
         }
         catch (Exception ex) { CleanupFeedback = $"未能处理文件夹：{ex.Message}"; }
@@ -901,6 +928,10 @@ public sealed class UninstallCenterViewModel : ObservableObject
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "WinKit", "UninstallLogs");
 
+    private static string ArchiveItemPath(ResidualItem item) => item.Kind == ResidualKind.Startup
+        ? $"{item.Path} · 值名：{(string.IsNullOrEmpty(item.ValueName) ? "（默认）" : item.ValueName)}"
+        : item.Path;
+
     private static string WriteArchive(TargetSnapshot target, IReadOnlyList<ResidualItem> selected,
         IReadOnlyList<ResidualItem> completed, IReadOnlyList<string> failures)
     {
@@ -921,7 +952,8 @@ public sealed class UninstallCenterViewModel : ObservableObject
         {
             var how = item.Kind is ResidualKind.Directory or ResidualKind.Shortcut ? "已从原位置移除（请求移入回收站）"
                 : "已备份并移除注册表设置";
-            lines.Add($"- [{item.ConfidenceText}] {item.KindText}：{item.Path} —— {how}");
+            lines.Add($"- [{item.ConfidenceText}] {item.KindText}：{ArchiveItemPath(item)} —— {how}");
+            if (item.Kind is ResidualKind.Service or ResidualKind.Startup) lines.Add($"  - 原登记内容：{item.Detail}");
         }
         if (failures.Count > 0)
         {
@@ -932,7 +964,7 @@ public sealed class UninstallCenterViewModel : ObservableObject
         lines.Add("");
         lines.Add("## 未选择");
         lines.AddRange(target.Residuals.Except(selected)
-            .Select(item => $"- [{item.ConfidenceText}] {item.KindText}：{item.Path}"));
+            .Select(item => $"- [{item.ConfidenceText}] {item.KindText}：{ArchiveItemPath(item)}"));
         return WriteArchiveFile(target.Name, lines);
     }
 

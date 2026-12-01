@@ -50,7 +50,7 @@ public sealed class RegistryAuditViewModel : ObservableObject, IModule
             new() { Kind = RegistryCategory.Startup, Title = "启动项", Description = "Run / RunOnce / Winlogon，指向的文件不存在即标为可疑" },
             new() { Kind = RegistryCategory.ContextMenu, Title = "右键菜单", Description = "各位置域的条目汇总（管理请去右键菜单页）" },
             new() { Kind = RegistryCategory.FileAssoc, Title = "文件关联", Description = ".ext → ProgID → 打开命令" },
-            new() { Kind = RegistryCategory.UninstallInfo, Title = "卸载信息", Description = "卸载程序或安装目录已失效的记录" },
+            new() { Kind = RegistryCategory.UninstallInfo, Title = "卸载信息", Description = "卸载程序已失效的记录" },
             new() { Kind = RegistryCategory.InvalidClsid, Title = "失效残留", Description = "CLSID 指向的 DLL/EXE 已不存在" },
             new() { Kind = RegistryCategory.Policies, Title = "策略与限制", Description = "Policies 树下的限制项，只展示不代删" },
             new() { Kind = RegistryCategory.PathEnv, Title = "环境变量 / PATH", Description = "PATH 里已不存在的目录" }
@@ -177,6 +177,7 @@ public sealed class RegistryAuditViewModel : ObservableObject, IModule
     {
         if (IsBusy) return;
         IsBusy = true;
+        SetError("");
 
         try
         {
@@ -217,6 +218,7 @@ public sealed class RegistryAuditViewModel : ObservableObject, IModule
         }
         catch (Exception ex)
         {
+            SetError($"全分类体检失败：{ex.Message}");
             _status($"全分类体检失败：{ex.Message}");
         }
         finally
@@ -308,8 +310,9 @@ public sealed class RegistryAuditViewModel : ObservableObject, IModule
             .Where(i => !_onlyInvalid || i.IsInvalid)
             .Where(i => keyword.Length == 0
                         || i.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase)
-                        || i.Detail.Contains(keyword, StringComparison.OrdinalIgnoreCase))
-            .OrderByDescending(i => i.IsInvalid)
+                        || i.Detail.Contains(keyword, StringComparison.OrdinalIgnoreCase)
+                        || i.KeyPath.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(i => i.StatusOrder)
             .ThenBy(i => i.Name, StringComparer.CurrentCulture);
 
         foreach (var item in query) Items.Add(item);
@@ -331,13 +334,13 @@ public sealed class RegistryAuditViewModel : ObservableObject, IModule
     private async Task RemoveAllAsync()
     {
         if (IsBusy || !CanRemoveAll) return;
-        if (Native.RequireAdmin("批量清理注册表项") is { } adminNeeded)
+        var targets = Items.Where(i => i.CanRemove).ToList();
+        if (targets.Count == 0) return;
+        if (targets.Any(i => i.Hive == HiveKind.LocalMachine) && Native.RequireAdmin("批量清理注册表项") is { } adminNeeded)
         {
             SetError(adminNeeded);
             return;
         }
-        var targets = Items.Where(i => i.CanRemove).ToList();
-        if (targets.Count == 0) return;
         var categoryTitle = _loadedCategory?.Title ?? "注册表项";
         IsBusy = true;
 
@@ -347,6 +350,7 @@ public sealed class RegistryAuditViewModel : ObservableObject, IModule
             if (targets.Count > 8) preview += $"\n…等共 {targets.Count} 项";
 
             var result = MessageBox.Show(
+                Application.Current.MainWindow,
                 $"将一次性清理当前列表中的 {targets.Count} 个可疑项：\n\n• {preview}\n\n" +
                 "整批操作会合并保存为 1 份快照，点一次「撤销上一步」即可整批恢复。确定继续吗？",
                 "批量清理可疑项", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
@@ -356,13 +360,7 @@ public sealed class RegistryAuditViewModel : ObservableObject, IModule
             SetError("");
             _status($"正在保存快照并清理 {targets.Count} 项…");
             var removed = await RunGlobalWriteAsync(() => Task.Run(() => _service.RemoveBatch(targets, categoryTitle)));
-            foreach (var item in targets)
-            {
-                _all.Remove(item);
-                Items.Remove(item);
-            }
-
-            UpdateSummary();
+            await ReloadAfterCleanupAsync();
             _status($"已批量清理 {removed} 项");
         }
         catch (Exception ex)
@@ -375,6 +373,29 @@ public sealed class RegistryAuditViewModel : ObservableObject, IModule
             IsBusy = false;
             FlushPendingCategory();
         }
+    }
+
+    private async Task ReloadAfterCleanupAsync()
+    {
+        // 同键条目共享指纹；先移除旧证据，重扫失败时也不能继续使用过期条目。
+        _loadedCategory = null;
+        _all.Clear();
+        ApplyFilter();
+        var category = SelectedCategory;
+        if (category is null) return;
+        var result = await Task.Run(() => _service.Load(category.Kind));
+        if (!ReferenceEquals(SelectedCategory, category))
+        {
+            _pendingCategory = SelectedCategory;
+            return;
+        }
+        _loadedCategory = category;
+        _all = result.Items;
+        NoteText = result.Note ?? "";
+        _scannedText = result.Truncated
+            ? $"已扫描 {result.Scanned} 项（超过上限，结果可能不完整）"
+            : $"已扫描 {result.Scanned} 项";
+        ApplyFilter();
     }
 
     private void CopyPath(RegistryItem? item)
@@ -417,7 +438,7 @@ public sealed class RegistryAuditViewModel : ObservableObject, IModule
     private async Task RemoveAsync(RegistryItem? item)
     {
         if (IsBusy || item is null || !HasCurrentCategory || !Items.Contains(item)) return;
-        if (Native.RequireAdmin("删除注册表项") is { } adminNeeded)
+        if (item.Hive == HiveKind.LocalMachine && Native.RequireAdmin("删除注册表项") is { } adminNeeded)
         {
             SetError(adminNeeded);
             return;
@@ -429,14 +450,20 @@ public sealed class RegistryAuditViewModel : ObservableObject, IModule
             if (!item.CanRemove)
             {
                 MessageBox.Show(
+                    Application.Current.MainWindow,
                     "这一项没有可证明的失效证据，WinKit 不允许删除。\n\n" +
                     "如果你确定要处理，请到 regedit 里手动操作，或先在右键菜单页禁用。",
                     "不允许删除", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
 
+            var removalText = item.EntryText is not null
+                ? $"从 PATH 移除：{item.EntryText}\n同名段共 {RegistryAuditService.CountPathSegments(item)} 处，将一并移除。" +
+                  (RegistryAuditService.RemovesWholePathValue(item) ? "\n移除后 PATH 不再包含任何目录段，将删除整个 Path 值。" : "")
+                : item.ValueName is null ? "（整个键）" : $"值：{item.ValueName}";
             var result = MessageBox.Show(
-                $"将删除：\n{item.KeyPath}\n{(item.ValueName is null ? "（整个键）" : $"值：{item.ValueName}")}\n\n" +
+                Application.Current.MainWindow,
+                $"将删除：\n{item.KeyPath}\n{removalText}\n\n" +
                 "删除前会自动保存快照，可用「撤销上一步」恢复。确定继续吗？",
                 "清理注册表项", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
 
@@ -445,10 +472,8 @@ public sealed class RegistryAuditViewModel : ObservableObject, IModule
             SetError("");
             _status($"正在保存快照并清理「{item.Name}」…");
             await RunGlobalWriteAsync(() => Task.Run(() => _service.Remove(item)));
-            _all.Remove(item);
-            Items.Remove(item);
+            await ReloadAfterCleanupAsync();
             _status($"已清理：{item.Name}");
-            UpdateSummary();
         }
         catch (Exception ex)
         {

@@ -30,7 +30,8 @@ namespace WinKit.Core
         public enum OpenStatus { Ok, NotFound, Denied }
         public static Dictionary<HiveKind, FixtureKey> Roots = new();
         public static List<string> Opens = new();
-        public static void Reset() { Roots.Clear(); Opens.Clear(); }
+        public static Action<RegPath>? ReadHook;
+        public static void Reset() { Roots.Clear(); Opens.Clear(); ReadHook = null; }
         public static FixtureKey Seed(HiveKind h, string path, string? name = null, object? value = null)
         {
             if(!Roots.TryGetValue(h,out var k)) Roots[h]=k=new();
@@ -43,6 +44,7 @@ namespace WinKit.Core
         {
             if(writable) throw new InvalidOperationException("Unexpected write");
             Opens.Add(p.FullPath);
+            ReadHook?.Invoke(p);
             if(!Roots.TryGetValue(p.Hive,out var k)) return (null,OpenStatus.NotFound);
             foreach(var s in p.SubKey.Split('\\', StringSplitOptions.RemoveEmptyEntries))
             { if(k.Denied) return (null,OpenStatus.Denied); if(!k.Children.TryGetValue(s,out k)) return (null,OpenStatus.NotFound); }
@@ -88,6 +90,13 @@ namespace WinKit.Core
         public static string ResolveIndirectString(string? p) => p ?? "";
         public static void NotifyAssociationsChanged() => throw new InvalidOperationException("Unexpected shell notification");
     }
+    public static class Shortcuts
+    {
+        public static void WithShell(Action<Func<string, string>> parseBatch) => throw new InvalidOperationException("Unexpected shortcut read");
+        public static string ResolveLinkTarget(string p) => throw new InvalidOperationException("Unexpected shortcut read");
+        public static bool? IsTargetMissing(string p) => throw new InvalidOperationException("Unexpected shortcut read");
+        public static string? GetKnownFolderPath(Guid id) => throw new InvalidOperationException("Unexpected known-folder read");
+    }
     public static class MutationGuard {public static bool CanWrite(object o)=>false;}
 }
 namespace WinKit.Services
@@ -111,6 +120,8 @@ namespace WinKit.Services
     }
     public sealed class MenuDomain {public static MenuDomain[] All=[];public int Kind;public string Title="";public string Description="";}
     public sealed class MenuEntry {public bool IsSystem;}
+    public static class TaskbarService {public static string PinnedFolder => throw new InvalidOperationException("Unexpected pinned-folder read");}
+    public sealed class EnvironmentService {public static void BroadcastChange() { }}
     public sealed class UninstallService {public List<UninstallEntry> LoadAll()=>[];}
     public sealed class UninstallEntry {public string RegistryPath="",DisplayText="",InstallLocation="",UninstallString="";}
 }

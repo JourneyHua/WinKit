@@ -59,6 +59,13 @@ public sealed class ResidualItem : ObservableObject
 
     public string ConfidenceText => Confidence == ResidualConfidence.ReferencesPath ? "引用目标路径" : "名称相似";
 
+    public string OpenToolTip => Kind switch
+    {
+        ResidualKind.Directory or ResidualKind.Shortcut => "在资源管理器里打开这一项所在的位置",
+        ResidualKind.ScheduledTask => "在任务计划程序中查看这一项",
+        _ => "在注册表编辑器中定位这一项"
+    };
+
     /// <summary>计划任务文件不能代替任务注册状态的快照；文件关联由 Windows 保护。这两类仅供查看。</summary>
     public bool CanClean => Kind is not (ResidualKind.FileAssociation or ResidualKind.ScheduledTask)
         && (Kind != ResidualKind.Directory || DirectoryTarget is not null);
@@ -180,6 +187,7 @@ public sealed class ResidualScanService
         Action<string>? progress = null,
         CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         var result = new ResidualScanResult();
         var watch = Stopwatch.StartNew();
 
@@ -204,17 +212,22 @@ public sealed class ResidualScanService
         if (request.IncludeShortcuts)
             ScanShortcuts(exact, partial, fragments, excluded, result, token);
 
+        token.ThrowIfCancellationRequested();
         if (request.IncludeServices)
-            ScanServices(fragments, result);
+            ScanServices(fragments, result, token);
 
+        token.ThrowIfCancellationRequested();
         if (request.IncludeTasks)
-            ScanScheduledTasks(exact, partial, fragments, result);
+            ScanScheduledTasks(exact, partial, fragments, result, token);
 
+        token.ThrowIfCancellationRequested();
         if (request.IncludeStartup)
-            ScanStartup(fragments, result);
+            ScanStartup(fragments, result, token);
 
+        token.ThrowIfCancellationRequested();
         if (request.IncludeAssociations)
-            ScanAssociations(fragments, result);
+            ScanAssociations(fragments, result, token);
+        token.ThrowIfCancellationRequested();
 
         // 引用目标路径的项优先；所有候选默认不选，由用户核对后勾选。
         result.Items.Sort((a, b) =>
@@ -243,6 +256,7 @@ public sealed class ResidualScanService
         var roots = new List<string>(DefaultRoots);
         foreach (var extra in request.ExtraRoots)
         {
+            token.ThrowIfCancellationRequested();
             if (string.IsNullOrWhiteSpace(extra)) continue;
             var trimmed = extra.Trim().TrimEnd('\\');
             if (!Directory.Exists(trimmed)) continue;
@@ -254,6 +268,7 @@ public sealed class ResidualScanService
         var level = new List<(string Path, int Depth)>();
         foreach (var root in roots)
         {
+            token.ThrowIfCancellationRequested();
             if (!IsExcluded(root, excluded)) level.Add((root, 0));
         }
 
@@ -369,6 +384,7 @@ public sealed class ResidualScanService
         {
             foreach (var (folder, label) in ShortcutFolders())
             {
+                token.ThrowIfCancellationRequested();
                 if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder)) continue;
 
                 IEnumerable<string> links;
@@ -435,13 +451,14 @@ public sealed class ResidualScanService
 
     // ---------- 服务 ----------
 
-    private static void ScanServices(List<string> fragments, ResidualScanResult result)
+    private static void ScanServices(List<string> fragments, ResidualScanResult result, CancellationToken token)
     {
         if (fragments.Count == 0) return;
 
         var root = RegPath.Hklm(@"SYSTEM\CurrentControlSet\Services");
         foreach (var name in Reg.SubKeyNames(root))
         {
+            token.ThrowIfCancellationRequested();
             var path = RegPath.Hklm($@"SYSTEM\CurrentControlSet\Services\{name}");
             var image = Reg.GetString(path, "ImagePath");
             if (string.IsNullOrWhiteSpace(image)) continue;
@@ -466,7 +483,8 @@ public sealed class ResidualScanService
         HashSet<string> exact,
         HashSet<string> partial,
         List<string> fragments,
-        ResidualScanResult result)
+        ResidualScanResult result,
+        CancellationToken token)
     {
         var folder = System.IO.Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "Tasks");
@@ -490,6 +508,7 @@ public sealed class ResidualScanService
 
         foreach (var file in files)
         {
+            token.ThrowIfCancellationRequested();
             var confidence = MatchesName(Path.GetFileName(file), exact, partial)
                 ? ResidualConfidence.Possible : (ResidualConfidence?)null;
             if (fragments.Count > 0)
@@ -520,7 +539,7 @@ public sealed class ResidualScanService
 
     // ---------- 开机启动 ----------
 
-    private static void ScanStartup(List<string> fragments, ResidualScanResult result)
+    private static void ScanStartup(List<string> fragments, ResidualScanResult result, CancellationToken token)
     {
         if (fragments.Count == 0) return;
 
@@ -529,14 +548,18 @@ public sealed class ResidualScanService
             (HiveKind.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Run"),
             (HiveKind.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\RunOnce"),
             (HiveKind.LocalMachine, @"SOFTWARE\Microsoft\Windows\CurrentVersion\Run"),
-            (HiveKind.LocalMachine, @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run")
+            (HiveKind.LocalMachine, @"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce"),
+            (HiveKind.LocalMachine, @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run"),
+            (HiveKind.LocalMachine, @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce")
         };
 
         foreach (var (hive, subKey) in runKeys)
         {
+            token.ThrowIfCancellationRequested();
             var path = RegPath.Of(hive, subKey);
             foreach (var valueName in Reg.ValueNames(path))
             {
+                token.ThrowIfCancellationRequested();
                 var command = Reg.GetString(path, valueName);
                 if (string.IsNullOrWhiteSpace(command)) continue;
                 if (!ReferencesTargetPath(command, fragments)) continue;
@@ -557,7 +580,7 @@ public sealed class ResidualScanService
 
     // ---------- 文件关联 ----------
 
-    private static void ScanAssociations(List<string> fragments, ResidualScanResult result)
+    private static void ScanAssociations(List<string> fragments, ResidualScanResult result, CancellationToken token)
     {
         if (fragments.Count == 0) return;
 
@@ -565,6 +588,7 @@ public sealed class ResidualScanService
 
         foreach (var ext in Reg.SubKeyNames(fileExts))
         {
+            token.ThrowIfCancellationRequested();
             if (!ext.StartsWith('.')) continue;
 
             var progId = Reg.GetString(RegPath.Hkcu($@"{fileExts.SubKey}\{ext}\UserChoice"), "ProgId");
@@ -577,6 +601,7 @@ public sealed class ResidualScanService
                          (HiveKind.LocalMachine, $@"SOFTWARE\Classes\WOW6432Node\{progId}\shell\open\command")
                      })
             {
+                token.ThrowIfCancellationRequested();
                 var command = Reg.GetString(RegPath.Of(classesRoot.Item1, classesRoot.Item2));
                 if (string.IsNullOrWhiteSpace(command)) continue;
                 if (!ReferencesTargetPath(command, fragments)) continue;
@@ -602,7 +627,8 @@ public sealed class ResidualScanService
 
     internal static bool ReferencesTargetPath(string text, IReadOnlyList<string> fragments)
     {
-        var expanded = Environment.ExpandEnvironmentVariables(text).Replace('/', '\\');
+        var expanded = Environment.ExpandEnvironmentVariables(text).Replace('/', '\\')
+            .Replace(@"\??\", "", StringComparison.Ordinal);
         foreach (var fragment in fragments)
         {
             var from = 0;

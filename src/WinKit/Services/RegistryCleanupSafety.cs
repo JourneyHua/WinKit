@@ -29,7 +29,7 @@ internal sealed class RegistryCleanupSafety
         string command;
         try { command = _expand(raw.Trim()); }
         catch { return new(CleanupPathState.Unknown); }
-        if (string.IsNullOrWhiteSpace(command) || command.Contains('%') || command.Any(char.IsControl)) return new(CleanupPathState.Unknown);
+        if (string.IsNullOrWhiteSpace(command) || command.Any(char.IsControl)) return new(CleanupPathState.Unknown);
 
         string target;
         var quoted = command.StartsWith('"');
@@ -51,6 +51,8 @@ internal sealed class RegistryCleanupSafety
             target = end.Success ? command[..(end.Index + end.Length)] : command.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)[0];
         }
         if (target.Length == 0 || target.Contains('"') || target.Contains(',')) return new(CleanupPathState.Unknown);
+        // Only an unresolved variable in the target itself hides the real path; placeholders such as "%1" in arguments do not.
+        if (target.Contains('%')) return new(CleanupPathState.Unknown, target);
         if (IsLocalAbsolute(target))
         {
             var result = Probe(target, false);

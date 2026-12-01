@@ -13,6 +13,7 @@
     <Compile Include="../../src/WinKit/Services/PublisherSignatureVerifier.cs" Link="PublisherSignatureVerifier.cs" />
     <Compile Include="../../src/WinKit/Services/RegistryCleanupSafety.cs" Link="RegistryCleanupSafety.cs" />
     <Compile Include="../../src/WinKit/Services/RegistryAuditService.cs" Link="RegistryAuditService.cs" />
+    <Compile Include="../../src/WinKit/Services/ResidualScanService.cs" Link="ResidualScanService.cs" />
     <Compile Include="../../src/WinKit/Services/FileAssocService.cs" Link="FileAssocService.cs" />
     <Compile Include="../../src/WinKit/Services/StartupServiceManager.cs" Link="StartupServiceManager.cs" />
     <Compile Include="../../src/WinKit/Services/ThisPcService.cs" Link="ThisPcService.cs" />

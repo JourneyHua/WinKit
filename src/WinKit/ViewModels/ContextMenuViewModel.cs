@@ -675,17 +675,15 @@ public sealed class ContextMenuViewModel : ObservableObject, IModule, IModuleAct
             var result = await Task.Run(() =>
             {
                 var found = _uninstall.CheckResidual(item.DisplayName, item.Location, item.Clsids);
-                var folder = found.Any(i => i.StartsWith("安装目录仍然存在且非空：", StringComparison.Ordinal));
-                // CheckResidual 已查过 PackagedCom 登记和屏蔽列表（UninstallService 中的这两条文案），直接按结果判断，不再重复扫描注册表。
-                var registry = found.Any(i => i.Contains("登记在 PackagedCom 里", StringComparison.Ordinal)
-                                              || i.StartsWith("屏蔽列表里还留着", StringComparison.Ordinal));
+                var folder = found.Any(i => i.Kind == UninstallResidualKind.Directory);
+                var registry = found.Any(i => i.Kind == UninstallResidualKind.Registry);
                 return (issues: found, hasFolder: folder, hasRegistry: registry);
             });
             if (_disposed) return;
             var (issues, hasFolder, hasRegistry) = result;
             var details = issues.Count == 0
                 ? "已卸载，未发现明显残留。"
-                : $"发现 {issues.Count} 处残留：\n• " + string.Join("\n• ", issues)
+                : $"发现 {issues.Count} 处残留：\n• " + string.Join("\n• ", issues.Select(i => i.Text))
                   + "\n\nWinKit 不会自动删除目录或注册表项；可使用下方操作自行检查。";
 
             SetResidualResult(item, details, hasFolder, hasRegistry);

@@ -4,7 +4,7 @@ using WinKit.Core;
 using WinKit.Services;
 using WinKit.ViewModels;
 
-static class Program
+static partial class Program
 {
     private static int _passed, _failed;
     private static void Check(string name, bool ok)
@@ -29,6 +29,7 @@ static class Program
         try
         {
             Safety(); Associations(); ClsidFixtures(); PolicyFixtures(); ThisPcFixtures();
+            UninstallRegistryFixtures();
             await ServiceFixtures(); await LoadQueueFixtures();
         }
         catch (Exception ex) { _failed++; Console.WriteLine("FAIL unexpected " + ex); }

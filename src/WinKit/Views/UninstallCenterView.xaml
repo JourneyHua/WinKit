@@ -98,6 +98,23 @@
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
 
+                        <TextBlock Text="未找到卸载入口。软件已卸载时，可继续扫描残留。" Margin="0,2,0,6" TextWrapping="Wrap">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource Muted}">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                    <Style.Triggers>
+                                        <MultiDataTrigger>
+                                            <MultiDataTrigger.Conditions>
+                                                <Condition Binding="{Binding HasUninstallers}" Value="False" />
+                                                <Condition Binding="{Binding IsBusy}" Value="False" />
+                                            </MultiDataTrigger.Conditions>
+                                            <Setter Property="Visibility" Value="Visible" />
+                                        </MultiDataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+
                         <TextBlock Text="文件夹里找到的卸载器" Style="{StaticResource Muted}" Margin="0,6,0,6"
                                    Visibility="{Binding HasCandidates, Converter={StaticResource BoolToVis}}" />
                         <ItemsControl ItemsSource="{Binding Candidates}">
@@ -251,7 +268,7 @@
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <Button Content="查看" Style="{StaticResource BtnSmall}"
-                                                ToolTip="在资源管理器里打开这一项所在的位置"
+                                                ToolTip="{Binding OpenToolTip}"
                                                 Command="{Binding DataContext.OpenResidualCommand,
                                                           RelativeSource={RelativeSource AncestorType=DataGrid}}"
                                                 CommandParameter="{Binding}" />

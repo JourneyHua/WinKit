@@ -29,6 +29,10 @@ public sealed class CandidateUninstaller
     public string Detail => string.IsNullOrWhiteSpace(Company) ? Description : $"{Company} · {Description}";
 }
 
+public enum UninstallResidualKind { Directory, Registry, UninstallEntry }
+
+public sealed record UninstallResidual(UninstallResidualKind Kind, string Text);
+
 /// <summary>
 /// 调起软件官方的卸载器，并在卸载后复查残留。
 /// 只做“找到它、帮你点开、告诉你装在哪、事后复查”，不代替软件自己的卸载流程。
@@ -301,16 +305,16 @@ public sealed class UninstallService
     }
 
     /// <summary>卸载后复查：返回发现的问题，空数组表示干净。</summary>
-    public List<string> CheckResidual(string displayName, string installLocation, IEnumerable<string> clsids)
+    public List<UninstallResidual> CheckResidual(string displayName, string installLocation, IEnumerable<string> clsids)
     {
-        var issues = new List<string>();
+        var issues = new List<UninstallResidual>();
 
         if (!string.IsNullOrWhiteSpace(installLocation) && Directory.Exists(installLocation))
         {
             try
             {
                 var hasFiles = Directory.EnumerateFileSystemEntries(installLocation).Any();
-                if (hasFiles) issues.Add($"安装目录仍然存在且非空：{installLocation}");
+                if (hasFiles) issues.Add(new(UninstallResidualKind.Directory, $"安装目录仍然存在且非空：{installLocation}"));
             }
             catch (Exception)
             {
@@ -320,17 +324,17 @@ public sealed class UninstallService
 
         var stillRegistered = FindStillRegistered(clsids);
         if (stillRegistered.Count > 0)
-            issues.Add($"仍有 {stillRegistered.Count} 个 COM 类登记在 PackagedCom 里：{string.Join(", ", stillRegistered)}");
+            issues.Add(new(UninstallResidualKind.Registry, $"仍有 {stillRegistered.Count} 个 COM 类登记在 PackagedCom 里：{string.Join(", ", stillRegistered)}"));
 
         var blocked = clsids.Count(ContextMenuService.IsBlocked);
         if (blocked > 0)
-            issues.Add($"屏蔽列表里还留着 {blocked} 条记录（可在此页取消勾选清掉）");
+            issues.Add(new(UninstallResidualKind.Registry, $"屏蔽列表里还留着 {blocked} 条记录（可在此页取消勾选清掉）"));
 
         if (issues.Count == 0)
         {
             var entry = Match(installLocation, displayName, LoadAll())
                 .FirstOrDefault(e => e.Name.Contains(displayName, StringComparison.OrdinalIgnoreCase));
-            if (entry is not null) issues.Add($"卸载列表里仍能看到「{entry.Name}」");
+            if (entry is not null) issues.Add(new(UninstallResidualKind.UninstallEntry, $"卸载列表里仍能看到「{entry.Name}」"));
         }
 
         return issues;

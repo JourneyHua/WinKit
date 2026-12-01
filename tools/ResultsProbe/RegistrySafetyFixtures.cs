@@ -57,6 +57,9 @@ internal static class RegistrySafetyFixtures
         Command("\"C:\\Missing\\module.dll\",0", CleanupPathState.Unknown, "a resource string is not a proven COM file path", true);
         Command("", CleanupPathState.Unknown, "an empty registration has no file evidence");
         Command("%Empty%", CleanupPathState.Unknown, "empty expanded command is unknown");
+        Command("\"C:\\Missing App\\open.exe\" \"%1\"", CleanupPathState.Missing, "argument placeholders must not hide a quoted missing target");
+        Command("\"C:\\Program Files\\Live App\\server.exe\" \"%1\"", CleanupPathState.Exists, "argument placeholders must not hide an existing target");
+        Expect(safety.InspectCommand(@"%Unresolved%\server.exe ""%1""").Path == @"%Unresolved%\server.exe", "an unresolved target keeps its text for display");
         var beforeNetwork = probes;
         Command(@"\\offline-host\share\server.exe", CleanupPathState.Unknown, "an offline share must not be called missing");
         Expect(probes == beforeNetwork, "network locations must not be probed during cleanup classification");
