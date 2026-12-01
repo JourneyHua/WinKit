@@ -37,7 +37,7 @@ The nested dispatcher test pump runs below Normal-priority async continuations, 
 
 ## Isolated layout smoke package
 
-`Build-TextSmoke.ps1 -OutputDirectory <fresh-directory>` copies tracked product sources and replaces only the screenshot helper in that copy. `-PackageKind self-contained` is the default; `-PackageKind framework-dependent` produces a single EXE without a runtime and requires .NET 10 Desktop Runtime (Windows x64). The main workflow selects the latter for ordinary master pushes, matching its delivery package. Both modes retain the same layout assertions. `fixture.json` records the package kind, source revision and executable SHA256; the fixture is never shipped.
+`Build-TextSmoke.ps1 -OutputDirectory <fresh-directory>` copies tracked product sources and replaces the screenshot helper in that copy. `-PackageKind self-contained` is the default; `-PackageKind framework-dependent` produces a single EXE without a runtime and requires .NET 10 Desktop Runtime (Windows x64). The main workflow selects the latter for ordinary master pushes, matching its delivery package. That copy also selects explicit update UI rejection checks: the real production service must reject the framework-dependent download, leave no ready/partial file and keep restart blocked while preserving the window and PATH draft. Both modes retain the other page/layout checks; successful ready/draft/restart checks run in self-contained mode. `fixture.json` records the package kind, update UI mode, source revision and executable SHA256; the fixture is never shipped.
 
 ## Interpretation
 

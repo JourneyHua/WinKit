@@ -37,6 +37,16 @@ $replacement = @'
 '@
 $match = $matches[0]
 $body = $body.Substring(0, $match.Index) + $match.Groups[1].Value + $replacement + $match.Groups[2].Value
+$updateUiMode = "self-contained-ready"
+if ($PackageKind -eq "framework-dependent") {
+    $updateInvocation = '            RunUpdateUiChecks(outputDir, log);'
+    if ([regex]::Matches($body, [regex]::Escape($updateInvocation)).Count -ne 1) {
+        throw "Expected one update UI smoke invocation; no fixture was published."
+    }
+    $body = $body.Replace($updateInvocation,
+        '            RunUpdateUiChecks(outputDir, log, expectFrameworkDependentRejection: true);')
+    $updateUiMode = "framework-dependent-rejected"
+}
 [IO.File]::WriteAllText($appPath, $body, [Text.UTF8Encoding]::new($false))
 $published = Join-Path $output "publish"
 $dotnet = Join-Path $env:USERPROFILE "dotnet-sdk/dotnet.exe"
@@ -51,8 +61,9 @@ $evidence = [ordered]@{
     productSourceRevision = $sourceRevision
     captureMode = "layout-only"
     packageKind = $PackageKind
+    updateUiMode = $updateUiMode
     isolatedFixture = $true
-    modifiedHelper = "App.Capture"
+    modifiedSourceAreas = if ($PackageKind -eq "framework-dependent") { @("App.Capture", "App.UpdateUiInvocation") } else { @("App.Capture") }
     fixtureSha256 = (Get-FileHash -LiteralPath $executable -Algorithm SHA256).Hash.ToLowerInvariant()
     releaseBinaryModified = $false
 }
