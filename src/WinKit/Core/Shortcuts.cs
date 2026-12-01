@@ -60,42 +60,66 @@ public static class Shortcuts
         }
     }
 
-    /// <summary>解析 .lnk 的目标路径；CLSID 链接（如「文件资源管理器」）没有目标路径，返回空串。</summary>
+    /// <summary>解析单个 .lnk；批量调用方可在同一 STA 线程内复用 shell。</summary>
     public static string ResolveLinkTarget(string shortcutPath)
     {
         if (!File.Exists(shortcutPath)) return "";
-
+        var type = Type.GetTypeFromProgID("WScript.Shell");
+        if (type is null) return "";
         object? shell = null;
-        object? shortcut = null;
-
         try
         {
-            // 用后期绑定调 WScript.Shell，避免为一个属性引入 Interop 程序集
-            var type = Type.GetTypeFromProgID("WScript.Shell");
-            if (type is null) return "";
-
             shell = Activator.CreateInstance(type);
-            if (shell is null) return "";
-
-            shortcut = type.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell,
-                new object[] { shortcutPath });
-
-            if (shortcut is null) return "";
-
-            var target = shortcut.GetType()
-                .InvokeMember("TargetPath", BindingFlags.GetProperty, null, shortcut, null) as string;
-
-            return (target ?? "").Trim();
+            return shell is null ? "" : ResolveLinkTarget(shortcutPath, shell, type);
         }
-        catch (Exception)
+        catch (Exception) { return ""; }
+        finally { Release(shell); }
+    }
+
+    /// <summary>一个 STA 批次创建一次 Shell COM 对象并在调用者线程释放。</summary>
+    public static void WithShell(Action<Func<string, string>> parseBatch)
+    {
+        ArgumentNullException.ThrowIfNull(parseBatch);
+        if (Thread.CurrentThread.GetApartmentState() != ApartmentState.STA)
         {
-            return "";
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = null;
+            var worker = new Thread(() =>
+            {
+                try { WithShell(parseBatch); }
+                catch (Exception ex) { failure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex); }
+            }) { IsBackground = true, Name = "WinKit shortcut scan" };
+            worker.SetApartmentState(ApartmentState.STA);
+            worker.Start();
+            worker.Join();
+            failure?.Throw();
+            return;
         }
-        finally
+        object? shell = null;
+        Type? type = null;
+        try
         {
-            Release(shell);
-            Release(shortcut);
+            try
+            {
+                type = Type.GetTypeFromProgID("WScript.Shell");
+                if (type is not null) shell = Activator.CreateInstance(type);
+            }
+            catch (Exception) { }
+            parseBatch(path => shell is null || type is null || !File.Exists(path) ? "" : ResolveLinkTarget(path, shell, type));
         }
+        finally { Release(shell); }
+    }
+
+    private static string ResolveLinkTarget(string shortcutPath, object shell, Type shellType)
+    {
+        object? shortcut = null;
+        try
+        {
+            shortcut = shellType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { shortcutPath });
+            return shortcut?.GetType().InvokeMember("TargetPath", BindingFlags.GetProperty, null, shortcut, null) is string target
+                ? target.Trim() : "";
+        }
+        catch (Exception) { return ""; }
+        finally { Release(shortcut); }
     }
 
     /// <summary>

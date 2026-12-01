@@ -9,5 +9,6 @@
     <Compile Include="../Probe/RecoveryChecks.cs" Link="RecoveryChecks.cs" />
     <Compile Include="../../src/WinKit/Core/Registry.cs" Link="Registry.cs" />
     <Compile Include="../../src/WinKit/Core/Snapshots.cs" Link="Snapshots.cs" />
+    <Compile Include="../../src/WinKit/Core/SystemSettingSnapshot.cs" Link="Core/SystemSettingSnapshot.cs" />
   </ItemGroup>
 </Project>

@@ -61,7 +61,7 @@
                     <Button Content="以管理员身份重新启动" Style="{StaticResource BtnBase}"
                             Command="{Binding DataContext.ElevateCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                             Visibility="{Binding DataContext.ShowElevateButton, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}"
-                            ToolTip="重新打开应用并请求管理员权限；未应用的 PATH 草稿会先提示处理" />
+                            ToolTip="重新启动应用并请求管理员权限；未应用的 PATH 草稿会先提示处理" />
                     <TextBlock Text="{Binding DataContext.ElevationText, RelativeSource={RelativeSource AncestorType=Window}}"
                                Foreground="{DynamicResource Brush.Success}" FontWeight="SemiBold" VerticalAlignment="Center"
                                Visibility="{Binding DataContext.IsElevated, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}" />

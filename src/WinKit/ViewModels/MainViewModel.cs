@@ -28,7 +28,8 @@ public sealed class NavItem : ObservableObject
     public string Group { get; init; } = "";
     /// <summary>Segoe Fluent Icons 字形；字体缺失时侧栏不显示字形（见 ShowNavIcons）。</summary>
     public string Glyph { get; init; } = "";
-    public System.Windows.Media.Brush AccentBrush { get; init; } = System.Windows.Media.Brushes.Gray;
+    /// <summary>字形颜色；为空时由侧栏模板用 DynamicResource 取主题强调色，随主题切换。</summary>
+    public System.Windows.Media.Brush? AccentBrush { get; init; }
     public Func<object> Factory { get; init; } = () => new object();
     private object? _instance;
     internal Action<object>? ConfigureInstance { get; set; }
@@ -65,7 +66,6 @@ public sealed class NavGroup : ObservableObject
     private bool _isExpanded;
 
     public string Name { get; init; } = "";
-    public string Glyph { get; init; } = "";
     public ObservableCollection<NavItem> Items { get; } = new();
 
     public bool IsExpanded
@@ -78,6 +78,16 @@ public sealed class NavGroup : ObservableObject
     }
 
     public Action<NavGroup>? Toggled { get; set; }
+}
+
+/// <summary>程序版本（主.次.修订）；读不到程序集版本时，主窗口与更新面板使用同一回退值。</summary>
+internal static class AppVersion
+{
+    private static readonly Version Fallback = new(1, 0, 0);
+
+    public static Version Current { get; } = Normalize(typeof(AppVersion).Assembly.GetName().Version ?? Fallback);
+
+    public static Version Normalize(Version version) => new(version.Major, version.Minor, Math.Max(0, version.Build));
 }
 
 public sealed class MainViewModel : ObservableObject
@@ -121,7 +131,7 @@ public sealed class MainViewModel : ObservableObject
                 Key = "overview",
                 Title = "系统概览",
                 Group = "体检与安全",
-                Glyph = "\uE9D9",
+                Glyph = "\uE80F",
                 Subtitle = "一屏看清系统版本、硬件、磁盘占用、待重启与安全状态（只读）",
                 AccentBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x1F, 0x6F, 0xEB)),
                 Factory = () => new OverviewViewModel(SetStatusFor("overview"), Diagnostics)
@@ -134,7 +144,7 @@ public sealed class MainViewModel : ObservableObject
             },
             new()
             {
-                Key = "securityactions", Title = "安全处置与恢复", Group = "体检与安全", Glyph = "\uE72E",
+                Key = "securityactions", Title = "安全处置与恢复", Group = "体检与安全", Glyph = "\uEA18",
                 Subtitle = "手动预览并执行临时封禁、指定服务处置与 frp 隧道停用，可查看恢复记录",
                 AccentBrush = System.Windows.Media.Brushes.DarkOrange,
                 Factory = () => new SecurityActionsViewModel(SetStatusFor("securityactions"), SetBusyFor("securityactions"))
@@ -153,7 +163,6 @@ public sealed class MainViewModel : ObservableObject
                 Group = "资源管理器",
                 Glyph = "\uE700",
                 Subtitle = "管理 Win11 一级菜单与展开后的完整菜单",
-                AccentBrush = (System.Windows.Media.Brush)Application.Current.Resources["Brush.Accent"],
                 Factory = () => new ContextMenuViewModel(_journal, SetStatusFor("menu"))
             },
             new()
@@ -241,7 +250,7 @@ public sealed class MainViewModel : ObservableObject
                 Key = "events",
                 Title = "事件日志诊断",
                 Group = "体检与安全",
-                Glyph = "\uE7BA",
+                Glyph = "\uE8FD",
                 Subtitle = "近 7/30 天错误与严重事件按来源归并，蓝屏、崩溃、更新失败一眼定位",
                 AccentBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xB0, 0x2A, 0x37)),
                 Factory = () => new EventLogViewModel(SetStatusFor("events"))
@@ -591,11 +600,7 @@ public sealed class MainViewModel : ObservableObject
 
         foreach (var name in order)
         {
-            var group = new NavGroup
-            {
-                Name = name,
-                Glyph = NavItems.First(i => i.Group == name).Glyph
-            };
+            var group = new NavGroup { Name = name };
 
             foreach (var item in NavItems.Where(i => i.Group == name))
                 group.Items.Add(item);
@@ -754,15 +759,7 @@ public sealed class MainViewModel : ObservableObject
 
     public string NavigationHint => IsPreparingUpdate ? "正在准备更新重启" : "打开此模块";
 
-    public string VersionText
-    {
-        get
-        {
-            var v = typeof(MainViewModel).Assembly.GetName().Version;
-            var verText = v is null ? "1.2.0" : $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}";
-            return $"v{verText}";
-        }
-    }
+    public string VersionText => $"v{AppVersion.Current}";
 
     public RelayCommand UndoCommand { get; }
 

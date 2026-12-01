@@ -44,7 +44,7 @@ public sealed class AppUpdateViewModel : ObservableObject, IDisposable
         _hasPendingDrafts = hasPendingDrafts;
         _prepareRestart = prepareRestart;
         _closeAfterReady = closeAfterReady;
-        var version = currentVersion ?? typeof(AppUpdateViewModel).Assembly.GetName().Version ?? new Version(1, 0, 0);
+        var version = currentVersion ?? AppVersion.Current;
         _currentVersion = new Version(version.Major, version.Minor, Math.Max(0, version.Build));
         CheckCommand = new RelayCommand(() => _ = CheckAsync(true), () => !IsWorking);
         DownloadCommand = new RelayCommand(() => _ = DownloadAsync(), () => CanDownload);

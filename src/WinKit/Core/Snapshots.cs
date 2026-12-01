@@ -27,6 +27,11 @@ public sealed class SnapshotKey
     public string View { get; set; } = "Default";
 
     public bool Existed { get; set; }
+
+    /// <summary>null 表示整棵子树；非空清单只还原这些值（含原本不存在的值），保留其它值与全部子键。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? ValueNames { get; set; }
+
     public List<SnapshotValue> Values { get; set; } = new();
     public List<SnapshotKey> Children { get; set; } = new();
 
@@ -36,6 +41,8 @@ public sealed class SnapshotKey
     /// <summary>子键数超过预算被截断：还原时不能做整树删除，否则会删掉没被记下来的子树。</summary>
     public bool Truncated { get; set; }
 }
+
+public sealed record RegistryValueTarget(RegPath Path, IReadOnlyList<string> ValueNames);
 
 public sealed class SnapshotFile
 {
@@ -51,6 +58,7 @@ public sealed class OperationSnapshot
     public string Title { get; set; } = "";
     public List<SnapshotKey> Keys { get; set; } = new();
     public List<SnapshotFile> Files { get; set; } = new();
+    public List<SystemSettingSnapshot> SystemSettings { get; set; } = new();
     public int KeyCount { get; set; }
 
     [JsonIgnore]
@@ -68,6 +76,21 @@ public static class SnapshotEngine
     public static SnapshotKey Capture(RegPath path, int budget = MaxNodes)
         => Capture(path, new Budget(budget));
 
+    /// <summary>只捕获指定值，不遍历子键；缺失值也在 ValueNames 中保留，以便撤销新增值。</summary>
+    public static SnapshotKey CaptureValues(RegPath path, IEnumerable<string> valueNames)
+    {
+        var names = valueNames.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (names.Count == 0 || names.Any(name => name is null))
+            throw new ArgumentException("必须指定有效的注册表值名称", nameof(valueNames));
+        return Capture(path, new Budget(0), names);
+    }
+
+    internal static SnapshotKey Recapture(SnapshotKey node)
+    {
+        var path = new RegPath(ParseHive(node.Hive), node.SubKey, ParseView(node.View));
+        return node.ValueNames is { } names ? CaptureValues(path, names) : Capture(path);
+    }
+
     /// <summary>
     /// 递归预算必须是共享计数器：按值传 budget 时每个子键都会拿到一份新的预算，
     /// 整棵树实际节点数会远超 MaxNodes（CLSID 这种上万子键的树会直接吃满内存）。
@@ -81,13 +104,14 @@ public static class SnapshotEngine
         public bool TryTake() => _remaining-- > 0;
     }
 
-    private static SnapshotKey Capture(RegPath path, Budget budget)
+    private static SnapshotKey Capture(RegPath path, Budget budget, List<string>? valueNames = null)
     {
         var node = new SnapshotKey
         {
             Hive = path.Hive == HiveKind.CurrentUser ? "HKCU" : "HKLM",
             SubKey = path.SubKey,
-            View = path.View.ToString()
+            View = path.View.ToString(),
+            ValueNames = valueNames
         };
 
         var (key, status) = Reg.TryOpen(path, false);
@@ -102,7 +126,7 @@ public static class SnapshotEngine
         node.Existed = status == Reg.OpenStatus.Ok;
         if (owned is null) return node;
 
-        foreach (var valueName in owned.GetValueNames())
+        foreach (var valueName in owned.GetValueNames().Where(name => valueNames is null || valueNames.Contains(name, StringComparer.OrdinalIgnoreCase)))
         {
             var kind = owned.GetValueKind(valueName);
             var raw = owned.GetValue(valueName, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
@@ -113,6 +137,8 @@ public static class SnapshotEngine
                 Data = ToJson(kind, raw)
             });
         }
+
+        if (valueNames is not null) return node;
 
         foreach (var child in owned.GetSubKeyNames())
         {
@@ -178,6 +204,7 @@ public static class SnapshotEngine
 
     internal static void Validate(SnapshotKey node)
     {
+        if (node is null) throw new InvalidOperationException("快照中的注册表内容无效");
         if (node.CaptureFailed || node.Truncated)
             throw new InvalidOperationException($"快照不完整，已拒绝还原 {node.Hive}\\{node.SubKey}");
         ParseHive(node.Hive);
@@ -185,21 +212,28 @@ public static class SnapshotEngine
         if (string.IsNullOrWhiteSpace(node.SubKey?.Trim('\\')) || node.Values is null || node.Children is null)
             throw new InvalidOperationException("快照中的注册表路径或内容无效");
 
+        if (node.ValueNames is { } names && (names.Count == 0 || names.Any(name => name is null) ||
+            names.Distinct(StringComparer.OrdinalIgnoreCase).Count() != names.Count || node.Children.Count != 0))
+            throw new InvalidOperationException("快照中的指定值范围无效");
+
         // 在任何删除/写入之前检查整棵树，不能改完父键才发现子快照不完整。
         foreach (var value in node.Values)
         {
+            if (value is null || value.Name is null ||
+                (node.ValueNames is { } selected && !selected.Contains(value.Name, StringComparer.OrdinalIgnoreCase)))
+                throw new InvalidOperationException("快照中的注册表值名称无效");
             if (!Enum.TryParse<RegistryValueKind>(value.Kind, out var kind) || !Enum.IsDefined(kind))
                 throw new InvalidOperationException($"快照中的注册表值类型无效：{value.Kind}");
             _ = FromJson(kind, value.Data);
         }
         foreach (var child in node.Children)
         {
+            Validate(child);
             if (!string.Equals(child.Hive, node.Hive, StringComparison.OrdinalIgnoreCase)
                 || ParseView(child.View) != ParseView(node.View)
                 || !string.Equals(child.SubKey[..Math.Max(0, child.SubKey.LastIndexOf('\\'))],
                     node.SubKey.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("快照中的子键位置与父键不一致");
-            Validate(child);
         }
     }
 
@@ -212,45 +246,48 @@ public static class SnapshotEngine
     private static void RestoreCore(SnapshotKey node)
     {
         var path = new RegPath(ParseHive(node.Hive), node.SubKey, ParseView(node.View));
-        if (!node.Existed)
+        var (opened, status) = Reg.TryOpen(path, false);
+        using var existing = opened;
+        if (status == Reg.OpenStatus.Denied)
+            throw new IOException($"无法读取注册表键以还原：{path.DisplayPath}");
+        if (!node.Existed && node.ValueNames is null)
         {
-            if (!Reg.DeleteTree(path))
+            if (existing is not null && !Reg.DeleteTree(path))
                 throw new IOException($"无法删除注册表键以还原：{path.DisplayPath}");
             return;
         }
 
-        using var key = Reg.Create(path);
-        if (key is null)
-            throw new InvalidOperationException($"无法创建注册表键以还原：{node.Hive}\\{node.SubKey}");
-
-        // 差量还原：不删整键，保留原安全描述符，也不会把键短暂置为不存在
-        var snapshotValues = node.Values.Select(v => v.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (var existing in key.GetValueNames())
-        {
-            if (!snapshotValues.Contains(existing)) key.DeleteValue(existing, false);
-        }
-
-        foreach (var value in node.Values)
-        {
-            var kind = Enum.TryParse<RegistryValueKind>(value.Kind, out var parsed)
-                ? parsed
-                : RegistryValueKind.String;
-            key.SetValue(value.Name, FromJson(kind, value.Data), kind);
-        }
-
-        var snapshotChildren = node.Children
-            .Select(c => c.SubKey[(c.SubKey.LastIndexOf('\\') + 1)..])
+        var currentNames = existing?.GetValueNames().ToHashSet(StringComparer.OrdinalIgnoreCase) ?? new(StringComparer.OrdinalIgnoreCase);
+        var snapshotNames = node.Values.Select(value => value.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var removeValues = currentNames.Where(name => !snapshotNames.Contains(name) &&
+            (node.ValueNames is null || node.ValueNames.Contains(name, StringComparer.OrdinalIgnoreCase))).ToList();
+        var writeValues = node.Values.Where(value => !currentNames.Contains(value.Name) ||
+            existing!.GetValueKind(value.Name).ToString() != value.Kind ||
+            !JsonNode.DeepEquals(ToJson(existing.GetValueKind(value.Name),
+                existing.GetValue(value.Name, null, RegistryValueOptions.DoNotExpandEnvironmentNames)), value.Data)).ToList();
+        var snapshotChildren = node.Children.Select(child => child.SubKey[(child.SubKey.LastIndexOf('\\') + 1)..])
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var removeChildren = node.ValueNames is null
+            ? existing?.GetSubKeyNames().Where(name => !snapshotChildren.Contains(name)).ToList() ?? new()
+            : new List<string>();
 
-        foreach (var existingChild in key.GetSubKeyNames())
+        // 相同内容只读核对即可：UserChoice 等只读键不应因为无需改动的还原而失败。
+        if (removeValues.Count > 0 || writeValues.Count > 0 || removeChildren.Count > 0 ||
+            (existing is null && node.Existed && node.ValueNames is null))
         {
-            if (!snapshotChildren.Contains(existingChild))
-                key.DeleteSubKeyTree(existingChild, false);
+            using var key = Reg.Create(path) ?? throw new IOException($"无法打开注册表键以还原：{path.DisplayPath}");
+            foreach (var name in removeValues) key.DeleteValue(name, false);
+            foreach (var value in writeValues)
+            {
+                var kind = Enum.Parse<RegistryValueKind>(value.Kind);
+                key.SetValue(value.Name, FromJson(kind, value.Data), kind);
+            }
+            foreach (var name in removeChildren) key.DeleteSubKeyTree(name, false);
         }
 
-        foreach (var child in node.Children)
-            RestoreCore(child);
+        foreach (var child in node.Children) RestoreCore(child);
     }
+
 
     private static object FromJson(RegistryValueKind kind, JsonNode? node)
     {
@@ -510,10 +547,12 @@ public sealed class ChangeJournal
         IEnumerable<(HiveKind Hive, string SubKey)> tracked,
         Action action,
         IEnumerable<string>? trackedFiles = null,
-        Action? validateBeforeWrite = null)
+        Action? validateBeforeWrite = null,
+        IEnumerable<RegistryValueTarget>? trackedValues = null,
+        IEnumerable<SystemSettingSnapshot>? systemSettings = null)
     {
         using var operation = EnterOperation();
-        var snapshot = CaptureSnapshot(title, tracked, trackedFiles);
+        var snapshot = CaptureSnapshot(title, tracked, trackedFiles, trackedValues, systemSettings);
         return ExecuteSnapshot(snapshot, action, validateBeforeWrite: validateBeforeWrite);
     }
 
@@ -526,10 +565,12 @@ public sealed class ChangeJournal
         IEnumerable<(HiveKind Hive, string SubKey)> tracked,
         Func<Task> action,
         IEnumerable<string>? trackedFiles = null,
-        Action? validateBeforeWrite = null)
+        Action? validateBeforeWrite = null,
+        IEnumerable<RegistryValueTarget>? trackedValues = null,
+        IEnumerable<SystemSettingSnapshot>? systemSettings = null)
     {
         using var operation = EnterOperation();
-        var snapshot = CaptureSnapshot(title, tracked, trackedFiles);
+        var snapshot = CaptureSnapshot(title, tracked, trackedFiles, trackedValues, systemSettings);
         PrepareSnapshot(snapshot, validateBeforeWrite); // 保存与只读预检失败时均不进入自动回滚。
 
         try
@@ -549,11 +590,17 @@ public sealed class ChangeJournal
     private static OperationSnapshot CaptureSnapshot(
         string title,
         IEnumerable<(HiveKind Hive, string SubKey)> tracked,
-        IEnumerable<string>? trackedFiles)
+        IEnumerable<string>? trackedFiles,
+        IEnumerable<RegistryValueTarget>? trackedValues,
+        IEnumerable<SystemSettingSnapshot>? systemSettings)
     {
         var snapshot = new OperationSnapshot { Title = title };
         foreach (var (hive, subKey) in tracked.Distinct())
             snapshot.Keys.Add(SnapshotEngine.Capture(hive, subKey));
+
+        if (trackedValues is not null)
+            foreach (var target in trackedValues)
+                snapshot.Keys.Add(SnapshotEngine.CaptureValues(target.Path, target.ValueNames));
 
         if (trackedFiles is not null)
         {
@@ -561,17 +608,26 @@ public sealed class ChangeJournal
                 snapshot.Files.Add(SnapshotEngine.CaptureFile(file));
         }
 
+        if (systemSettings is not null)
+            snapshot.SystemSettings.AddRange(systemSettings.Select(setting => new SystemSettingSnapshot
+                { Kind = setting.Kind, Target = setting.Target, Value = setting.Value }));
+
         ValidateSnapshot(snapshot);
-        snapshot.KeyCount = SnapshotEngine.CountKeys(snapshot.Keys) + snapshot.Files.Count;
+        snapshot.KeyCount = SnapshotEngine.CountKeys(snapshot.Keys) + snapshot.Files.Count + snapshot.SystemSettings.Count;
         return snapshot;
     }
 
     private static void ValidateSnapshot(OperationSnapshot snapshot)
     {
-        if (snapshot.Keys is null || snapshot.Files is null)
+        if (snapshot.Keys is null || snapshot.Files is null || snapshot.SystemSettings is null)
             throw new InvalidOperationException("快照中的注册表或文件清单无效");
         foreach (var key in snapshot.Keys) SnapshotEngine.Validate(key);
         foreach (var file in snapshot.Files) SnapshotEngine.Validate(file);
+        foreach (var setting in snapshot.SystemSettings)
+        {
+            if (setting is null) throw new InvalidOperationException("快照中的系统设置无效");
+            setting.Validate();
+        }
     }
 
     private OperationSnapshot ExecuteSnapshot(OperationSnapshot snapshot, Action action, string? preservedBackup = null,
@@ -677,10 +733,16 @@ public sealed class ChangeJournal
             }
         }
 
+        foreach (var setting in snapshot.SystemSettings)
+        {
+            try { setting.Restore(); }
+            catch (Exception ex) { failures.Add($"{setting.DisplayText}：{ex.Message}"); }
+        }
+
         return failures;
     }
 
-    // 兼容旧调用者的返回约定；新界面应使用结构化结果，不把错误字符串当作标题。
+    /// <summary>仅供旧离线探针使用的兼容返回约定；产品使用 UndoLastResult。</summary>
     public string? UndoLast()
     {
         var result = UndoLastResult();
@@ -711,6 +773,7 @@ public sealed class ChangeJournal
         return ReportResult(new(true, true, success, snapshot.Title, 1));
     }
 
+    /// <summary>仅供旧离线探针使用的兼容包装；产品使用 RollbackSessionResult。</summary>
     public string? RollbackSession()
     {
         var result = RollbackSessionResult();
@@ -835,6 +898,7 @@ public sealed class ChangeJournal
         return new(files.OrderByDescending(f => f.Created).Select(f => f.File).ToArray(), errors);
     }
 
+    /// <summary>仅供离线探针使用；产品使用 ListBackupsWithStatus 保留读取错误。</summary>
     public IReadOnlyList<FileInfo> ListBackups()
     {
         var listing = ListBackupsWithStatus();
@@ -857,12 +921,15 @@ public sealed class ChangeJournal
         var targets = new List<string>();
         foreach (var key in snapshot.Keys)
             targets.Add($"• {key.Hive}\\{key.SubKey}（{key.View}；" +
-                (key.Existed ? "完全恢复此键及子项，会移除备份后新增的值和子键）" : "备份时不存在，还原会删除此键及子项）"));
+                (key.ValueNames is { } names ? $"仅恢复指定值：{string.Join("、", names.Select(name => name.Length == 0 ? "默认值" : name))}；其它值和子键保留）"
+                    : key.Existed ? "完全恢复此键及子项，会移除备份后新增的值和子键）" : "备份时不存在，还原会删除此键及子项）"));
         foreach (var file in snapshot.Files)
             targets.Add($"• {file.Path}（" + (file.Existed ? "覆盖为备份内容）" : "备份时不存在，还原会删除文件）"));
+        foreach (var setting in snapshot.SystemSettings) targets.Add($"• {setting.DisplayText}");
         if (targets.Count == 0) throw new InvalidOperationException("该快照没有可还原的目标");
         return new BackupPreview(snapshot.Title, string.Join("\n", targets), hash,
-            snapshot.Keys.Any(key => string.Equals(key.Hive, "HKLM", StringComparison.OrdinalIgnoreCase)));
+            snapshot.Keys.Any(key => string.Equals(key.Hive, "HKLM", StringComparison.OrdinalIgnoreCase)) ||
+                snapshot.SystemSettings.Any(setting => setting.RequiresAdmin));
     }
 
     public void RestoreBackup(string filePath, string? expectedContentHash = null)
@@ -874,16 +941,13 @@ public sealed class ChangeJournal
         var current = new OperationSnapshot { Title = $"还原备份：{snapshot.Title}" };
         foreach (var key in snapshot.Keys)
         {
-            var hive = string.Equals(key.Hive, "HKCU", StringComparison.OrdinalIgnoreCase)
-                ? HiveKind.CurrentUser : HiveKind.LocalMachine;
-            var view = string.IsNullOrWhiteSpace(key.View)
-                ? RegViewKind.Default : Enum.Parse<RegViewKind>(key.View, true);
-            current.Keys.Add(SnapshotEngine.Capture(new RegPath(hive, key.SubKey, view)));
+            current.Keys.Add(SnapshotEngine.Recapture(key));
         }
         foreach (var file in snapshot.Files)
             current.Files.Add(SnapshotEngine.CaptureFile(file.Path));
+        foreach (var setting in snapshot.SystemSettings) current.SystemSettings.Add(setting.CaptureCurrent());
         ValidateSnapshot(current);
-        current.KeyCount = SnapshotEngine.CountKeys(current.Keys) + current.Files.Count;
+        current.KeyCount = SnapshotEngine.CountKeys(current.Keys) + current.Files.Count + current.SystemSettings.Count;
 
         ExecuteSnapshot(current, () =>
         {

@@ -365,55 +365,58 @@ public sealed class ResidualScanService
         ResidualScanResult result,
         CancellationToken token)
     {
-        foreach (var (folder, label) in ShortcutFolders())
+        Shortcuts.WithShell(resolve =>
         {
-            if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder)) continue;
-
-            IEnumerable<string> links;
-            try
+            foreach (var (folder, label) in ShortcutFolders())
             {
-                links = Directory.EnumerateFiles(folder, "*.lnk", new EnumerationOptions
+                if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder)) continue;
+
+                IEnumerable<string> links;
+                try
                 {
-                    IgnoreInaccessible = true,
-                    RecurseSubdirectories = true,
-                    AttributesToSkip = FileAttributes.ReparsePoint
-                });
-            }
-            catch (Exception)
-            {
-                continue;
-            }
-
-            foreach (var link in links)
-            {
-                token.ThrowIfCancellationRequested();
-
-                if (IsExcluded(link, excluded)) continue;
-
-                var target = Shortcuts.ResolveLinkTarget(link);
-                var linkName = Path.GetFileNameWithoutExtension(link);
-                var pathMatch = NormalizeLocalPath(target) is { } targetPath &&
-                    fragments.Any(fragment => IsAtOrBelow(targetPath, fragment));
-                if (!pathMatch && !MatchesName(linkName, exact, partial)) continue;
-
-                var missing = Shortcuts.IsTargetMissing(target);
-                var state = missing switch
+                    links = Directory.EnumerateFiles(folder, "*.lnk", new EnumerationOptions
+                    {
+                        IgnoreInaccessible = true,
+                        RecurseSubdirectories = true,
+                        AttributesToSkip = FileAttributes.ReparsePoint
+                    });
+                }
+                catch (Exception)
                 {
-                    true => "（目标已不存在）",
-                    null => "（目标无法解析）",
-                    _ => ""
-                };
+                    continue;
+                }
 
-                result.Items.Add(new ResidualItem
+                foreach (var link in links)
                 {
-                    Kind = ResidualKind.Shortcut,
-                    Confidence = pathMatch ? ResidualConfidence.ReferencesPath : ResidualConfidence.Possible,
-                    Path = link,
-                    ObservedShortcutTarget = target,
-                    Detail = $"{label} · 目标：{(string.IsNullOrWhiteSpace(target) ? "（无目标路径）" : target)}{state}"
-                });
+                    token.ThrowIfCancellationRequested();
+
+                    if (IsExcluded(link, excluded)) continue;
+
+                    var target = resolve(link);
+                    var linkName = Path.GetFileNameWithoutExtension(link);
+                    var pathMatch = NormalizeLocalPath(target) is { } targetPath &&
+                        fragments.Any(fragment => IsAtOrBelow(targetPath, fragment));
+                    if (!pathMatch && !MatchesName(linkName, exact, partial)) continue;
+
+                    var missing = Shortcuts.IsTargetMissing(target);
+                    var state = missing switch
+                    {
+                        true => "（目标已不存在）",
+                        null => "（目标无法解析）",
+                        _ => ""
+                    };
+
+                    result.Items.Add(new ResidualItem
+                    {
+                        Kind = ResidualKind.Shortcut,
+                        Confidence = pathMatch ? ResidualConfidence.ReferencesPath : ResidualConfidence.Possible,
+                        Path = link,
+                        ObservedShortcutTarget = target,
+                        Detail = $"{label} · 目标：{(string.IsNullOrWhiteSpace(target) ? "（无目标路径）" : target)}{state}"
+                    });
+                }
             }
-        }
+        });
     }
 
     private static IEnumerable<(string Folder, string Label)> ShortcutFolders()

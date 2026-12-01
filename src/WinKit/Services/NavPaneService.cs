@@ -219,8 +219,11 @@ public sealed class NavPaneService
             _ => throw new ArgumentOutOfRangeException(nameof(item))
         };
 
-        _journal.Record($"{(value ? "开启" : "关闭")}：{item.Title}", new[] { (HiveKind.CurrentUser, subKey) },
-            () => Reg.SetInt(RegPath.Hkcu(subKey), name, value ? 1 : 0));
+        var valueOnly = item.Id is "showRecent" or "showFrequent";
+        _journal.Record($"{(value ? "开启" : "关闭")}：{item.Title}",
+            valueOnly ? Array.Empty<(HiveKind, string)>() : new[] { (HiveKind.CurrentUser, subKey) },
+            () => Reg.SetInt(RegPath.Hkcu(subKey), name, value ? 1 : 0),
+            trackedValues: valueOnly ? new[] { new RegistryValueTarget(RegPath.Hkcu(subKey), new[] { name }) } : null);
 
         item.IsOn = value;
         Native.NotifyAssociationsChanged();

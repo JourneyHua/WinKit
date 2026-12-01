@@ -587,7 +587,7 @@ internal static class Program
             && issueBorders.Any(b => b.DataContext is DiagnosticIssue { Severity: AnomalySeverity.Warning } && Equals(b.BorderBrush, _app.TryFindResource("Brush.WarnSoftBorder"))), "home critical and warning cards retain distinct theme borders");
         var elevate = elements.OfType<Button>().Single(b => Equals(b.Content, "以管理员身份重新启动"));
         Check(ReferenceEquals(elevate.Command, _vm.ElevateCommand) && elevate.Visibility == (_vm.ShowElevateButton ? Visibility.Visible : Visibility.Collapsed), "home administrator command and visibility bind through Window.DataContext");
-        var footerElevate = Descendants(_window).OfType<Button>().Single(b => Equals(b.Content, "以管理员身份重新打开"));
+        var footerElevate = Descendants(_window).OfType<Button>().Single(b => Equals(b.Content, "以管理员身份重新启动") && ReferenceEquals(b.Style, _app.TryFindResource("BtnSmall")));
         Check(ReferenceEquals(footerElevate.Command, _vm.ElevateCommand) && footerElevate.Visibility == elevate.Visibility, "sidebar offers the same administrator restart entry without navigating to a restricted page");
         var notice = elements.OfType<Border>().Single(b => System.Windows.Automation.AutomationProperties.GetName(b) == "监测采集状态");
         var expectedNotice = string.IsNullOrWhiteSpace(_vm.Diagnostics.MonitoringNotice) ? Visibility.Collapsed : Visibility.Visible;

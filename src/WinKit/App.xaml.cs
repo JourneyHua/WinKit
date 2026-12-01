@@ -49,6 +49,9 @@ public partial class App : Application
         }
         if (Services.AppUpdateInstaller.IsUpdateInProgressForCurrentExecutable())
         {
+            // 计划任务、登录启动与自检没有人看屏幕，弹框只会把进程挂住；这些模式仍静默以 3 退出。
+            if (!arguments.Any(a => a is "--maintain" or "--resident" or "--smoke" or "--motion-smoke" or "--manifest-probe"))
+                MessageBox.Show("WinKit 正在更新，请稍候再打开。", "WinKit 系统管家", MessageBoxButton.OK, MessageBoxImage.Information);
             Shutdown(3);
             return;
         }
@@ -77,9 +80,7 @@ public partial class App : Application
         var smokeIndex = Array.IndexOf(arguments, "--smoke");
         if (smokeIndex >= 0)
         {
-            var output = smokeIndex + 1 < arguments.Length
-                ? arguments[smokeIndex + 1]
-                : Path.Combine(AppContext.BaseDirectory, "smoke");
+            var output = OutputDirectoryAfter(arguments, smokeIndex, "smoke");
 
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
             Shutdown(RunSmoke(output));
@@ -89,9 +90,7 @@ public partial class App : Application
         var motionIndex = Array.IndexOf(arguments, "--motion-smoke");
         if (motionIndex >= 0)
         {
-            var output = motionIndex + 1 < arguments.Length
-                ? arguments[motionIndex + 1]
-                : Path.Combine(AppContext.BaseDirectory, "smoke-motion");
+            var output = OutputDirectoryAfter(arguments, motionIndex, "smoke-motion");
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
             Shutdown(RunMotionSmoke(output));
             return;
@@ -99,8 +98,7 @@ public partial class App : Application
 
         if (arguments.Contains("--manifest-probe"))
         {
-            RunManifestProbe();
-            Shutdown(0);
+            Shutdown(RunManifestProbe());
             return;
         }
 
@@ -154,6 +152,12 @@ public partial class App : Application
         SessionEnding += (_, _) => window.RequestExit();
         window.Start(arguments.Contains("--resident"));
     }
+
+    /// <summary>开关后面的输出目录；省略或紧跟的是另一个开关时用程序目录下的默认目录，不把开关名当成目录。</summary>
+    private static string OutputDirectoryAfter(string[] arguments, int switchIndex, string defaultName) =>
+        switchIndex + 1 < arguments.Length && !arguments[switchIndex + 1].StartsWith("-", StringComparison.Ordinal)
+            ? arguments[switchIndex + 1]
+            : Path.Combine(AppContext.BaseDirectory, defaultName);
 
     private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
@@ -260,8 +264,9 @@ public partial class App : Application
     /// <summary>
     /// 包清单可读性探测：确认管理员下能否读到 AppxManifest，决定一级菜单页是精确版还是标注版。
     /// 用法：WinKit.exe --manifest-probe
+    /// 报告写不进程序目录时提示原因并返回 1。
     /// </summary>
-    private static void RunManifestProbe()
+    private static int RunManifestProbe()
     {
         var log = new StringBuilder();
         log.AppendLine("=== WinKit 包清单探测 ===");
@@ -304,7 +309,19 @@ public partial class App : Application
         }
 
         var path = Path.Combine(AppContext.BaseDirectory, "manifest-probe.txt");
-        File.WriteAllText(path, log.ToString(), new UTF8Encoding(true));
+        try
+        {
+            File.WriteAllText(path, log.ToString(), new UTF8Encoding(true));
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(
+                $"无法写入探测报告：\n{path}\n\n{ex.Message}",
+                "WinKit 清单探测",
+                MessageBoxButton.OK,
+                MessageBoxImage.Error);
+            return 1;
+        }
 
         MessageBox.Show(
             $"已写入：\n{path}\n\n包总数 {total}，清单成功 {found}，真实菜单项 {items.Count} 个软件。",
@@ -313,6 +330,7 @@ public partial class App : Application
             MessageBoxImage.Information);
 
         Native.OpenPath(path);
+        return 0;
     }
 
     /// <summary>
@@ -346,11 +364,9 @@ public partial class App : Application
                 Height = 780
             };
 
-            var shown = false;
             try
             {
                 window.Show();
-                shown = true;
             }
             catch (Exception ex)
             {
@@ -363,7 +379,7 @@ public partial class App : Application
             // 733 和 969，columns-* 断言就没法通用。给内容根元素固定尺寸，
             // 让它在任何屏幕上按同一尺寸排版，超出窗口的部分被裁掉（离屏渲染
             // 只关心布局尺寸，不关心可见性）。
-            if (shown && window.Content is FrameworkElement smokeRoot)
+            if (window.Content is FrameworkElement smokeRoot)
             {
                 smokeRoot.Width = 1264;
                 smokeRoot.Height = 781;
@@ -371,25 +387,20 @@ public partial class App : Application
                 Pump();
             }
 
-            // 提权进程要接住资源管理器的拖放，必须先放行 UIPI 的三个拖放消息。
-            // 这里在 smoke 窗口上真的调一次：返回非 0 就是放行失败（打的是 Win32
-            // 错误码，5=拒绝访问 / 87=句柄无效），用户那边会继续表现为「拖进来毫无反应」。
+            // 这里只检验 WM_DROPFILES 消息过滤器，不代表真实跨权限拖放已验收。
+            // 卸载页可见时还须注册 DragAcceptFiles 和处理 HDROP。
             var dragDropFilterError = 0;
-            if (shown)
+            try
             {
-                try
-                {
-                    dragDropFilterError = Core.Native.AllowDragDropFromLowerIntegrity(
-                        new System.Windows.Interop.WindowInteropHelper(window).Handle);
-                }
-                catch (Exception)
-                {
-                    dragDropFilterError = -1;
-                }
+                dragDropFilterError = Core.Native.AllowDragDropFromLowerIntegrity(
+                    new System.Windows.Interop.WindowInteropHelper(window).Handle);
+            }
+            catch (Exception)
+            {
+                dragDropFilterError = -1;
             }
 
             var vm = (MainViewModel)window.DataContext;
-            if (!shown) vm.Initialize();
 
             // 自检走与正常用户相同的导航路径；浏览模块不需要关闭任何模态提示开关。
             log.AppendLine($"  elevation: elevated={vm.IsElevated} banner={vm.ShowElevationBanner} navigation=nonmodal");
@@ -407,18 +418,15 @@ public partial class App : Application
                 NavigateSmoke(window, vm, nav);
                 errorPagesChecked += CheckErrorLayout(window, vm.CurrentViewModel!, nav.Key, outputDir, log);
 
-                if (shown)
+                try
                 {
-                    try
-                    {
-                        UpdateLayoutSafe(window);
-                        Pump();
-                        Capture(window, outputDir, nav.Key, log, "MODULE OK");
-                    }
-                    catch (Exception ex)
-                    {
-                        log.AppendLine($"WARN 渲染 {nav.Key} 失败：{OneLine(ex.Message)}");
-                    }
+                    window.UpdateLayout();
+                    Pump();
+                    Capture(window, outputDir, nav.Key, log, "MODULE OK");
+                }
+                catch (Exception ex)
+                {
+                    log.AppendLine($"WARN 渲染 {nav.Key} 失败：{OneLine(ex.Message)}");
                 }
 
                 if (vm.CurrentViewModel is ContextMenuViewModel menuVm)
@@ -429,24 +437,18 @@ public partial class App : Application
                     menuVm.SelectedDomain = menuVm.Domains.FirstOrDefault(d => d.Kind == Services.MenuDomainKind.Drive);
                     Pump();
 
-                    if (shown)
-                    {
-                        UpdateLayoutSafe(window);
-                        Pump();
-                        Capture(window, outputDir, "menu-classic", log);
-                        Capture(window, outputDir, "menu-drive", log);
-                    }
+                    window.UpdateLayout();
+                    Pump();
+                    Capture(window, outputDir, "menu-classic", log);
+                    Capture(window, outputDir, "menu-drive", log);
 
                     menuVm.ShowNewMenu = true;
                     menuVm.SelectedNewDomain = menuVm.NewDomains.FirstOrDefault(d => d.Kind == Services.MenuDomainKind.Drive);
                     Pump();
 
-                    if (shown)
-                    {
-                        UpdateLayoutSafe(window);
-                        Pump();
-                        Capture(window, outputDir, "menu-new-drive", log);
-                    }
+                    window.UpdateLayout();
+                    Pump();
+                    Capture(window, outputDir, "menu-new-drive", log);
                 }
 
                 if (vm.CurrentViewModel is FileLockViewModel lockVm)
@@ -455,7 +457,7 @@ public partial class App : Application
                     lockVm.Refresh();
                     WaitWhileBusy(() => lockVm.IsBusy, 40000);
                     if (lockVm.IsBusy) throw new TimeoutException("文件占用查询超时");
-                    UpdateLayoutSafe(window);
+                    window.UpdateLayout();
                     Pump();
                     Capture(window, outputDir, "filelock-scanned", log);
                     log.AppendLine($"  filelock: lockers={lockVm.Lockers.Count} result=\"{OneLine(lockVm.ResultText)}\"");
@@ -465,7 +467,7 @@ public partial class App : Application
                 {
                     logVm.Refresh();
                     Pump(1500);
-                    UpdateLayoutSafe(window);
+                    window.UpdateLayout();
                     Pump();
                     Capture(window, outputDir, "events-loaded", log);
                     log.AppendLine($"  events: groups={logVm.Groups.Count} summary=\"{OneLine(logVm.SummaryText)}\" error=\"{OneLine(logVm.ErrorText)}\"");
@@ -475,7 +477,7 @@ public partial class App : Application
                 {
                     updateVm.Refresh();
                     Pump(2500);
-                    UpdateLayoutSafe(window);
+                    window.UpdateLayout();
                     Pump();
                     Capture(window, outputDir, "wupdate-loaded", log);
                     log.AppendLine($"  wupdate: installed={updateVm.Installed.Count} state=\"{OneLine(updateVm.StateText)}\" note=\"{OneLine(updateVm.NoteText)}\"");
@@ -485,7 +487,7 @@ public partial class App : Application
                 {
                     networkVm.Refresh();
                     Pump(6000);
-                    UpdateLayoutSafe(window);
+                    window.UpdateLayout();
                     Pump();
                     Capture(window, outputDir, "network-loaded", log);
                     log.AppendLine($"  network: adapters={networkVm.Adapters.Count} pings={networkVm.Pings.Count} tcp={networkVm.TcpResults.Count} dns={networkVm.DnsResults.Count} summary=\"{OneLine(networkVm.SummaryText)}\" wifi=\"{OneLine(networkVm.Wifi.State)}\"");
@@ -495,7 +497,7 @@ public partial class App : Application
                 {
                     overviewVm.Refresh();
                     Pump(1200);
-                    UpdateLayoutSafe(window);
+                    window.UpdateLayout();
                     Pump();
                     Capture(window, outputDir, "overview-loaded", log);
                     var itemCount = overviewVm.Cards.Sum(c => c.Items.Count);
@@ -506,7 +508,7 @@ public partial class App : Application
                 {
                     assocVm.Refresh();
                     Pump(1500);
-                    UpdateLayoutSafe(window);
+                    window.UpdateLayout();
                     Pump();
                     Capture(window, outputDir, "assoc-loaded", log);
                     log.AppendLine($"  assoc: items={assocVm.Items.Count} summary=\"{OneLine(assocVm.SummaryText)}\"");
@@ -518,7 +520,7 @@ public partial class App : Application
                     diffVm.RightPath = Path.Combine(AppContext.BaseDirectory);
                     diffVm.Refresh();
                     Pump(2500);
-                    UpdateLayoutSafe(window);
+                    window.UpdateLayout();
                     Pump();
                     Capture(window, outputDir, "diff-loaded", log);
                     log.AppendLine($"  diff: entries={diffVm.Entries.Count} summary=\"{OneLine(diffVm.SummaryText)}\" error=\"{OneLine(diffVm.ErrorText)}\"");
@@ -531,7 +533,7 @@ public partial class App : Application
                     dupVm.MinSizeText = "1 B";
                     dupVm.Refresh();
                     Pump(4000);
-                    UpdateLayoutSafe(window);
+                    window.UpdateLayout();
                     Pump();
                     Capture(window, outputDir, "duplicates-loaded", log);
                     log.AppendLine($"  duplicates: groups={dupVm.Groups.Count} summary=\"{OneLine(dupVm.SummaryText)}\"");
@@ -541,9 +543,9 @@ public partial class App : Application
                 {
                     diskVm.Refresh();
                     Pump(6000);
-                    UpdateLayoutSafe(window);
+                    window.UpdateLayout();
                     Pump();
-                    if (shown) Capture(window, outputDir, "diskhealth-loaded", log);
+                    Capture(window, outputDir, "diskhealth-loaded", log);
                     log.AppendLine($"  diskhealth: disks={diskVm.Disks.Count} volumes={diskVm.Volumes.Count} error=\"{OneLine(diskVm.ErrorText)}\" summary=\"{OneLine(diskVm.SummaryText)}\"");
                 }
 
@@ -551,9 +553,9 @@ public partial class App : Application
                 {
                     restoreVm.Refresh();
                     WaitWhileBusy(() => restoreVm.IsBusy, 40000);
-                    UpdateLayoutSafe(window);
+                    window.UpdateLayout();
                     Pump();
-                    if (shown) Capture(window, outputDir, "restore-loaded", log);
+                    Capture(window, outputDir, "restore-loaded", log);
 
                     // 还原点要靠管理员权限才读得到。冒烟进程是 asInvoker，读不到属正常，
                     // 所以这里只要求「要么列出还原点，要么把原因说清楚」：有错误信息算说清楚，
@@ -573,9 +575,9 @@ public partial class App : Application
                 {
                     procVm.Refresh();
                     WaitWhileBusy(() => procVm.IsBusy, 40000);
-                    UpdateLayoutSafe(window);
+                    window.UpdateLayout();
                     Pump();
-                    if (shown) Capture(window, outputDir, "processes-loaded", log);
+                    Capture(window, outputDir, "processes-loaded", log);
 
                     // 进程枚举不依赖权限，必须真的拿到进程；拿不到就是功能坏了。
                     var selfListed = procVm.Items.Any(p => p.Pid == Environment.ProcessId);
@@ -588,9 +590,9 @@ public partial class App : Application
                 {
                     smartVm.Refresh();
                     WaitWhileBusy(() => smartVm.IsBusy, 40000);
-                    UpdateLayoutSafe(window);
+                    window.UpdateLayout();
                     Pump();
-                    if (shown) Capture(window, outputDir, "smart-loaded", log);
+                    Capture(window, outputDir, "smart-loaded", log);
 
                     // SMART 原始属性同样需要管理员透传。asInvoker 下读不到很正常，
                     // 但服务层必须把原因说出来（读到磁盘但控制器不透传时，每块盘自己也有 Error）；
@@ -606,7 +608,7 @@ public partial class App : Application
                 {
                     envVm.Refresh();
                     Pump(1200);
-                    UpdateLayoutSafe(window);
+                    window.UpdateLayout();
                     Pump();
                     Capture(window, outputDir, "env-loaded", log);
                     log.AppendLine($"  env: vars={envVm.Vars.Count} pathEntries={envVm.PathEntries.Count} summary=\"{OneLine(envVm.SummaryText)}\"");
@@ -618,9 +620,9 @@ public partial class App : Application
                     InvokeButton(FindVisibleButton(window, b => ReferenceEquals(b.Command, reportVm.GenerateCommand))
                         ?? throw new InvalidOperationException("找不到体检操作"));
                     WaitWhileBusy(() => reportVm.IsBusy, 45000);
-                    UpdateLayoutSafe(window);
+                    window.UpdateLayout();
                     Pump();
-                    if (shown) Capture(window, outputDir, "report-loaded", log);
+                    Capture(window, outputDir, "report-loaded", log);
                     log.AppendLine($"  report: sections={reportVm.Sections.Count} score={reportVm.ScoreText} grade={reportVm.GradeText} summary=\"{OneLine(reportVm.SummaryText)}\" task=\"{OneLine(reportVm.MaintenanceText)}\"");
                 }
 
@@ -636,7 +638,7 @@ public partial class App : Application
                     // 默认停在「已安装应用」时，卸载清理面板必须是隐藏的
                     // （v1.8.0 的 bug 就是它一直可见，叠在应用列表上面）
                     Pump();
-                    UpdateLayoutSafe(window);
+                    window.UpdateLayout();
                     Pump();
                     log.AppendLine($"  uninstall-hidden: {DescribeView(window, typeof(Views.UninstallCenterView))}");
                     log.AppendLine(ColumnResizeCheck(window));
@@ -646,7 +648,7 @@ public partial class App : Application
                     WaitWhileBusy(() => appVm.IsLoading, 60000);
                     if (appVm.IsLoading) throw new TimeoutException("运行库后台检测超时");
                     Pump();
-                    UpdateLayoutSafe(window);
+                    window.UpdateLayout();
                     Pump();
                     Capture(window, outputDir, "apps-runtimes", log);
                     log.AppendLine("  columns-runtimes: " + ColumnLayoutCheck(window));
@@ -655,7 +657,7 @@ public partial class App : Application
                     WaitWhileBusy(() => appVm.IsLoading, 60000);
                     if (appVm.IsLoading) throw new TimeoutException("系统工具后台检测超时");
                     Pump();
-                    UpdateLayoutSafe(window);
+                    window.UpdateLayout();
                     Pump();
                     Capture(window, outputDir, "apps-tools", log);
                     log.AppendLine("  columns-tools: " + ColumnLayoutCheck(window));
@@ -667,7 +669,7 @@ public partial class App : Application
                     if (appVm.Npm.IsLoading) throw new TimeoutException("npm 本地列表读取超时");
                     if (!vm.IsNavigationEnabled) throw new InvalidOperationException("npm 只读列表不应锁定全局导航");
                     Pump();
-                    UpdateLayoutSafe(window);
+                    window.UpdateLayout();
                     Capture(window, outputDir, "apps-npm", log);
                     log.AppendLine($"  npm-readonly: loadedAt={appVm.Npm.LoadedAt:O} loading={appVm.Npm.IsLoading} mutating={appVm.Npm.IsMutating} navigation={vm.IsNavigationEnabled}");
                     appVm.SubView = "apps";
@@ -677,7 +679,7 @@ public partial class App : Application
                     appVm.ShowUninstallCenter = true;
                     appVm.UninstallCenter.AcceptPath(smokeTarget);
                     Pump(1500);
-                    UpdateLayoutSafe(window);
+                    window.UpdateLayout();
                     Pump();
                     Capture(window, outputDir, "apps-uninstall", log);
                     log.AppendLine($"  uninstall: kind=\"{OneLine(appVm.UninstallCenter.TargetKindText)}\" matches={appVm.UninstallCenter.Matches.Count} candidates={appVm.UninstallCenter.Candidates.Count} residuals={appVm.UninstallCenter.Residuals.Count} summary=\"{OneLine(appVm.UninstallCenter.IdentifySummary)}\"");
@@ -685,7 +687,7 @@ public partial class App : Application
 
                     // 离屏窗口验证拖放消息放行和替代的粘贴动作；输入边界使用夹具，避免改动桌面剪贴板。
                     var uninstallView = FindDescendant(window, typeof(Views.UninstallCenterView)) as Views.UninstallCenterView;
-                    log.AppendLine($"  dragdrop: error={dragDropFilterError} viewAllowDrop={uninstallView?.AllowDrop}");
+                    log.AppendLine($"  dragdrop: error={dragDropFilterError} viewAllowDrop={uninstallView?.AllowDrop} nativeReceiver={uninstallView?.IsNativeDropEnabled} crossIntegrityTested=false");
                     var clipboardReader = appVm.UninstallCenter.ClipboardTextReader;
                     try
                     {
@@ -718,7 +720,7 @@ public partial class App : Application
 
                     // 关掉之后必须真的消失，否则就是子视图叠在应用列表上（v1.8.0 的 bug）
                     Pump(600);
-                    UpdateLayoutSafe(window);
+                    window.UpdateLayout();
                     Pump();
                     log.AppendLine($"  uninstall-view-off: {DescribeView(window, typeof(Views.UninstallCenterView))}");
                 }
@@ -729,7 +731,7 @@ public partial class App : Application
                     WaitWhileBusy(() => navPaneVm.Taskbar.IsLoading, 60000);
                     if (navPaneVm.Taskbar.IsLoading) throw new TimeoutException("任务栏后台读取超时");
                     Pump();
-                    UpdateLayoutSafe(window);
+                    window.UpdateLayout();
                     Pump();
                     Capture(window, outputDir, "navpane-taskbar", log);
                     log.AppendLine($"  taskbar: pinned={navPaneVm.Taskbar.Pinned.Count} tray={navPaneVm.Taskbar.TrayIcons.Count} pinnedSummary=\"{OneLine(navPaneVm.Taskbar.PinnedSummary)}\" traySummary=\"{OneLine(navPaneVm.Taskbar.TraySummary)}\" error=\"{OneLine(navPaneVm.Taskbar.Error)}\"");
@@ -741,13 +743,13 @@ public partial class App : Application
                 {
                     tweakVm.SubView = "ports";
                     Pump();
-                    UpdateLayoutSafe(window);
+                    window.UpdateLayout();
                     Pump();
                     Capture(window, outputDir, "tweaks-ports", log);
 
                     tweakVm.SubView = "panels";
                     Pump();
-                    UpdateLayoutSafe(window);
+                    window.UpdateLayout();
                     Pump();
                     Capture(window, outputDir, "tweaks-panels", log);
                     tweakVm.SubView = "tweaks";
@@ -1151,12 +1153,6 @@ public partial class App : Application
         Pump();
     }
 
-    private static void UpdateLayoutSafe(Window window)
-    {
-        // 交互回归依赖真实布局；失败必须阻断发布。
-        window.UpdateLayout();
-    }
-
     private static void Pump(int waitMs = 0)
     {
         if (waitMs > 0)
@@ -1200,26 +1196,6 @@ public partial class App : Application
 
     private static string OneLine(string? text)
         => string.IsNullOrWhiteSpace(text) ? "" : text.Replace("\r", " ").Replace("\n", " ").Trim();
-
-    /// <summary>
-    /// 在可视树里找第一个指定类型的后代。
-    /// 子视图的显隐以前只能靠截图看，而截图在 CI 上未必渲染得出来；
-    /// 直接读 Visibility/ActualWidth 才能断言「这个面板到底显示了没有」。
-    /// </summary>
-    private static T? FindDescendant<T>(DependencyObject root) where T : DependencyObject
-    {
-        var count = VisualTreeHelper.GetChildrenCount(root);
-        for (var i = 0; i < count; i++)
-        {
-            var child = VisualTreeHelper.GetChild(root, i);
-            if (child is T match) return match;
-
-            var deeper = FindDescendant<T>(child);
-            if (deeper is not null) return deeper;
-        }
-
-        return null;
-    }
 
     /// <summary>
     /// 找到当前真正显示着的 DataGrid。子视图叠放时隐藏的表格还在可视树里，
@@ -1295,6 +1271,11 @@ public partial class App : Application
                $"w={(int)fe.ActualWidth} h={(int)fe.ActualHeight}";
     }
 
+    /// <summary>
+    /// 在可视树里找第一个指定类型（含派生类型）的后代。
+    /// 子视图的显隐以前只能靠截图看，而截图在 CI 上未必渲染得出来；
+    /// 直接读 Visibility/ActualWidth 才能断言「这个面板到底显示了没有」。
+    /// </summary>
     private static DependencyObject? FindDescendant(DependencyObject root, Type type)
     {
         var count = VisualTreeHelper.GetChildrenCount(root);
@@ -1349,7 +1330,7 @@ public partial class App : Application
     {
         try
         {
-            var label = FindDescendant<System.Windows.Controls.TextBlock>(window)
+            var label = FindDescendant(window, typeof(System.Windows.Controls.TextBlock)) as System.Windows.Controls.TextBlock
                 ?? throw new InvalidOperationException("窗口缺少可验证的文字元素");
             static string ColorOf(Brush? brush) => (brush as SolidColorBrush)?.Color.ToString() ?? "null";
             Services.ThemeService.Apply(Services.AppTheme.Light);

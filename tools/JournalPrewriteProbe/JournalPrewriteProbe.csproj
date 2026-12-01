@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/WinKit/Core/Snapshots.cs" Link="Core/Snapshots.cs" />
+    <Compile Include="../../src/WinKit/Core/SystemSettingSnapshot.cs" Link="Core/SystemSettingSnapshot.cs" />
   </ItemGroup>
 </Project>

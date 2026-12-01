@@ -8,12 +8,9 @@
           11 辅助 / 12 次要 / 13 正文 / 15 小标题 / 20 标题 / 32 记分
     -->
 
-    <!-- 共享列宽：操作列统一 3 档，侧栏统一 210 -->
+    <!-- 共享尺寸：部分视图的窄/宽两档操作列（其余操作列按各自按钮组定宽）；表格行高随表格密度改写 -->
     <DataGridLength x:Key="OpCol.Narrow">90</DataGridLength>
-    <DataGridLength x:Key="OpCol">196</DataGridLength>
     <DataGridLength x:Key="OpCol.Wide">240</DataGridLength>
-    <sys:Double x:Key="SideList.Width">210</sys:Double>
-    <DataGridLength x:Key="CheckCol.Width">56</DataGridLength>
     <sys:Double x:Key="Grid.RowHeight">34</sys:Double>
 
     <!-- ========== 表格单元格文本（原先 18 个视图各写一份，共 36 份） ========== -->
@@ -33,21 +30,6 @@
     <!-- 第三级：表格里的补充说明（原先是散落的 FontSize=11） -->
     <Style x:Key="CellSub" TargetType="TextBlock" BasedOn="{StaticResource CellMuted}">
         <Setter Property="FontSize" Value="11" />
-    </Style>
-
-    <!-- ========== 计数器徽章（原先 5 处硬编码 #FFF1EFE8） ========== -->
-
-    <Style x:Key="Badge" TargetType="Border">
-        <Setter Property="Background" Value="{DynamicResource Brush.Badge}" />
-        <Setter Property="CornerRadius" Value="9" />
-        <Setter Property="Padding" Value="8,2" />
-        <Setter Property="VerticalAlignment" Value="Center" />
-    </Style>
-
-    <Style x:Key="BadgeText" TargetType="TextBlock">
-        <Setter Property="FontSize" Value="11" />
-        <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
-        <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
 
     <!-- The track stays fixed. Only its paint changes; indeterminate work needs no repeating clock. -->
@@ -127,13 +109,6 @@
     </Style>
 
 
-    <Style x:Key="Display" TargetType="TextBlock">
-        <Setter Property="FontSize" Value="32" />
-        <Setter Property="FontWeight" Value="SemiBold" />
-        <Setter Property="Foreground" Value="{DynamicResource Brush.Accent}" />
-        <Setter Property="VerticalAlignment" Value="Center" />
-    </Style>
-
     <Style x:Key="H1" TargetType="TextBlock">
         <Setter Property="FontSize" Value="20" />
         <Setter Property="FontWeight" Value="SemiBold" />
@@ -159,17 +134,12 @@
         <Setter Property="CornerRadius" Value="8" />
         <Setter Property="Padding" Value="16" />
     </Style>
-    <!-- ========== 提示卡：统一 3 种语义（原先手写 12 份、3 种配色、2 种内边距） ========== -->
+    <!-- ========== 提示卡：普通与危险两种语义 ========== -->
 
     <Style x:Key="HintCard" TargetType="Border" BasedOn="{StaticResource Card}">
         <Setter Property="Padding" Value="14,10" />
         <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
         <Setter Property="BorderBrush" Value="{DynamicResource Brush.AccentSoftBorder}" />
-    </Style>
-
-    <Style x:Key="HintCard.Warn" TargetType="Border" BasedOn="{StaticResource HintCard}">
-        <Setter Property="Background" Value="{DynamicResource Brush.WarnSoft}" />
-        <Setter Property="BorderBrush" Value="{DynamicResource Brush.WarnSoftBorder}" />
     </Style>
 
     <Style x:Key="HintCard.Danger" TargetType="Border" BasedOn="{StaticResource HintCard}">

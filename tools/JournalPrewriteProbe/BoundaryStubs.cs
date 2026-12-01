@@ -13,10 +13,10 @@ public static class Reg
     public enum OpenStatus { Ok, NotFound, Denied }
     internal sealed record Value(RegistryValueKind Kind, object Data);
     internal static readonly Dictionary<RegPath, Dictionary<string, Value>> Nodes = [];
-    public static int Writes, RestoreCreates;
+    public static int Writes, RestoreCreates, ChildEnumerations;
     public static void Reset()
     {
-        Nodes.Clear(); Writes = 0; RestoreCreates = 0;
+        Nodes.Clear(); Writes = 0; RestoreCreates = 0; ChildEnumerations = 0;
     }
     public static void ExternalSet(RegPath path, string value)
     {
@@ -51,9 +51,13 @@ public static class Reg
         public RegistryValueKind GetValueKind(string name) => Values[name].Kind;
         public object? GetValue(string name, object? fallback, RegistryValueOptions options)
             => Values.TryGetValue(name, out var value) ? value.Data : fallback;
-        public string[] GetSubKeyNames() => Nodes.Keys
-            .Where(k => k.Hive == path.Hive && k.View == path.View && k.SubKey.StartsWith(path.SubKey + "\\", StringComparison.OrdinalIgnoreCase))
-            .Select(k => k.SubKey[(path.SubKey.Length + 1)..].Split('\\')[0]).Distinct().ToArray();
+        public string[] GetSubKeyNames()
+        {
+            ChildEnumerations++;
+            return Nodes.Keys
+                .Where(k => k.Hive == path.Hive && k.View == path.View && k.SubKey.StartsWith(path.SubKey + "\\", StringComparison.OrdinalIgnoreCase))
+                .Select(k => k.SubKey[(path.SubKey.Length + 1)..].Split('\\')[0]).Distinct().ToArray();
+        }
         public void SetValue(string name, object value, RegistryValueKind kind) { Writes++; Values[name] = new(kind, value); }
         public void DeleteValue(string name, bool throwOnMissingValue) { Writes++; Values.Remove(name); }
         public void DeleteSubKeyTree(string name, bool throwOnMissingSubKey) => DeleteTree(path with { SubKey = path.SubKey + "\\" + name });

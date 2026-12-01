@@ -273,18 +273,49 @@ public static class Native
     private const int WM_COPYGLOBALDATA = 0x0049;
     private const int MSGFLT_ALLOW = 1;
 
+    [DllImport("shell32.dll")]
+    public static extern void DragAcceptFiles(IntPtr hwnd, [MarshalAs(UnmanagedType.Bool)] bool accept);
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint DragQueryFile(IntPtr drop, uint index, StringBuilder? path, uint length);
+
+    [DllImport("shell32.dll")]
+    private static extern void DragFinish(IntPtr drop);
+
+    [DllImport("shell32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DragQueryPoint(IntPtr drop, out DropPoint point);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct DropPoint { public int X; public int Y; }
+
+    /// <summary>读取 WM_DROPFILES 的第一个文件及客户区坐标，始终释放系统交付的句柄。</summary>
+    public static string? ReadFirstDroppedFile(IntPtr drop, out DropPoint point)
+    {
+        point = default;
+        try
+        {
+            if (!DragQueryPoint(drop, out point) || DragQueryFile(drop, uint.MaxValue, null, 0) == 0) return null;
+            var length = DragQueryFile(drop, 0, null, 0);
+            if (length == 0 || length > 32767) return null;
+            var path = new StringBuilder((int)length + 1);
+            return DragQueryFile(drop, 0, path, (uint)path.Capacity) == length ? path.ToString() : null;
+        }
+        finally { DragFinish(drop); }
+    }
+
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool ChangeWindowMessageFilterEx(
         IntPtr hwnd, int message, int action, IntPtr changeFilterStruct);
 
     /// <summary>
-    /// 允许低完整性级别的进程（资源管理器、桌面）把文件拖进本窗口。
+    /// 放行传统 WM_DROPFILES 文件拖放；调用方还须 DragAcceptFiles 并处理/释放 HDROP。
     ///
     /// WinKit 默认以 asInvoker 启动；用户主动提权后，进程完整性级别高于普通权限的资源管理器。
     /// UIPI 会直接丢掉跨完整性级别的拖放消息，表现就是「拖进去毫无反应、
     /// 连禁止光标都不出现」，没有任何异常可抓。只有拖放这一个通道受影响，
-    /// 所以只放行拖放必需的三个消息，不是整体降低窗口的消息过滤级别。
+    /// 所以只放行传统文件拖放必需的消息。此方法不改变 WPF OLE 拖放权限。
     ///
     /// 必须在窗口创建之后（有 HWND 之后）调用；调用失败不影响其它功能。
     /// 返回 Win32 错误码，0 表示三个消息都放行成功——失败时把码打出来，
@@ -306,7 +337,7 @@ public static class Native
         }
         catch (Exception)
         {
-            return Marshal.GetLastWin32Error();
+            return -1;
         }
     }
 

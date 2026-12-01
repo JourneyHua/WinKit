@@ -171,6 +171,70 @@ internal static class Program
             "Failed persistence never invokes validation, action or restore");
         Check(journal.SessionCount == 0 && !journal.IsOperationActive, "Failed persistence releases operation lease without session entry");
     }
+    private static void ValueScopeAndReadOnlyRestore(string root)
+    {
+        var journal = Journal(root, "value-scope");
+        var child = First with { SubKey = First.SubKey + @"\Child" };
+        Reg.ExternalSet(child, "child-original");
+        Reg.Nodes[First]["Other"] = new(Microsoft.Win32.RegistryValueKind.String, "other-original");
+        var snapshot = journal.Record("selected toggle", [], () =>
+        {
+            Reg.ExternalSet(First, "changed");
+            Reg.Nodes[First]["Missing"] = new(Microsoft.Win32.RegistryValueKind.DWord, 1);
+        }, trackedValues: [new(First, ["Command", "Missing"])]);
+        Check(snapshot.Keys.Single().ValueNames!.Count == 2 && snapshot.Keys[0].Children.Count == 0 && Reg.ChildEnumerations == 0,
+            "Value-only capture never traverses unrelated subkeys and remembers absent selected value");
+        var backup = Path.Combine(root, "value-only-backup.json");
+        File.Copy(snapshot.SavedFilePath!, backup);
+        Reg.Nodes[First]["Other"] = new(Microsoft.Win32.RegistryValueKind.String, "external-other");
+        Reg.ExternalSet(child, "external-child");
+        Check(journal.UndoLastResult().Succeeded && Reg.Read(First) == "scanned-old" && !Reg.Nodes[First].ContainsKey("Missing") &&
+            Reg.Nodes[First]["Other"].Data.ToString() == "external-other" && Reg.Read(child) == "external-child",
+            "Undo restores only selected values and preserves external values and descendants");
+        var preview = journal.PreviewBackup(backup);
+        Check(preview.TargetsText.Contains("仅恢复指定值", StringComparison.Ordinal) && !preview.RequiresElevation,
+            "Backup preview describes exact selected scope without requiring administrator");
+        Reg.ExternalSet(First, "before-backup-restore");
+        journal.RestoreBackup(backup, preview.ContentHash);
+        Check(Reg.Read(First) == "scanned-old" && journal.UndoLastResult().Succeeded && Reg.Read(First) == "before-backup-restore" &&
+            Reg.Nodes[First]["Other"].Data.ToString() == "external-other" && Reg.Read(child) == "external-child",
+            "Persisted value-only restore and its undo recapture only selected values");
+
+        Reg.Reset();
+        var absent = SnapshotEngine.CaptureValues(First, ["Command"]);
+        Reg.ExternalSet(First, "added");
+        Reg.Nodes[First]["Other"] = new(Microsoft.Win32.RegistryValueKind.String, "keep");
+        Reg.ExternalSet(child, "keep-child");
+        SnapshotEngine.Restore(absent);
+        Check(!Reg.Nodes[First].ContainsKey("Command") && Reg.Nodes[First].ContainsKey("Other") && Reg.Read(child) == "keep-child",
+            "Previously absent root removes only selected values without deleting externally added key content");
+
+        Reg.Reset(); Reg.ExternalSet(First, "unchanged"); Reg.ExternalSet(child, "unchanged-child");
+        var identical = SnapshotEngine.Capture(First);
+        SnapshotEngine.Restore(identical);
+        Check(Reg.RestoreCreates == 0 && Reg.Writes == 0,
+            "Identical registry tree restores through readonly comparison with zero writable opens");
+        identical.Children[0].SubKey = null!;
+        try { SnapshotEngine.Restore(identical); throw new Exception("Malformed child was accepted"); }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("路径或内容无效", StringComparison.Ordinal)) { }
+        Check(Reg.Writes == 0, "Malformed child path is rejected before mutation without null reference failure");
+        var legacy = JsonSerializer.Deserialize<OperationSnapshot>("{\"Keys\":[],\"Files\":[]}")!;
+        Check(legacy.SystemSettings.Count == 0, "Old backup without SystemSettings remains compatible");
+        var settings = new[]
+        {
+            new SystemSettingSnapshot { Kind = "ScheduledTaskEnabled", Target = @"\Fixture\Task", Value = "false" },
+            new SystemSettingSnapshot { Kind = "ServiceStartType", Target = "FixtureService", Value = "demand" }
+        };
+        foreach (var setting in settings) setting.Validate();
+        var systemJournal = new ChangeJournal(Path.Combine(root, "system-settings"));
+        var recorded = systemJournal.Record("settings metadata", [], () => { }, systemSettings: settings);
+        var stored = JsonSerializer.Deserialize<OperationSnapshot>(File.ReadAllText(recorded.SavedFilePath!))!;
+        var systemPreview = systemJournal.PreviewBackup(recorded.SavedFilePath!);
+        Check(recorded.KeyCount == 2 && stored.SystemSettings.Count == 2 && systemPreview.RequiresElevation &&
+            systemPreview.TargetsText.Contains("FixtureService", StringComparison.Ordinal),
+            "System settings persist, count and preview through journal without executing a system command");
+    }
+
     private static async Task<int> Main()
     {
         var root = Path.Combine(AppContext.BaseDirectory, "WinKit-JournalPrewrite-" + Guid.NewGuid().ToString("N"));
@@ -179,6 +243,7 @@ internal static class Program
             Directory.CreateDirectory(root);
             SyncRefusal(root); await AsyncRefusal(root); BatchRefusal(root); LockedPending(root);
             SuccessfulValidation(root); await AsyncActionFailure(root); PersistenceFailure(root);
+            ValueScopeAndReadOnlyRestore(root);
             Console.WriteLine($"PASS: {_checks} source-linked journal prewrite checks; real registry operations: 0.");
             return 0;
         }

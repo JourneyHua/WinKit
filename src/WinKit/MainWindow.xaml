@@ -42,8 +42,20 @@
                 <DockPanel>
                     <TextBlock Text="{Binding Glyph}" DockPanel.Dock="Left"
                                FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" Width="22"
-                               VerticalAlignment="Center" Foreground="{Binding AccentBrush}"
-                               Visibility="{Binding DataContext.ShowNavIcons, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}" />
+                               VerticalAlignment="Center"
+                               Visibility="{Binding DataContext.ShowNavIcons, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Foreground" Value="{Binding AccentBrush}" />
+                                <Style.Triggers>
+                                    <!-- 未指定模块色时跟随主题强调色，切换主题后立即更新。 -->
+                                    <DataTrigger Binding="{Binding AccentBrush}" Value="{x:Null}">
+                                        <Setter Property="Foreground" Value="{DynamicResource Brush.Accent}" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
                     <TextBlock Text="{Binding Title}" VerticalAlignment="Center" FontSize="13"
                                Foreground="{DynamicResource Brush.Text}" TextTrimming="CharacterEllipsis" />
                 </DockPanel>
@@ -170,7 +182,7 @@
 
                 <StackPanel Grid.Row="2" Margin="20,10,20,14">
                     <TextBlock Text="{Binding ElevationText}" Style="{StaticResource Muted}" />
-                    <Button Content="以管理员身份重新打开" Command="{Binding ElevateCommand}"
+                    <Button Content="以管理员身份重新启动" Command="{Binding ElevateCommand}"
                             Visibility="{Binding ShowElevateButton, Converter={StaticResource BoolToVis}}"
                             Style="{StaticResource BtnSmall}" HorizontalAlignment="Stretch" Margin="0,6,0,0"
                             ToolTip="以管理员身份重新启动；未应用的 PATH 草稿会先提示处理" />
@@ -182,10 +194,10 @@
                         </Grid.ColumnDefinitions>
                         <TextBlock Grid.Column="0" Text="{Binding VersionText}" Style="{StaticResource Muted}"
                                    VerticalAlignment="Center" />
-                        <!-- 设置入口：主题、表格密度与更新偏好。 -->
+                        <!-- 设置入口：主题、表格密度、托盘常驻、登录启动与更新偏好。 -->
                         <Button Grid.Column="1" x:Name="SettingsButton"
                                 Style="{StaticResource BtnSmall}" Padding="8,3"
-                                Click="SettingsButton_Click" ToolTip="主题、表格密度和更新偏好"
+                                Click="SettingsButton_Click" ToolTip="主题、表格密度、托盘常驻、登录启动和更新偏好"
                                 Content="设置" />
                     </Grid>
                     <Button Content="{Binding Updater.EntryText}" Command="{Binding Updater.EntryCommand}"

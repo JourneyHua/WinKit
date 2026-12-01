@@ -52,8 +52,8 @@ public partial class MainWindow : Window
     private void OnSourceInitialized(object? sender, EventArgs e)
     {
         // 普通启动使用 asInvoker；用户主动提权后，进程完整性级别才高于资源管理器。
-        // UIPI 会直接丢掉跨完整性级别的拖放消息，表现就是「拖进来毫无反应」，也没有异常可抓。
-        // 这里只放行拖放必需的消息，不整体降低窗口的消息过滤级别。
+        // 先放行传统文件拖放消息；卸载页面可见时才注册 DragAcceptFiles 与 WM_DROPFILES 钩子。
+        // WPF OLE 的跨完整性限制不由这个消息过滤器解除。
         var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
         Core.Native.AllowDragDropFromLowerIntegrity(hwnd);
         UpdateTray();
@@ -224,8 +224,27 @@ public partial class MainWindow : Window
 
     private void ShowSettingsPopup()
     {
+        ReconcileStartupSetting();
         SyncSettingsToggles();
         SettingsPopup.IsOpen = true;
+    }
+
+    /// <summary>
+    /// 登录启动以系统里的 Run 项为准：用户可能已在任务管理器、Windows 设置或「启动与服务」里删除或禁用它。
+    /// 打开设置时把勾选同步成真实状态，避免界面显示已开启、登录后却不启动。
+    /// </summary>
+    private void ReconcileStartupSetting()
+    {
+        if (!_allowResident || ResidentSettingsService.IsStartupActive() is not { } active) return;
+        var settings = _vm.Settings;
+        if (active == settings.StartInTrayOnWindowsStartup) return;
+        settings.StartInTrayOnWindowsStartup = active;
+        if (active) settings.KeepInTrayOnClose = true; // 登录启动到托盘依赖托盘驻留，与勾选时的联动一致。
+        var saved = UiSettingsService.TrySave(settings, out var saveError);
+        UpdateTray();
+        _vm.ReportHostStatus(!saved ? saveError
+            : active ? "检测到当前路径已登记登录启动，设置已同步为开启"
+            : "登录启动项已在系统中被删除或禁用，设置已同步为关闭", isError: !saved);
     }
 
     private void SyncSettingsToggles()
@@ -282,9 +301,10 @@ public partial class MainWindow : Window
         if (!Enum.TryParse<AppTheme>(tag, out var mode)) return;
 
         _vm.Settings.Theme = mode;
-        UiSettingsService.Save(_vm.Settings);
+        var saved = UiSettingsService.TrySave(_vm.Settings, out var saveError);
         ThemeService.Apply(mode);
         SyncSettingsToggles();
+        if (!saved) _vm.ReportHostStatus(saveError + "；新主题仅在本次运行中生效", isError: true);
     }
 
     private void Density_Click(object sender, RoutedEventArgs e)
@@ -293,9 +313,10 @@ public partial class MainWindow : Window
         if (!Enum.TryParse<TableDensity>(tag, out var density)) return;
 
         _vm.Settings.Density = density;
-        UiSettingsService.Save(_vm.Settings);
+        var saved = UiSettingsService.TrySave(_vm.Settings, out var saveError);
         ApplyDensity(density);
         SyncSettingsToggles();
+        if (!saved) _vm.ReportHostStatus(saveError + "；新的表格密度仅在本次运行中生效", isError: true);
     }
 
     /// <summary>表格密度：改 Grid 样式的行高，作用于所有 DataGrid。</summary>

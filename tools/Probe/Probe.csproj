@@ -21,6 +21,7 @@
     <Compile Include="..\..\src\WinKit\Services\ThemeService.cs" Link="Services\ThemeService.cs" />
     <Compile Include="..\..\src\WinKit\Core\Registry.cs" Link="Core\Registry.cs" />
     <Compile Include="..\..\src\WinKit\Core\Snapshots.cs" Link="Core\Snapshots.cs" />
+    <Compile Include="..\..\src\WinKit\Core\SystemSettingSnapshot.cs" Link="Core\SystemSettingSnapshot.cs" />
     <Compile Include="..\..\src\WinKit\Core\Native.cs" Link="Core\Native.cs" />
     <Compile Include="..\..\src\WinKit\Core\Mvvm.cs" Link="Core\Mvvm.cs" />
     <Compile Include="..\..\src\WinKit\Core\Shortcuts.cs" Link="Core\Shortcuts.cs" />

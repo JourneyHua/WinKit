@@ -63,7 +63,18 @@ public static class ChoiceDialog
             IsDefault = true,
             Style = (Style)Application.Current.Resources["BtnPrimary"]
         };
-        ok.Click += (_, _) => window.DialogResult = true;
+        ok.IsEnabled = list.SelectedItem is not null;
+        list.SelectionChanged += (_, _) => ok.IsEnabled = list.SelectedItem is not null;
+        ok.Click += (_, _) =>
+        {
+            if (list.SelectedItem is not null) window.DialogResult = true;
+        };
+        list.MouseDoubleClick += (_, e) =>
+        {
+            if (e.ChangedButton == System.Windows.Input.MouseButton.Left && list.SelectedItem is not null &&
+                e.OriginalSource is DependencyObject source && ItemsControl.ContainerFromElement(list, source) is ListBoxItem)
+                window.DialogResult = true;
+        };
 
         buttons.Children.Add(cancel);
         buttons.Children.Add(ok);

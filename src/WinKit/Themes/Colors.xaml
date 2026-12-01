@@ -13,7 +13,6 @@
     <Color x:Key="Color.Warn">#FF9D5D00</Color>
     <Color x:Key="Color.WarnSoft">#FFFFF4CE</Color>
     <Color x:Key="Color.Success">#FF0F7B0F</Color>
-    <Color x:Key="Color.SuccessSoft">#FFE8F5E8</Color>
     <Color x:Key="Color.Hover">#FFEDEDED</Color>
     <Color x:Key="Color.Selected">#FFE8F1FB</Color>
 
@@ -30,7 +29,6 @@
     <SolidColorBrush x:Key="Brush.Warn" Color="{StaticResource Color.Warn}" />
     <SolidColorBrush x:Key="Brush.WarnSoft" Color="{StaticResource Color.WarnSoft}" />
     <SolidColorBrush x:Key="Brush.Success" Color="{StaticResource Color.Success}" />
-    <SolidColorBrush x:Key="Brush.SuccessSoft" Color="{StaticResource Color.SuccessSoft}" />
     <SolidColorBrush x:Key="Brush.Hover" Color="{StaticResource Color.Hover}" />
     <SolidColorBrush x:Key="Brush.Selected" Color="{StaticResource Color.Selected}" />
 

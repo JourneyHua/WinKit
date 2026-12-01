@@ -16,7 +16,7 @@ import struct
 import sys
 import xml.etree.ElementTree as ET
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
 
 
 SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
@@ -132,29 +132,6 @@ def save_ico(frames: dict[int, Image.Image], destination: Path) -> None:
     destination.write_bytes(directory + b"".join(payloads))
 
 
-def save_preview(frames: dict[int, Image.Image], destination: Path) -> None:
-    """Show actual-size small frames on light/dark surfaces plus large artwork."""
-    preview = Image.new("RGB", (880, 520), "#f1f5fb")
-    draw = ImageDraw.Draw(preview)
-    draw.rounded_rectangle((20, 20, 338, 500), radius=24, fill="#ffffff")
-    preview.paste(frames[256], (51, 72), frames[256])
-    font = ImageFont.load_default(size=23)
-    small = ImageFont.load_default(size=15)
-    draw.text((51, 354), "WinKit", font=font, fill="#153d71")
-    draw.text((51, 392), "One identity, every surface", font=small, fill="#64748b")
-    draw.text((376, 39), "Native icon sizes", font=font, fill="#153d71")
-    draw.rounded_rectangle((362, 88, 860, 260), radius=20, fill="#ffffff")
-    draw.rounded_rectangle((362, 286, 860, 458), radius=20, fill="#172338")
-    positions = (386, 449, 516, 586, 662, 748)
-    for position, size in zip(positions, SIZES[:6]):
-        for y, color in ((140, "#64748b"), (338, "#adbed6")):
-            frame = frames[size]
-            preview.paste(frame, (position, y + (48 - size) // 2), frame)
-            draw.text((position, y + 69), str(size), font=small, fill=color)
-    draw.text((376, 483), "16 / 20 / 24 / 32 / 40 / 48 / 64 / 128 / 256 px", font=small, fill="#64748b")
-    preview.save(destination, optimize=True)
-
-
 def verify_ico(destination: Path) -> None:
     with Image.open(destination) as icon:
         actual_sizes = icon.ico.sizes()
@@ -220,7 +197,6 @@ def main() -> None:
     icon_path = ASSETS / "WinKit.ico"
     save_ico(frames, icon_path)
     render_icon(512).save(ASSETS / "WinKit.png", optimize=True)
-    save_preview(frames, ASSETS / "WinKit-preview.png")
     verify_ico(icon_path)
     verify_native_frames(icon_path)
     verify_project_resources()
