@@ -465,7 +465,7 @@ public sealed class MainViewModel : ObservableObject
         DuplicateViewModel vm => [vm.DeleteGroupDuplicatesCommand, vm.DeleteFileCommand],
         FileAssocViewModel vm => [vm.CleanInvalidCommand],
         ReportViewModel vm => [vm.RegisterTaskCommand, vm.DeleteTaskCommand, vm.RunTaskNowCommand],
-        SystemRestoreViewModel vm => [vm.CreateCommand, vm.DeleteCommand, vm.RestoreToCommand, vm.EnableProtectionCommand, vm.DisableProtectionCommand],
+        SystemRestoreViewModel vm => [vm.CreateCommand, vm.DeleteCommand, vm.RestoreToCommand],
         ProcessManagerViewModel vm => [vm.KillCommand, vm.KillTreeCommand],
         EnvironmentViewModel vm => [vm.AddCommand, vm.EditCommand, vm.DeleteCommand, vm.ApplyPathCommand],
         EnvironmentManagerViewModel vm => [vm.RegisterTargetCommand, vm.RemoveTargetCommand, vm.RegisterPathCommand, vm.ExecuteCommand, vm.RestoreCommand],
@@ -784,10 +784,9 @@ public sealed class MainViewModel : ObservableObject
         if (SelectedNav is null) SelectedNav = target;
         else if (CurrentViewModel is IModule module) module.Refresh();
 
-        // 无人值守的定期维护失败时，用户下次打开就能看到，而不是静默烂在日志里
-        var lastOutcome = MaintenanceService.LastOutcomeText();
-        if (lastOutcome.Contains("失败", StringComparison.Ordinal))
-            StatusText = $"上次定期维护未成功（{lastOutcome}），详见「体检与维护」页";
+        // 无人值守的定期维护失败或体检发现异常时，用户下次打开就能看到，而不是静默烂在日志里
+        var maintenanceNotice = MaintenanceService.LastOutcomeNotice();
+        if (maintenanceNotice.Length > 0) StatusText = maintenanceNotice;
         if (_saveSettings) { Diagnostics.Start(); Updater.StartAutomaticChecks(); }
     }
 

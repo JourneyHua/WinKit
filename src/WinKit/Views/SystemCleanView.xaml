@@ -64,7 +64,8 @@
                                 <Button Content="存储设置" Style="{StaticResource BtnSmall}" Margin="0,0,8,0"
                                         Command="{Binding OpenStorageSenseCommand}" />
                                 <Button Content="清理旧版 Windows 组件…" Style="{StaticResource BtnSmall}"
-                                        Command="{Binding RunDismCleanCommand}" />
+                                        Command="{Binding RunDismCleanCommand}"
+                                        ToolTip="{Binding DismCleanHint}" ToolTipService.ShowOnDisabled="True" />
                             </WrapPanel>
                             <WrapPanel Margin="0,8,0,0" Visibility="{Binding HasRecycleBinStatus, Converter={StaticResource BoolToVis}}">
                                 <TextBlock Text="{Binding RecycleBinSummary}" Style="{StaticResource Muted}" Margin="0,0,8,0"
@@ -239,8 +240,7 @@
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
-                            <!-- 三个按钮实测需要 258 -->
-                            <DataGridTemplateColumn Header="操作" Width="260" CanUserSort="False">
+                            <DataGridTemplateColumn Header="操作" Width="170" CanUserSort="False">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -249,12 +249,6 @@
                                                     CommandParameter="{Binding}" />
                                             <Button Content="复制路径" Style="{StaticResource BtnSmall}" Margin="0,0,6,0"
                                                     Command="{Binding DataContext.CopyLargeFilePathCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
-                                                    CommandParameter="{Binding}" />
-                                            <Button Content="自动回收已关闭" Style="{StaticResource BtnSmall}"
-                                                    ToolTip="{Binding DataContext.RecycleSafetyText, RelativeSource={RelativeSource AncestorType=DataGrid}}"
-                                                    ToolTipService.ShowOnDisabled="True"
-                                                    Foreground="{DynamicResource Brush.Danger}"
-                                                    Command="{Binding DataContext.RecycleLargeFileCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
                                                     CommandParameter="{Binding}" />
                                         </StackPanel>
                                     </DataTemplate>

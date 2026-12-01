@@ -71,8 +71,8 @@ public sealed class SystemCleanViewModel : ObservableObject, IModule
         ScanJunkCommand = new RelayCommand(() => Run(ScanJunkAsync), () => !IsBusy);
         CleanSelectedCommand = new RelayCommand(() => RunWrite(CleanSelectedAsync), () => !IsBusy && HasSelectedFiles);
         EmptyRecycleBinCommand = new RelayCommand(() => RunWrite(EmptyRecycleBinAsync), () => !IsBusy && HasRecycleBinItems);
-        RunDismCleanCommand = new RelayCommand(() => RunWrite(RunDismCleanAsync), () => !IsBusy);
-        OpenStorageSenseCommand = new RelayCommand(() => Native.OpenPath("ms-settings:storagesense"));
+        RunDismCleanCommand = new RelayCommand(() => RunWrite(RunDismCleanAsync), () => !IsBusy && CanRunDismClean);
+        OpenStorageSenseCommand = new RelayCommand(() => OpenPath("ms-settings:storagesense"));
         OpenTargetFolderCommand = new RelayCommand(p => OpenTargetFolder(p as CleanupTargetItem));
         ScanLargeFilesCommand = new RelayCommand(() => _ = ScanLargeFilesAsync(), () => !IsBusy && SelectedScope is not null);
         CancelLargeFilesCommand = new RelayCommand(CancelLargeFileScan, () => CanCancelLargeFileScan(null));
@@ -159,6 +159,10 @@ public sealed class SystemCleanViewModel : ObservableObject, IModule
     }
 
     public bool CanEditInputs => !IsBusy;
+    public bool CanRunDismClean => Native.IsElevated();
+    public string DismCleanHint => CanRunDismClean
+        ? "由 Windows 清理已被更新替代的旧版组件，WinKit 无法撤销。"
+        : "需要管理员权限；请先以管理员身份重新启动 WinKit。";
 
     public string JunkSummaryText
     {
@@ -314,9 +318,15 @@ public sealed class SystemCleanViewModel : ObservableObject, IModule
         _status(ok ? JunkActionText : "组件清理未完成。");
     }
 
-    private static void OpenTargetFolder(CleanupTargetItem? item)
+    private void OpenPath(string target)
     {
-        if (item is { HasDirectory: true }) Native.OpenPath(item.PrimaryPath);
+        if (!Native.OpenPath(target)) SetError($"无法打开：{target}");
+        else SetError(null);
+    }
+
+    private void OpenTargetFolder(CleanupTargetItem? item)
+    {
+        if (item is { HasDirectory: true }) OpenPath(item.PrimaryPath);
     }
 
     private Task ScanLargeFilesAsync()
@@ -428,8 +438,9 @@ public sealed class SystemCleanViewModel : ObservableObject, IModule
 
     private void OpenLargeFileFolder(LargeFileItem item)
     {
-        if (File.Exists(item.FilePath)) Native.RevealInExplorer(item.FilePath);
-        else SetError("文件已找不到，请重新扫描。");
+        if (!File.Exists(item.FilePath)) SetError("文件已找不到，请重新扫描。");
+        else if (!Native.RevealInExplorer(item.FilePath)) SetError($"无法打开文件位置：{item.FilePath}");
+        else SetError(null);
     }
 
     private void CopyLargeFilePath(LargeFileItem item)

@@ -6,7 +6,7 @@ using WinKit.Services;
 namespace WinKit.ViewModels;
 
 /// <summary>
-/// 系统还原点管理：列出、创建、删除、恢复，以及开关系统保护。
+/// 系统还原点管理：列出、创建、删除、恢复，以及打开 Windows 系统保护设置。
 /// 修改和恢复动作需要管理员权限，主程序普通权限启动后可按需提升；
 /// 且「恢复到某个还原点」会立刻重启机器，所以那一步必须用户二次确认。
 /// </summary>
@@ -44,10 +44,6 @@ public sealed class SystemRestoreViewModel : ObservableObject, IModule
         CreateCommand = new RelayCommand(() => _ = CreateAsync(), () => CanCreatePoint);
         DeleteCommand = new RelayCommand(p => _ = DeleteAsync(p as RestorePointItem), p => CanUsePoint(p as RestorePointItem));
         RestoreToCommand = new RelayCommand(p => _ = RestoreToAsync(p as RestorePointItem), p => CanUsePoint(p as RestorePointItem));
-        EnableProtectionCommand = new RelayCommand(() => _ = SetProtectionAsync(true),
-            () => !IsBusy && ProtectionStateKnown && !_protectionEnabled);
-        DisableProtectionCommand = new RelayCommand(() => _ = SetProtectionAsync(false),
-            () => !IsBusy && ProtectionStateKnown && _protectionEnabled);
         OpenSystemPropertiesCommand = new RelayCommand(OpenSystemProperties);
         CopyCommand = new RelayCommand(p => Copy(p as RestorePointItem));
     }
@@ -58,8 +54,6 @@ public sealed class SystemRestoreViewModel : ObservableObject, IModule
     public RelayCommand CreateCommand { get; }
     public RelayCommand DeleteCommand { get; }
     public RelayCommand RestoreToCommand { get; }
-    public RelayCommand EnableProtectionCommand { get; }
-    public RelayCommand DisableProtectionCommand { get; }
     public RelayCommand OpenSystemPropertiesCommand { get; }
     public RelayCommand CopyCommand { get; }
 
@@ -75,8 +69,6 @@ public sealed class SystemRestoreViewModel : ObservableObject, IModule
             CreateCommand.RaiseCanExecuteChanged();
             DeleteCommand.RaiseCanExecuteChanged();
             RestoreToCommand.RaiseCanExecuteChanged();
-            EnableProtectionCommand.RaiseCanExecuteChanged();
-            DisableProtectionCommand.RaiseCanExecuteChanged();
         }
     }
 
@@ -137,10 +129,10 @@ public sealed class SystemRestoreViewModel : ObservableObject, IModule
 
     public bool ShowEmptyState => !IsBusy && PointsStateKnown && Points.Count == 0;
 
-    /// <summary>新建还原点的说明文字，默认带时间戳，方便事后认出来。</summary>
+    /// <summary>保留用户输入；留空时在创建的那一刻生成默认说明。</summary>
     public string NewDescription
     {
-        get => string.IsNullOrWhiteSpace(_newDescription) ? $"WinKit 手动创建 {DateTime.Now:yyyy-MM-dd HH:mm}" : _newDescription;
+        get => _newDescription;
         set => Set(ref _newDescription, value);
     }
 
@@ -253,7 +245,8 @@ public sealed class SystemRestoreViewModel : ObservableObject, IModule
             return;
         }
 
-        var description = NewDescription.Trim();
+        var description = string.IsNullOrWhiteSpace(NewDescription)
+            ? $"WinKit 手动创建 {DateTime.Now:yyyy-MM-dd HH:mm}" : NewDescription.Trim();
         IsBusy = true;
 
         try
@@ -384,68 +377,15 @@ public sealed class SystemRestoreViewModel : ObservableObject, IModule
         }
     }
 
-    private async Task SetProtectionAsync(bool enable)
-    {
-        if (IsBusy) return;
-        if (!ProtectionStateKnown)
-        {
-            SetError("系统保护状态未知，请刷新或打开系统保护设置确认后再更改");
-            return;
-        }
-        if (_protectionEnabled == enable) return;
-        if (Native.RequireAdmin(enable ? "开启系统保护" : "关闭系统保护") is { } adminNeeded)
-        {
-            SetError(adminNeeded);
-            return;
-        }
-
-        if (!enable)
-        {
-            var confirm = MessageBox.Show(
-                "关闭系统保护会删除该驱动器上已有的全部还原点，并停止后续自动创建。\n\n确定关闭吗？",
-                "关闭系统保护",
-                MessageBoxButton.OKCancel,
-                MessageBoxImage.Warning, MessageBoxResult.Cancel);
-
-            if (confirm != MessageBoxResult.OK) return;
-        }
-
-        // 确认框期间可能已开始其他操作，真正写入前复查。
-        if (IsBusy) return;
-
-        IsBusy = true;
-        try
-        {
-            var (ok, message) = await RunGlobalWriteAsync(() => Task.Run(() => _service.SetProtection(enable)));
-
-            if (ok)
-            {
-                _status(message);
-                SetError("");
-            }
-            else
-            {
-                SetError(message);
-                _status(enable ? "开启系统保护失败" : "关闭系统保护失败");
-            }
-        }
-        catch (Exception ex)
-        {
-            SetError($"更改系统保护失败：{ex.Message}");
-            _status(ErrorText);
-        }
-        finally
-        {
-            IsBusy = false;
-        }
-
-        await RefreshAsync(preserveError: true);
-    }
-
     private void OpenSystemProperties()
     {
         if (!Native.OpenPath(@"SystemPropertiesProtection.exe"))
-            _status("打开系统保护设置失败：找不到 SystemPropertiesProtection.exe");
+            SetError("无法打开系统保护设置：SystemPropertiesProtection.exe");
+        else
+        {
+            SetError("");
+            _status("已打开系统保护设置");
+        }
     }
 
     private void Copy(RestorePointItem? point)

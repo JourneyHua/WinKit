@@ -38,11 +38,6 @@
                                     <Button Content="定位" Style="{StaticResource BtnSmall}" Margin="0,0,6,0"
                                             Command="{Binding DataContext.OpenFileFolderCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                             CommandParameter="{Binding}" />
-                                    <Button Content="自动回收已关闭" Style="{StaticResource BtnSmall}"
-                                            ToolTip="{Binding DataContext.RecycleSafetyText, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                            ToolTipService.ShowOnDisabled="True"
-                                            Command="{Binding DataContext.DeleteFileCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                            CommandParameter="{Binding}" />
                                 </StackPanel>
                             </Grid>
                         </Border>
@@ -86,7 +81,7 @@
                                 Command="{Binding SelectCommonRootsCommand}" />
                         <Button Content="添加文件夹" Style="{StaticResource BtnSmall}" Margin="0,0,8,0"
                                 Command="{Binding AddRootCommand}" />
-                        <Button Content="清空" Style="{StaticResource BtnSmall}" Margin="0,0,8,0"
+                        <Button Content="清空扫描范围" Style="{StaticResource BtnSmall}" Margin="0,0,8,0"
                                 Command="{Binding ClearRootsCommand}" />
                         <Button Content="开始扫描" Style="{StaticResource BtnPrimary}" Margin="0,0,8,0"
                                 Command="{Binding ScanCommand}" />
@@ -171,12 +166,6 @@
                                                    Style="{StaticResource Muted}" VerticalAlignment="Center"
                                                    Margin="10,0,0,0" />
                                     </StackPanel>
-                                    <Button Grid.Column="1" Content="自动回收已关闭"
-                                            ToolTip="{Binding DataContext.RecycleSafetyText, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                            ToolTipService.ShowOnDisabled="True"
-                                            Style="{StaticResource BtnDanger}"
-                                            Command="{Binding DataContext.DeleteGroupDuplicatesCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                            CommandParameter="{Binding}" />
                                 </Grid>
                             </Expander.Header>
                             <ContentControl Content="{Binding}">

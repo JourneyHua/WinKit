@@ -128,8 +128,6 @@ public sealed class MaintenanceService
     }
 
     // 关闭只暂停原任务；再次启用仍沿用用户在 Windows 中调整过的时间与设置。
-    public (bool Ok, string Message) Delete() => Disable();
-
     public (bool Ok, string Message) Disable() => RunExistingTaskAction((_, taskObject) =>
     {
         dynamic task = taskObject;
@@ -159,6 +157,8 @@ public sealed class MaintenanceService
                 using (var writer = System.Xml.XmlWriter.Create(file, settings)) doc.Save(writer);
                 file.Flush(flushToDisk: true);
             }
+
+            PruneTaskBackups(directory, path);
         }
         catch (Exception ex)
         {
@@ -167,6 +167,31 @@ public sealed class MaintenanceService
 
         disable();
         return (true, "已关闭每周维护。原时间安排已保留，再次启用即可恢复。");
+    }
+
+    private const int TaskBackupsToKeep = 5;
+
+    // 每次关闭都会新存一份备份；只留最近几份（含刚写的这份），旧的删掉，目录不再只增不减。
+    private static void PruneTaskBackups(string directory, string keepPath)
+    {
+        try
+        {
+            var keep = Path.GetFullPath(keepPath);
+            var stale = new DirectoryInfo(directory).GetFiles($"{TaskName}_*.xml")
+                .Where(file => !string.Equals(file.FullName, keep, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(file => file.LastWriteTimeUtc)
+                .ThenByDescending(file => file.Name, StringComparer.Ordinal)
+                .Skip(TaskBackupsToKeep - 1);
+            foreach (var file in stale)
+            {
+                try { file.Delete(); }
+                catch (Exception) { /* 删不掉就留到下次关闭时再清 */ }
+            }
+        }
+        catch (Exception)
+        {
+            // 清理旧备份失败不影响本次关闭
+        }
     }
 
     public (bool Ok, string Message) Enable() => RunExistingTaskAction((_, taskObject) =>
@@ -228,17 +253,36 @@ public sealed class MaintenanceService
         }
     }
 
-    /// <summary>追加一条维护日志（每次运行一个块，便于事后追）。</summary>
+    private const long LogRotateBytes = 512 * 1024;
+    private const int LogTailBytes = 64 * 1024;
+
+    /// <summary>追加一条维护日志（每次运行一个块，便于事后追）。超过 512 KB 先轮换成 scheduled.log.1。</summary>
     public static void AppendLog(string text)
     {
         try
         {
             Directory.CreateDirectory(LogDirectory);
+            RotateLogIfLarge();
             File.AppendAllText(LogPath, text + Environment.NewLine, new UTF8Encoding(true));
         }
         catch (Exception)
         {
             // 日志失败不影响维护本身
+        }
+    }
+
+    // 只保留一份旧日志；轮换失败（例如文件被占用）就继续追加，下次再试。
+    private static void RotateLogIfLarge()
+    {
+        try
+        {
+            var info = new FileInfo(LogPath);
+            if (info.Exists && info.Length >= LogRotateBytes)
+                File.Move(LogPath, LogPath + ".1", overwrite: true);
+        }
+        catch (Exception)
+        {
+            // 忽略
         }
     }
 
@@ -256,6 +300,7 @@ public sealed class MaintenanceService
     /// <summary>
     /// 无人值守入口（<c>WinKit.exe --maintain</c>）：安全清理 + 生成体检报告 + 写日志。
     /// 只做默认勾选的清理项，且不碰注册表；任何一步失败都记进日志并返回非零退出码。
+    /// 体检发现的异常项只记进日志和结论行（下次打开时单独提示），不算维护失败。
     /// </summary>
     public static int RunMaintenance()
     {
@@ -263,6 +308,7 @@ public sealed class MaintenanceService
         log.AppendLine($"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] 开始定期维护（PID {Environment.ProcessId}）");
 
         var failures = 0;
+        var healthIssues = 0;
 
         try
         {
@@ -301,7 +347,7 @@ public sealed class MaintenanceService
                 : $"  体检：暂不评分，{report.SummaryText}");
             log.AppendLine($"  报告：{baseName}.md");
 
-            if (report.BadCount > 0) failures++;
+            healthIssues = report.BadCount;
         }
         catch (Exception ex)
         {
@@ -309,21 +355,31 @@ public sealed class MaintenanceService
             log.AppendLine($"  [FAILED] 体检报告失败：{ex.Message}");
         }
 
-        log.AppendLine(failures == 0 ? "  结果：成功" : $"  结果：{failures} 项失败");
+        var outcome = failures == 0 ? "结果：成功" : $"结果：{failures} 项失败";
+        if (healthIssues > 0) outcome += $"，{HealthIssuesText}{healthIssues} 项异常";
+        log.AppendLine("  " + outcome);
         AppendLog(log.ToString());
 
         return failures == 0 ? 0 : 1;
     }
 
-    /// <summary>最近一次运行的结论行（形如「结果：成功」），用于界面提示。</summary>
+    private const string HealthIssuesText = "体检发现 ";
+
+    /// <summary>最近一次运行的结论行（形如「结果：成功」），用于界面提示。只读日志末尾，不整份读入。</summary>
     public static string LastOutcomeText()
     {
         try
         {
             if (!File.Exists(LogPath)) return "";
 
-            var lines = File.ReadAllLines(LogPath);
-            for (var i = lines.Length - 1; i >= 0; i--)
+            using var stream = new FileStream(LogPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var start = Math.Max(0, stream.Length - LogTailBytes);
+            stream.Seek(start, SeekOrigin.Begin);
+            using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: false);
+            var lines = reader.ReadToEnd().Split('\n');
+
+            // 从中间开始读时第一行可能被截断，不用它
+            for (var i = lines.Length - 1; i >= (start == 0 ? 0 : 1); i--)
             {
                 if (lines[i].TrimStart().StartsWith("结果：", StringComparison.Ordinal))
                     return lines[i].Trim();
@@ -335,5 +391,16 @@ public sealed class MaintenanceService
         }
 
         return "";
+    }
+
+    /// <summary>启动时要给的提示：上次维护失败，或体检发现异常项；都没有时返回空。</summary>
+    public static string LastOutcomeNotice()
+    {
+        var outcome = LastOutcomeText();
+        if (outcome.Contains("失败", StringComparison.Ordinal))
+            return $"上次定期维护未成功（{outcome}），详见「体检与维护」页";
+
+        var issues = outcome.IndexOf(HealthIssuesText, StringComparison.Ordinal);
+        return issues >= 0 ? $"上次定期维护已完成，但{outcome[issues..]}，详见「体检与维护」页" : "";
     }
 }

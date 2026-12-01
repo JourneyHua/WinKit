@@ -27,7 +27,7 @@ internal static class BusyUxFixture
         Add("duplicates", "DeleteGroupDuplicatesCommand DeleteFileCommand");
         Add("assoc", "CleanInvalidCommand");
         Add("report", "RegisterTaskCommand DeleteTaskCommand RunTaskNowCommand");
-        Add("restore", "CreateCommand DeleteCommand RestoreToCommand EnableProtectionCommand DisableProtectionCommand");
+        Add("restore", "CreateCommand DeleteCommand RestoreToCommand");
         Add("processes", "KillCommand KillTreeCommand");
         Add("env", "AddCommand EditCommand DeleteCommand ApplyPathCommand");
         Add("devtools", "RegisterTargetCommand RemoveTargetCommand RegisterPathCommand ExecuteCommand RestoreCommand");
@@ -41,7 +41,7 @@ internal static class BusyUxFixture
         AddOwner("nav.taskbar", nav.Taskbar, "UnpinCommand CollapseMissingCommand DeleteMissingRecordsCommand");
         var thisPc = (ThisPcViewModel)vm.NavItems.Single(item => item.Key == "thispc").ViewModel;
         check(MutationGuard.CanWrite(thisPc), "Callback-only This PC module receives a live host mutation policy");
-        check(cases.Count == 88, "Explicit mutation inventory covers all 88 commands across 23 owners including nested modules");
+        check(cases.Count == 86, "Explicit mutation inventory covers all 86 commands across 23 owners including nested modules");
 
         foreach (var item in cases)
         {

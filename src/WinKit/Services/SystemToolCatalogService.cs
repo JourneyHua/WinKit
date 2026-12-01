@@ -309,7 +309,7 @@ public sealed class SystemToolCatalogService
             {
                 var exe = ResolveExeFromCandidates(spec.ExeCandidates, pkg.Folder, appPaths, wingetLinksDir, search);
                 if (string.IsNullOrWhiteSpace(exe) && spec.Id == "nanazip")
-                    exe = FindInWindowsApps("NanaZip.exe") ?? pkg.Folder;
+                    exe = FindInWindowsApps("NanaZip.exe") ?? "";
                 if (string.IsNullOrWhiteSpace(exe) && spec.Id == "pcmanager")
                     exe = "ms-pcmanager:";
                 return (true, pkg.Version, exe, pkg.Folder);

@@ -88,7 +88,15 @@ internal static class ReportUxChecks
             File.WriteAllText(blocked, "fixture");
             var failed = ((bool Ok, string Message))method.Invoke(null, [(Func<string>)(() => xml), blocked, (Action)(() => writes++)])!;
             Require(!failed.Ok && writes == 1 && failed.Message.Contains("未更改"), "failed backup must leave scheduling untouched");
-            return Task.FromResult<object>(new { assertions = 4, savedBeforeDisable, disableCalls = writes, realTaskChanges = 0 });
+            for (var i = 0; i < 7; i++)
+            {
+                var retained = ((bool Ok, string Message))method.Invoke(null, [(Func<string>)(() => xml), backup, (Action)(() => writes++)])!;
+                Require(retained.Ok, "repeated disable keeps backing up successfully");
+            }
+            Require(Directory.GetFiles(backup, "*.xml").Length == 5, "task backups retain only the five most recent definitions");
+            Require(Directory.GetFiles(backup, "*.xml").All(file => File.ReadAllText(file).Contains("2027-01-06T14:37:00")),
+                "retention preserves the custom schedule in every retained backup");
+            return Task.FromResult<object>(new { assertions = 13, savedBeforeDisable, disableCalls = writes, retainedBackups = 5, realTaskChanges = 0 });
         }
         finally
         {

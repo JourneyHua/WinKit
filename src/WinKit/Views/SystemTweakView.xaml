@@ -131,7 +131,8 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
-                <ToggleButton Grid.Column="0" Content="仅看监听端口 (LISTENING)" Style="{StaticResource Chip}"
+                <ToggleButton Grid.Column="0" Content="仅看监听端口（含 UDP）" Style="{StaticResource Chip}"
+                              ToolTip="TCP 只显示 LISTENING 状态的端口；UDP 没有连接状态，已绑定的 UDP 端口都会显示"
                               Margin="0,0,10,0" VerticalAlignment="Center"
                               IsChecked="{Binding OnlyListeningPorts, Mode=TwoWay}" />
 

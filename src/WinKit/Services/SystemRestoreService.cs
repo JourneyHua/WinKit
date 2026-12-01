@@ -1,4 +1,3 @@
-using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 
@@ -11,13 +10,22 @@ public sealed class RestorePointItem
     public string CreatedAt { get; init; } = "";
     public int TypeCode { get; init; }
 
+    // 取值见 SrRestorePtApi.h 的 RESTOREPOINTTYPE；2–5、8、9 未实现，其余未知值原样标出。
     public string TypeText => TypeCode switch
     {
         0 => "应用安装",
         1 => "应用卸载",
+        6 => "还原前自动创建",
+        7 => "系统自动创建",
         10 => "驱动安装",
+        11 => "首次运行",
         12 => "设置修改",
         13 => "已取消",
+        14 => "备份恢复",
+        15 => "备份",
+        16 => "手动创建",
+        17 => "Windows 更新",
+        18 => "关键更新",
         _ => $"类型 {TypeCode}"
     };
 }
@@ -36,7 +44,6 @@ public sealed class RestoreStateSnapshot
     public int FrequencyMinutes { get; init; } = -1;
     public string VolumeRoot { get; init; } = "系统卷";
     public bool? VolumeProtectionEnabled { get; init; }
-    public string VolumeStatusReason => "公开读取接口未提供可靠的每卷保护状态，请打开系统保护设置核对";
     public string? Error
     {
         get
@@ -55,8 +62,8 @@ public sealed class RestoreStateSnapshot
 /// 系统还原点管理。
 ///
 /// 只用公开接口：创建走 <c>Checkpoint-Computer</c>、删除走 srclient 的 SRRemoveRestorePoint、
-/// 列出走 WMI 的 root\default:SystemRestore、开关系统保护走 Enable/Disable-ComputerRestore。
-/// 创建、删除和修改保护需要管理员权限；主程序以当前用户权限启动，相关动作按需提升。
+/// 列出走 WMI 的 root\default:SystemRestore。每卷保护状态读不到，开关系统保护交给 Windows 的系统保护设置。
+/// 创建、删除和恢复需要管理员权限；主程序以当前用户权限启动，相关动作按需提升。
 ///
 /// 两个必须说清的边界（README 也写了）：
 /// 1. 不能跨机器、不能只恢复单个文件；
@@ -216,32 +223,6 @@ public sealed class SystemRestoreService
         {
             return (false, $"删除还原点异常：{ex.Message}");
         }
-    }
-
-    /// <summary>开关系统保护。关闭会把该驱动器上的还原点一并清掉，所以调用方必须先确认。</summary>
-    public (bool Ok, string Message) SetProtection(bool enable)
-    {
-        var drive = Path.GetPathRoot(Environment.GetFolderPath(Environment.SpecialFolder.Windows)) ?? "C:\\";
-        var cmdlet = enable ? "Enable-ComputerRestore" : "Disable-ComputerRestore";
-
-        var script = $$"""
-            $ErrorActionPreference = 'Stop'
-            try {
-                {{cmdlet}} -Drive '{{drive}}'
-                'OK'
-            } catch {
-                'ERR ' + $_.Exception.Message
-            }
-            """;
-
-        var (_, output, err) = Run(script, TimeSpan.FromSeconds(120));
-        var text = (output ?? "").Trim();
-
-        if (text.StartsWith("OK", StringComparison.Ordinal))
-            return (true, enable ? $"已开启系统保护：{drive}" : $"已关闭系统保护：{drive}");
-
-        var detail = text.StartsWith("ERR ", StringComparison.Ordinal) ? text[4..] : (string.IsNullOrWhiteSpace(text) ? err : text);
-        return (false, string.IsNullOrWhiteSpace(detail) ? $"{cmdlet} 执行失败（没有返回信息）" : detail.Trim());
     }
 
     /// <summary>

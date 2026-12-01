@@ -191,9 +191,11 @@ public sealed class SystemTweakViewModel : ObservableObject, IModule
             item.ToggleRequested = null;
             item.IsOn = !isOn;
             item.ToggleRequested = OnTweakToggled;
+            SetError($"其他操作正在进行，「{item.Title}」未改动，请等待完成后重试。");
             return;
         }
-        if (Native.RequireAdmin("修改系统设置") is { } adminNeeded)
+        // 当前开关都只写当前用户 (HKCU)，不需要管理员；只有写到其它根键的项才要求提权。
+        if (item.Hive != HiveKind.CurrentUser && Native.RequireAdmin("修改系统设置") is { } adminNeeded)
         {
             // 开关已经被界面拨过去了，这里要拨回来，并且必须摘掉回调再写，否则会又触发一次
             item.ToggleRequested = null;
@@ -206,6 +208,7 @@ public sealed class SystemTweakViewModel : ObservableObject, IModule
         try
         {
             RunGlobalWrite(() => _service.SetTweak(item, isOn));
+            SetError("");
             _status($"{(isOn ? "已开启" : "已关闭")}：{item.Title}");
         }
         catch (Exception ex)
@@ -220,8 +223,13 @@ public sealed class SystemTweakViewModel : ObservableObject, IModule
     private void OpenTweakRegedit(TweakSwitchItem? item)
     {
         if (item is null) return;
-        if (Native.OpenInRegedit(item.RegistryPath))
-            _status($"已在注册表编辑器中定位：{item.ValueName}");
+        if (!Native.OpenInRegedit(item.RegistryPath))
+        {
+            SetError("无法打开注册表编辑器，请确认未取消授权且系统允许启动 regedit。");
+            return;
+        }
+        SetError("");
+        _status($"已在注册表编辑器中定位：{item.ValueName}");
     }
 
     private async Task LoadPortsAsync()
@@ -252,13 +260,15 @@ public sealed class SystemTweakViewModel : ObservableObject, IModule
         var kw = _portSearchText.Trim().ToLowerInvariant();
 
         var query = _allPorts
+            // UDP 没有连接状态，已绑定的 UDP 端口就是在监听，所以「仅看监听」同时保留 UDP。
             .Where(p => !_onlyListeningPorts || p.State == "LISTENING" || p.Protocol == "UDP")
             .Where(p => kw.Length == 0 || p.SearchBlob.Contains(kw));
 
         foreach (var item in query) Ports.Add(item);
 
         var listeningCount = _allPorts.Count(p => p.State == "LISTENING");
-        PortSummaryText = $"共捕获 {_allPorts.Count} 条端口记录（TCP LISTENING {listeningCount} 个）· 当前显示 {Ports.Count} 条";
+        var udpCount = _allPorts.Count(p => p.Protocol == "UDP");
+        PortSummaryText = $"共捕获 {_allPorts.Count} 条端口记录（TCP LISTENING {listeningCount} 个 · UDP {udpCount} 个）· 当前显示 {Ports.Count} 条";
     }
 
     private async Task KillPortProcessAsync(PortProcessItem? item)
@@ -295,11 +305,8 @@ public sealed class SystemTweakViewModel : ObservableObject, IModule
     private void OpenPortProcessFolder(PortProcessItem? item)
     {
         if (item is null || !item.HasExecutable) return;
-        try
-        {
-            Native.RevealInExplorer(item.ExecutablePath);
-        }
-        catch (Exception) { }
+        if (Native.RevealInExplorer(item.ExecutablePath)) SetError("");
+        else SetError($"无法打开文件位置：{item.ExecutablePath}");
     }
 
     private void CopyPortInfo(PortProcessItem? item)
@@ -309,9 +316,13 @@ public sealed class SystemTweakViewModel : ObservableObject, IModule
         try
         {
             Clipboard.SetText(text);
+            SetError("");
             _status($"已复制端口信息：{item.LocalPort}");
         }
-        catch (Exception) { }
+        catch (Exception ex)
+        {
+            SetError("复制失败：" + ex.Message);
+        }
     }
 
     private async Task RunNetRepairAsync(string title, string fileName, string args, string? confirmation = null)
@@ -368,7 +379,10 @@ public sealed class SystemTweakViewModel : ObservableObject, IModule
                 return;
             }
             SetError("");
-            _status($"已在记事本中打开：{hostsPath}");
+            // hosts 是系统文件：未提权的记事本只能查看，保存会被拒绝，打开时就说清楚。
+            _status(Native.IsElevated()
+                ? $"已在记事本中打开：{hostsPath}"
+                : $"已在记事本中打开：{hostsPath}。当前未以管理员身份运行，只能查看；要保存修改，请先点窗口顶部的「以管理员身份重新启动」。");
         }
         catch (Exception ex)
         {

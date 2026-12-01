@@ -3,7 +3,17 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              FontFamily="Microsoft YaHei UI, Segoe UI">
 
-    <Grid Margin="24,16,24,16">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <Border Grid.Row="0" Style="{StaticResource ErrorBar}" Margin="24,16,24,0"
+                Visibility="{Binding HasError, Converter={StaticResource BoolToVis}}">
+            <TextBlock Text="{Binding ErrorText}" Style="{StaticResource ErrorText}"
+                       AutomationProperties.LiveSetting="Polite" />
+        </Border>
+    <Grid Grid.Row="1" Margin="24,16,24,16">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -23,24 +33,31 @@
                 <TextBlock Text="{Binding FrequencyText}" Style="{StaticResource Muted}" Margin="0,2,0,0" />
             </StackPanel>
 
-            <TextBlock Grid.Column="1" Text="{Binding ErrorText}" Style="{StaticResource Muted}"
-                       Foreground="{DynamicResource Brush.Danger}" VerticalAlignment="Top"
-                       MaxWidth="360" TextWrapping="Wrap"
-                       Visibility="{Binding HasError, Converter={StaticResource BoolToVis}}" />
         </Grid>
 
         <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,8">
             <Button Content="刷新" Style="{StaticResource BtnPrimary}" Command="{Binding RefreshCommand}"
                     Margin="0,0,8,0" />
-            <TextBox Style="{StaticResource SearchBox}" Width="260" Margin="0,0,8,0"
-                     Text="{Binding NewDescription, UpdateSourceTrigger=PropertyChanged}"
-                     ToolTip="新还原点的说明文字，事后靠它认出这是哪一次改动" />
+            <Grid Width="260" Margin="0,0,8,0">
+                <TextBox Style="{StaticResource SearchBox}"
+                         Text="{Binding NewDescription, UpdateSourceTrigger=PropertyChanged}"
+                         ToolTip="新还原点说明；留空时使用创建时间生成默认说明" />
+                <TextBlock Text="还原点说明（留空时自动生成）" Margin="10,0" IsHitTestVisible="False"
+                           VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextMuted}">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding NewDescription}" Value="">
+                                    <Setter Property="Visibility" Value="Visible" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+            </Grid>
             <Button Content="创建还原点" Style="{StaticResource BtnBase}" Command="{Binding CreateCommand}"
                     Margin="0,0,8,0" />
-            <Button Content="开启系统保护" Style="{StaticResource BtnBase}" Command="{Binding EnableProtectionCommand}"
-                    Margin="0,0,8,0" />
-            <Button Content="关闭系统保护" Style="{StaticResource BtnBase}" Command="{Binding DisableProtectionCommand}"
-                    Foreground="{DynamicResource Brush.Danger}" Margin="0,0,8,0" />
             <Button Content="打开系统保护设置" Style="{StaticResource BtnBase}" Command="{Binding OpenSystemPropertiesCommand}" />
         </StackPanel>
 
@@ -124,5 +141,6 @@
                 </Border>
             </Grid>
         </Border>
+    </Grid>
     </Grid>
 </UserControl>

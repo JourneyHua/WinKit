@@ -485,7 +485,7 @@ public sealed class SystemCleanService
         var deleted = 0;
         var skipped = 0;
 
-        var dirs = new List<string>();
+        var dirs = new List<(string Path, DateTime CreatedUtc)>();
         var stack = new Stack<(string Path, int Depth)>();
         stack.Push((rootDir, 0));
 
@@ -495,7 +495,7 @@ public sealed class SystemCleanService
             try
             {
                 if (!CanTraverse(current, depth, cutoff)) continue;
-                dirs.Add(current);
+                dirs.Add((current, Directory.GetCreationTimeUtc(current)));
                 foreach (var file in Directory.EnumerateFiles(current, pattern))
                 {
                     try
@@ -539,10 +539,15 @@ public sealed class SystemCleanService
             {
                 try
                 {
-                    if (!CanTraverse(dirs[i], 1, cutoff)) continue;
+                    var (path, createdUtc) = dirs[i];
+                    var directory = new DirectoryInfo(path);
+                    // 进入目录前已核过创建和修改时间；删文件会刷新修改时间。只回收本轮进入过、
+                    // 创建时间仍一致的旧目录，避免误删被其它进程替换的新目录；不跟随链接。
+                    if ((directory.Attributes & FileAttributes.ReparsePoint) != 0
+                        || directory.CreationTimeUtc != createdUtc) continue;
 
-                    if (!Directory.EnumerateFileSystemEntries(dirs[i]).Any())
-                        Directory.Delete(dirs[i], false);
+                    if (!directory.EnumerateFileSystemInfos().Any())
+                        directory.Delete(recursive: false);
                 }
                 catch (Exception)
                 {

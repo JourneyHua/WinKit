@@ -191,15 +191,17 @@ internal static class SystemResultUxFixture
         var vm = (SystemRestoreViewModel)Activator.CreateInstance(typeof(SystemRestoreViewModel), BindingFlags.Instance | BindingFlags.NonPublic,
             binder: null, args: [new Action<string>(text => status = text), null, load], culture: null)!;
         check(!vm.ProtectionStateKnown && vm.ProtectionText.Contains("未知") && !vm.ShowEmptyState
-            && !vm.CreateCommand.CanExecute(null) && !vm.EnableProtectionCommand.CanExecute(null),
+            && !vm.CreateCommand.CanExecute(null),
             "Restore initial state is unknown and cannot authorize a system change");
+        vm.NewDescription = "fixture description";
+        vm.NewDescription = "";
+        check(vm.NewDescription.Length == 0, "Clearing restore description leaves the input empty until creation");
         Refresh(vm, false);
         check(vm.ErrorText.Contains("fixture read failed") && !vm.PointsStateKnown && !vm.ShowEmptyState,
             "Restore read failure stays distinct from disabled protection and a confirmed empty list");
         next = new RestoreStateSnapshot { Points = [point], FrequencyMinutes = 0 };
         Refresh(vm, false);
         check(!vm.ProtectionStateKnown && vm.PointsStateKnown && vm.CreateCommand.CanExecute(null)
-            && !vm.DisableProtectionCommand.CanExecute(null) && !vm.EnableProtectionCommand.CanExecute(null)
             && vm.DeleteCommand.CanExecute(point) && vm.RestoreToCommand.CanExecute(point),
             "Known points and unrestricted policy allow a Windows-validated create attempt without claiming volume state");
         vm.SetError("fixture create failure");
@@ -222,9 +224,8 @@ internal static class SystemResultUxFixture
             "An explicit disable policy blocks creation while independently read points remain usable");
         next = new RestoreStateSnapshot();
         Refresh(vm, false);
-        check(!vm.HasError && vm.ShowEmptyState && !vm.ProtectionStateKnown && vm.CreateCommand.CanExecute(null)
-            && !vm.EnableProtectionCommand.CanExecute(null) && !vm.DisableProtectionCommand.CanExecute(null),
-            "An empty list never claims per-volume state and unknown volume toggles remain unavailable");
+        check(!vm.HasError && vm.ShowEmptyState && !vm.ProtectionStateKnown && vm.CreateCommand.CanExecute(null),
+            "An empty list never claims per-volume state");
     }
 
 

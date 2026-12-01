@@ -18,7 +18,6 @@ public sealed class TweakSwitchItem : ObservableObject
     public int OnValue { get; init; }
     public int OffValue { get; init; }
     public bool DefaultIsOn { get; init; }
-    public bool RequiresExplorerRestart { get; init; }
 
     public bool IsOn
     {
@@ -282,15 +281,43 @@ public sealed class SystemTweakService
         return specs;
     }
 
+    // 开启前的原值记在 WinKit 自己的键里（与目标键记进同一条改动记录），关闭时原样还原，
+    // 而不是一律写成 OffValue：例如 SearchboxTaskbarMode 原本是 2（搜索框），关闭后不该变成 1（仅图标）。
+    private const string OriginalValuesKey = @"Software\WinKit\TweakOriginalValues";
+    private const string OriginalValueAbsent = "absent";
+
     public void SetTweak(TweakSwitchItem item, bool isOn)
     {
-        var targetVal = isOn ? item.OnValue : item.OffValue;
+        var path = RegPath.Of(item.Hive, item.SubKey);
+        var originals = RegPath.Hkcu(OriginalValuesKey);
         _journal.Record(
             $"{(isOn ? "开启" : "关闭")}系统调优：{item.Title}",
-            new[] { (item.Hive, item.SubKey) },
+            new[] { (item.Hive, item.SubKey), (HiveKind.CurrentUser, OriginalValuesKey) },
             () =>
             {
-                Reg.SetDword(RegPath.Of(item.Hive, item.SubKey), item.ValueName, targetVal);
+                if (isOn)
+                {
+                    var current = Reg.GetInt(path, item.ValueName);
+                    if (Reg.GetValue(path, item.ValueName) is null) Reg.SetString(originals, item.Id, OriginalValueAbsent);
+                    else if (current is { } original && original != item.OnValue && original != item.OffValue) Reg.SetDword(originals, item.Id, original);
+                    else Reg.DeleteValue(originals, item.Id);
+                    Reg.SetDword(path, item.ValueName, item.OnValue);
+                    return;
+                }
+
+                switch (Reg.GetValue(originals, item.Id))
+                {
+                    case string marker when marker == OriginalValueAbsent:
+                        Reg.DeleteValue(path, item.ValueName);
+                        break;
+                    case int original when original != item.OnValue:
+                        Reg.SetDword(path, item.ValueName, original);
+                        break;
+                    default:
+                        Reg.SetDword(path, item.ValueName, item.OffValue);
+                        break;
+                }
+                Reg.DeleteValue(originals, item.Id);
             });
         Native.NotifyAssociationsChanged();
     }

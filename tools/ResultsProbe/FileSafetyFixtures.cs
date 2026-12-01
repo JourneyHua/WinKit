@@ -6,7 +6,7 @@ using Microsoft.Win32.SafeHandles;
 using WinKit.Services;
 
 // Only creates new files, directories, hard links and one junction inside this run's GUID fixture.
-// No deletion, ACL changes, external processes, registry, recycle bin, or system restore operation.
+// Cleanup deletes only aged files/directories created by this fixture. No ACL changes, external processes, registry, recycle bin, or system restore operation.
 internal static class FileSafetyFixtures
 {
     internal static void Run(string root)
@@ -81,6 +81,37 @@ internal static class FileSafetyFixtures
         Check(!partial.Complete && partial.Count == 1 && partial.SkippedPaths.Single().Contains("最大扫描深度")
             && partialItem.SizeText.Contains("至少") && partialItem.ScanStatusText.Contains("跳过 1"),
             "Depth-limited cleanup reports the readable lower bound and the omitted path");
+
+        var cleanupRoot = Path.Combine(root, "cleanup-aged");
+        var oldParent = Path.Combine(cleanupRoot, "old-parent");
+        var oldLeaf = Path.Combine(oldParent, "old-leaf");
+        var recentParent = Path.Combine(cleanupRoot, "recent-parent");
+        var recentFileDir = Path.Combine(cleanupRoot, "recent-file");
+        Directory.CreateDirectory(oldLeaf);
+        Directory.CreateDirectory(recentParent);
+        Directory.CreateDirectory(recentFileDir);
+        var oldFile = Path.Combine(oldLeaf, "old.bin");
+        File.WriteAllText(oldFile, "aged cleanup fixture");
+        File.WriteAllText(Path.Combine(recentParent, "protected.bin"), "recent directory");
+        File.WriteAllText(Path.Combine(recentFileDir, "recent.bin"), "recent file");
+        var aged = DateTime.UtcNow.AddHours(-6);
+        File.SetCreationTimeUtc(oldFile, aged);
+        File.SetLastWriteTimeUtc(oldFile, aged);
+        foreach (var directory in new[] { oldLeaf, oldParent, recentFileDir })
+        {
+            Directory.SetCreationTimeUtc(directory, aged);
+            Directory.SetLastWriteTimeUtc(directory, aged);
+        }
+        var cleaned = new SystemCleanService().CleanTargetsAsync([new CleanupTargetItem { Paths = [cleanupRoot] }])
+            .GetAwaiter().GetResult();
+        Check(cleaned.DeletedFiles == 1 && !Directory.Exists(oldParent) && Directory.Exists(cleanupRoot),
+            "A single cleanup removes its newly emptied old nested directories while preserving the cache root");
+        Check(Directory.Exists(recentParent) && File.Exists(Path.Combine(recentParent, "protected.bin"))
+            && Directory.Exists(recentFileDir) && File.Exists(Path.Combine(recentFileDir, "recent.bin")),
+            "A recent directory and a recent file remain protected by the original traversal and file age gates");
+        Check(new RestorePointItem { TypeCode = 7 }.TypeText == "系统自动创建"
+            && new RestorePointItem { TypeCode = 6 }.TypeText == "还原前自动创建",
+            "System-created restore points have readable type labels");
 
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Physical-identity fixture requires Windows");
         var junction = Path.Combine(left, "linked");
