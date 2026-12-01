@@ -126,7 +126,6 @@ public sealed class ContextMenuService
             Clsid = clsid,
             IsDisabled = blocked,
             CanRename = false,
-            CanToggle = true,
             Note = blocked ? "已写入屏蔽列表" : "COM 扩展"
         };
     }
@@ -155,8 +154,6 @@ public sealed class ContextMenuService
                     CommandPath = file,
                     IsDisabled = false,
                     CanRename = false,
-                    CanToggle = true,
-                    CanDelete = true,
                     Note = "快捷方式文件"
                 });
             }
@@ -182,8 +179,6 @@ public sealed class ContextMenuService
                     CommandPath = file,
                     IsDisabled = true,
                     CanRename = false,
-                    CanToggle = true,
-                    CanDelete = true,
                     Note = "文件已移至 WinKit 备份目录"
                 });
             }
@@ -203,40 +198,73 @@ public sealed class ContextMenuService
             {
                 if (!ext.StartsWith('.')) continue;
 
-                var activePath = $@"Software\Classes\{ext}\ShellNew";
-                var disabledPath = activePath + ".WinKitDisabled";
-                var isActive = Reg.Exists(RegPath.Of(hive, activePath));
-                var isDisabled = Reg.Exists(RegPath.Of(hive, disabledPath));
-                if (!isActive && !isDisabled) continue;
-
-                var progId = Reg.GetString(RegPath.Of(hive, $@"Software\Classes\{ext}")) ?? "";
-                var friendly = string.IsNullOrWhiteSpace(progId)
-                    ? ""
-                    : ResolveShellName(RegPath.Of(hive, $@"Software\Classes\{progId}"), progId);
-
-                list.Add(new MenuEntry
+                // 每个扩展名只打开一次：默认值是 ProgID，子键名里找 ShellNew
+                string progId;
+                string[] extChildren;
+                using (var extKey = Reg.Open(RegPath.Of(hive, $@"Software\Classes\{ext}"), false))
                 {
-                    Id = $"{hive}:new:{ext}",
-                    DisplayName = string.IsNullOrWhiteSpace(friendly) ? $"{ext} 文件" : $"{friendly}（{ext}）",
-                    KeyName = ext,
-                    Kind = MenuEntryKind.ShellNew,
-                    Domain = MenuDomainKind.New,
-                    DomainTitle = "新建",
-                    HiveText = hive == HiveKind.CurrentUser ? "当前用户" : "所有用户",
-                    Publisher = string.IsNullOrWhiteSpace(progId) ? "未知" : progId,
-                    IsSystem = hive == HiveKind.LocalMachine,
-                    RegistryPath = RegPath.Of(hive, activePath).FullPath,
-                    CommandPath = "",
-                    IsDisabled = !isActive && isDisabled,
-                    CanRename = false,
-                    CanToggle = true,
-                    CanDelete = true,
-                    Note = "通过重命名注册表项实现禁用"
-                });
+                    if (extKey is null) continue;
+                    var raw = extKey.GetValue("");
+                    progId = raw as string ?? raw?.ToString() ?? "";
+                    extChildren = extKey.GetSubKeyNames();
+                }
+
+                // 同时识别扩展名直属和 ProgID 子键下的 ShellNew；不能只看默认 ProgID，
+                // 软件更新或切换默认应用后，原有 ProgID 的新建登记仍可能保留。
+                AddShellNewEntry(list, hive, ext, ext, extChildren, progId);
+                foreach (var child in extChildren)
+                {
+                    if (child.Equals("ShellNew", StringComparison.OrdinalIgnoreCase)
+                        || child.Equals("ShellNew" + ShellNewDisabledSuffix, StringComparison.OrdinalIgnoreCase)) continue;
+                    var owner = $@"{ext}\{child}";
+                    AddShellNewEntry(list, hive, ext, owner, Reg.SubKeyNames(RegPath.Of(hive, $@"Software\Classes\{owner}")), child);
+                }
             }
         }
 
         return list;
+    }
+
+    /// <param name="owner">ShellNew 的父键（相对 Software\Classes）：扩展名本身，或“扩展名\ProgID”。</param>
+    /// <param name="ownerChildren">父键下的子键名，用来判断 ShellNew 是启用还是被 WinKit 改名禁用。</param>
+    private static void AddShellNewEntry(List<MenuEntry> list, HiveKind hive, string ext, string owner,
+        IReadOnlyList<string> ownerChildren, string progId)
+    {
+        var isActive = ownerChildren.Contains("ShellNew", StringComparer.OrdinalIgnoreCase);
+        var isDisabled = ownerChildren.Contains("ShellNew" + ShellNewDisabledSuffix, StringComparer.OrdinalIgnoreCase);
+        if (!isActive && !isDisabled) return;
+
+        var friendly = string.IsNullOrWhiteSpace(progId)
+            ? ""
+            : ResolveShellName(RegPath.Of(hive, $@"Software\Classes\{progId}"), progId);
+        var (activePath, _) = ShellNewPaths(owner);
+
+        list.Add(new MenuEntry
+        {
+            Id = $"{hive}:new:{owner}",
+            DisplayName = string.IsNullOrWhiteSpace(friendly) ? $"{ext} 文件" : $"{friendly}（{ext}）",
+            KeyName = owner,
+            Kind = MenuEntryKind.ShellNew,
+            Domain = MenuDomainKind.New,
+            DomainTitle = "新建",
+            HiveText = hive == HiveKind.CurrentUser ? "当前用户" : "所有用户",
+            Publisher = string.IsNullOrWhiteSpace(progId) ? "未知" : progId,
+            IsSystem = hive == HiveKind.LocalMachine,
+            RegistryPath = RegPath.Of(hive, activePath).FullPath,
+            CommandPath = "",
+            IsDisabled = !isActive && isDisabled,
+            CanRename = false,
+            Note = "通过重命名注册表项实现禁用"
+        });
+    }
+
+    private const string ShellNewDisabledSuffix = ".WinKitDisabled";
+
+    /// <summary>ShellNew 条目的 KeyName 是 ShellNew 的父键；启用、禁用和删除都按它拼出两条路径。</summary>
+    private static (string Active, string Disabled) ShellNewPaths(string owner)
+    {
+        var active = $@"Software\Classes\{owner}\ShellNew";
+        return (active, active + ShellNewDisabledSuffix);
     }
 
     public void SetEnabled(MenuEntry entry, bool enabled)
@@ -333,9 +361,7 @@ public sealed class ContextMenuService
     private void ToggleShellNew(MenuEntry entry, bool enabled)
     {
         var (hive, _) = ParseId(entry.Id);
-        var ext = entry.KeyName;
-        var activePath = $@"Software\Classes\{ext}\ShellNew";
-        var disabledPath = activePath + ".WinKitDisabled";
+        var (activePath, disabledPath) = ShellNewPaths(entry.KeyName);
 
         var title = $"{(enabled ? "启用" : "禁用")}新建项：{entry.DisplayName}";
 
@@ -397,10 +423,9 @@ public sealed class ContextMenuService
                     new[] { entry.RegistryPath, activeFile, backupFile });
                 break;
             case MenuEntryKind.ShellNew:
-                // ShellNew 的 Id 是 "{hive}:new:{ext}"：ParseId 只用来取 hive，它给出的键路径（"new:.txt"）不存在，要按扩展名重拼
+                // ShellNew 的 Id 是 "{hive}:new:{父键}"：ParseId 只用来取 hive，它给出的键路径（"new:.txt"）不存在，要按 KeyName（父键）重拼
                 var (newHive, _) = ParseId(entry.Id);
-                var newActive = $@"Software\Classes\{entry.KeyName}\ShellNew";
-                var newDisabled = newActive + ".WinKitDisabled";
+                var (newActive, newDisabled) = ShellNewPaths(entry.KeyName);
                 _journal.Record($"删除新建项：{entry.DisplayName}", new[]
                 {
                     (newHive, newActive),

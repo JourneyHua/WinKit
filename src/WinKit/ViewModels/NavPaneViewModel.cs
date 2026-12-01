@@ -11,7 +11,7 @@ public sealed class NavPaneViewModel : ObservableObject, IModule, IModuleActivat
     private readonly NavPaneService _service;
     private readonly NavPinnedService _pinnedService;
     private readonly StubbornNodeService _stubbornService;
-    private readonly QuickAccessOrderStore _orderStore = new();
+    private readonly QuickAccessOrderStore _orderStore;
     private readonly Action<string> _status;
     private readonly Action<bool>? _setBusy;
     private string[]? _fixedSnapshot;
@@ -27,13 +27,14 @@ public sealed class NavPaneViewModel : ObservableObject, IModule, IModuleActivat
         List<PinnedFolderItem> Folders, List<NavToggleItem> Toggles, List<StubbornGroup> Stubborn);
     private string _subView = "navpane"; // navpane | taskbar
 
-    public NavPaneViewModel(ChangeJournal journal, Action<string> status, Action<bool>? setBusy = null)
+    public NavPaneViewModel(ChangeJournal journal, Action<string> status, Action<bool>? setBusy = null, string? orderFilePath = null)
     {
         _service = new NavPaneService(journal);
         _pinnedService = new NavPinnedService(journal);
         _stubbornService = new StubbornNodeService(journal);
         _status = status;
         _setBusy = setBusy;
+        _orderStore = new QuickAccessOrderStore(orderFilePath);
         _desiredOrder = _orderStore.Load();
 
         Pinned = new ObservableCollection<QuickAccessItem>();
@@ -54,7 +55,8 @@ public sealed class NavPaneViewModel : ObservableObject, IModule, IModuleActivat
         MoveDownCommand = new RelayCommand(p => Move((QuickAccessItem)p!, 1), p => CanMove(p as QuickAccessItem, 1));
         ApplyOrderCommand = new RelayCommand(() => _ = ApplyOrderAsync(), () => CanManagePins && HasOrderDraft);
         DiscardOrderCommand = new RelayCommand(DiscardOrder, () => CanManagePins && HasOrderDraft);
-        PurgeStubbornCommand = new RelayCommand(p => PurgeStubborn(p as StubbornGroup));
+        PurgeStubbornCommand = new RelayCommand(p => _ = PurgeStubbornAsync(p as StubbornGroup),
+            p => !IsLoading && p is StubbornGroup group && StubbornGroups.Contains(group));
         StopRebuilderCommand = new RelayCommand(p => _ = StopRebuilderAsync(p as StubbornGroup),
             p => !IsLoading && p is StubbornGroup group && StubbornGroups.Contains(group));
         CopyPinnedPathCommand = new RelayCommand(p => CopyPinnedPath(p as PinnedFolderItem));
@@ -252,8 +254,9 @@ public sealed class NavPaneViewModel : ObservableObject, IModule, IModuleActivat
             var snapshot = await ShellReadWorker.RunAsync(() =>
             {
                 var (items, error) = _service.LoadQuickAccess();
-                return new NavigationSnapshot(items, error, _pinnedService.Load(),
-                    _service.LoadToggles(), _stubbornService.Load());
+                var registrations = NavPinnedService.ReadPinnedRegistrations();
+                return new NavigationSnapshot(items, error, _pinnedService.Load(registrations),
+                    _service.LoadToggles(), _stubbornService.Load(registrations));
             });
             if (version != _dataVersion) { _refreshNeeded = true; return; }
             if (_isActive && ShowNavPane) ApplySnapshot(snapshot);
@@ -305,6 +308,14 @@ public sealed class NavPaneViewModel : ObservableObject, IModule, IModuleActivat
             item.ToggleRequested = OnPinnedFolderToggled;
             return;
         }
+        if (item.Hive == HiveKind.LocalMachine && Native.RequireAdmin("修改所有用户的导航栏节点") is { } adminNeeded)
+        {
+            item.ToggleRequested = null;
+            item.IsVisible = !visible;
+            item.ToggleRequested = OnPinnedFolderToggled;
+            LoadError = adminNeeded;
+            return;
+        }
         try
         {
             _pinnedService.SetVisible(item, visible);
@@ -317,7 +328,7 @@ public sealed class NavPaneViewModel : ObservableObject, IModule, IModuleActivat
             item.ToggleRequested = null;
             item.IsVisible = !visible;
             item.ToggleRequested = OnPinnedFolderToggled;
-            MessageBox.Show($"操作失败：{ex.Message}", "WinKit", MessageBoxButton.OK, MessageBoxImage.Warning);
+            LoadError = $"操作失败：{ex.Message}";
         }
     }
 
@@ -330,15 +341,6 @@ public sealed class NavPaneViewModel : ObservableObject, IModule, IModuleActivat
             item.ToggleRequested = OnToggleChanged;
             return;
         }
-        if (Native.RequireAdmin("修改导航栏项") is { } adminNeeded)
-        {
-            item.ToggleRequested = null;
-            item.IsOn = !value;
-            item.ToggleRequested = OnToggleChanged;
-            LoadError = adminNeeded;
-            return;
-        }
-
         try
         {
             _service.SetToggle(item, value);
@@ -350,7 +352,7 @@ public sealed class NavPaneViewModel : ObservableObject, IModule, IModuleActivat
             item.ToggleRequested = null;
             item.IsOn = !value;
             item.ToggleRequested = OnToggleChanged;
-            MessageBox.Show($"操作失败：{ex.Message}", "WinKit", MessageBoxButton.OK, MessageBoxImage.Warning);
+            LoadError = $"操作失败：{ex.Message}";
         }
     }
 
@@ -479,9 +481,9 @@ public sealed class NavPaneViewModel : ObservableObject, IModule, IModuleActivat
         _status(message.Replace('\n', ' '));
     }
 
-    private void PurgeStubborn(StubbornGroup? group)
+    private async Task PurgeStubbornAsync(StubbornGroup? group)
     {
-        if (group is null) return;
+        if (!MutationGuard.CanWrite(this) || IsLoading || group is null || !StubbornGroups.Contains(group)) return;
         if (group.Entries.Any(e => e.Hive == HiveKind.LocalMachine)
             && Native.RequireAdmin("彻底清理顽固节点") is { } adminNeeded)
         {
@@ -489,27 +491,34 @@ public sealed class NavPaneViewModel : ObservableObject, IModule, IModuleActivat
             return;
         }
 
-        var result = MessageBox.Show(
+        var result = MessageBox.Show(Application.Current.MainWindow,
             $"「{group.DisplayName}」一共注册了 {group.GuidCount} 个不同 GUID 的入口：\n" +
             string.Join("\n", group.Guids) + "\n\n" +
             "这类软件每次启动都会换一个新 GUID 重新注册，所以按单个 ID 关永远关不完。\n" +
             "将一次性删除全部这些注册项（含此电脑与导航栏两处），删除前会存快照。\n\n确定继续吗？",
             "彻底清理顽固节点", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
 
-        if (result != MessageBoxResult.OK) return;
+        if (result != MessageBoxResult.OK || !MutationGuard.CanWrite(this) || IsLoading || !StubbornGroups.Contains(group)) return;
 
+        IsLoading = true;
+        _setBusy?.Invoke(true);
+        LoadError = "";
+        _status($"正在清理「{group.DisplayName}」…");
         try
         {
-            _stubbornService.Purge(group);
-            _status($"已清理「{group.DisplayName}」的 {group.GuidCount} 个入口");
+            await Task.Run(() => _stubbornService.Purge(group));
+            _status($"已清理「{group.DisplayName}」的 {group.GuidCount} 个入口；若重启资源管理器后又出现，可结束重建进程后重试。可通过“撤销上一步”恢复。");
             Refresh();
-            MessageBox.Show(
-                "已清理。若重启资源管理器后又出现，说明软件仍在后台重建，请点「结束重建进程」后再清一次。",
-                "清理完成", MessageBoxButton.OK, MessageBoxImage.Information);
         }
         catch (Exception ex)
         {
-            MessageBox.Show($"清理失败：{ex.Message}", "WinKit", MessageBoxButton.OK, MessageBoxImage.Warning);
+            LoadError = $"清理失败：{ex.Message}";
+        }
+        finally
+        {
+            IsLoading = false;
+            _setBusy?.Invoke(false);
+            if (_isActive && ShowNavPane && _refreshNeeded) _ = RefreshNavigationAsync();
         }
     }
 

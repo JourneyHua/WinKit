@@ -105,7 +105,7 @@
                                  SelectedItem="{Binding SelectedNewDomain, Mode=TwoWay}">
                             <ListBox.ItemTemplate>
                                 <DataTemplate>
-                                    <Grid>
+                                    <Grid ToolTip="{Binding Description}">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="Auto" />
@@ -176,7 +176,10 @@
                                             <DataGridTemplateColumn.CellTemplate>
                                                 <DataTemplate>
                                                     <CheckBox Style="{StaticResource RowCheck}"
-                                                              IsChecked="{Binding IsBlockedOn, Mode=TwoWay}" />
+                                                              IsChecked="{Binding IsBlockedOn, Mode=TwoWay}"
+                                                              IsEnabled="{Binding CanToggleBlock}"
+                                                              ToolTip="{Binding BlockHint}"
+                                                              ToolTipService.ShowOnDisabled="True" />
                                                 </DataTemplate>
                                             </DataGridTemplateColumn.CellTemplate>
                                         </DataGridTemplateColumn>
@@ -233,7 +236,10 @@
                                                 <DataTemplate>
                                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                                         <Button Content="{Binding BlockToggleText}" Style="{StaticResource BtnSmall}"
+                                                                IsEnabled="{Binding CanToggleBlock}"
                                                                 Margin="0,0,6,0"
+                                                                ToolTip="{Binding BlockHint}"
+                                                                ToolTipService.ShowOnDisabled="True"
                                                                 Command="{Binding DataContext.ToggleBlockCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
                                                                 CommandParameter="{Binding}" />
                                                         <Button Content="复制路径" Style="{StaticResource BtnSmall}"
@@ -271,7 +277,7 @@
                              SelectedItem="{Binding SelectedDomain, Mode=TwoWay}">
                         <ListBox.ItemTemplate>
                             <DataTemplate>
-                                <Grid>
+                                <Grid ToolTip="{Binding Description}">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />

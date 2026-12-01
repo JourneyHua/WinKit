@@ -14,6 +14,17 @@ public sealed class NewMenuItem : ObservableObject
     public IReadOnlyList<string> Clsids { get; init; } = Array.Empty<string>();
     public bool CanBlock { get; init; } = true;
 
+    /// <summary>读不到包清单时不能屏蔽，但已屏蔽的项始终可以恢复。</summary>
+    public bool CanToggleBlock => CanBlock || IsBlocked;
+
+    /// <summary>屏蔽不可用的原因，挂在置灰的勾选框和按钮上；可用时为 null，不弹空提示。</summary>
+    public string? BlockHint => CanToggleBlock
+        ? null
+        : "读不到该软件的包清单，无法确认哪些 COM 类属于右键菜单，已禁用屏蔽以免误伤其它壳扩展";
+
+    /// <summary>Packages[0] 的 PackagedCom 登记所在的 hive（两边都有时取 HKLM），定位注册表时用。</summary>
+    public HiveKind Hive { get; init; } = HiveKind.LocalMachine;
+
     private string _note = "";
 
     public string Note
@@ -75,6 +86,8 @@ public sealed class NewMenuItem : ObservableObject
                 OnPropertyChanged(nameof(StatusText));
                 OnPropertyChanged(nameof(IsBlockedOn));
                 OnPropertyChanged(nameof(BlockToggleText));
+                OnPropertyChanged(nameof(CanToggleBlock));
+                OnPropertyChanged(nameof(BlockHint));
             }
         }
     }
@@ -137,16 +150,12 @@ public sealed class NewMenuService
     /// <summary>上一次 Load 时清单读取情况：(成功数, 尝试数)。</summary>
     public (int Found, int Total) LastManifestStats { get; private set; }
 
-    public static IReadOnlyList<string> BuiltInItems { get; } = new[]
-    {
-        "打开 / 打开方式", "剪切", "复制", "粘贴", "创建快捷方式", "删除", "重命名", "共享",
-        "发送到", "属性", "显示更多选项"
-    };
-
     public List<NewMenuItem> Load()
     {
         // 先按包归并所有 IExplorerCommand 的 CLSID
         var packages = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        // 记下每个包最先出现的 hive（先 HKLM 后 HKCU），定位注册表时用
+        var packageHives = new Dictionary<string, HiveKind>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var hive in new[] { HiveKind.LocalMachine, HiveKind.CurrentUser })
         {
@@ -159,6 +168,7 @@ public sealed class NewMenuService
                 var clsids = Reg.SubKeyNames(classRoot);
                 if (clsids.Count == 0) continue;
 
+                packageHives.TryAdd(package, hive);
                 if (!packages.TryGetValue(package, out var list))
                 {
                     list = new List<string>();
@@ -172,7 +182,7 @@ public sealed class NewMenuService
         }
 
         // 同一个软件可能有多个版本的包，按显示名合并成一行，并保留全部包名以免漏改
-        var merged = new Dictionary<string, (List<string> Packages, List<string> Clsids, string Location, ManifestScopeInfo Manifest, bool NameResolved)>(StringComparer.OrdinalIgnoreCase);
+        var merged = new Dictionary<string, (List<string> Packages, List<string> Clsids, string Location, ManifestScopeInfo Manifest, bool NameResolved, string Display)>(StringComparer.OrdinalIgnoreCase);
         var manifests = new Dictionary<string, ManifestScopeInfo>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var pair in packages)
@@ -214,7 +224,7 @@ public sealed class NewMenuService
 
             if (!merged.TryGetValue(mergeKey, out var entry))
             {
-                entry = (new List<string>(), new List<string>(), location, manifest, nameResolved);
+                entry = (new List<string>(), new List<string>(), location, manifest, nameResolved, display!);
                 merged[mergeKey] = entry;
             }
 
@@ -248,8 +258,8 @@ public sealed class NewMenuService
 
         foreach (var pair in merged)
         {
-            var display = pair.Key;
-            var (pkgList, clsids, location, manifest, nameResolved) = pair.Value;
+            // 名称未解析时合并键是包全名，界面上显示从包名提炼的短名，完整包名在悬停提示里
+            var (pkgList, clsids, location, manifest, nameResolved, display) = pair.Value;
             if (clsids.Count == 0 || pkgList.Count == 0) continue;
 
             var blockedCount = clsids.Count(ContextMenuService.IsBlocked);
@@ -275,6 +285,7 @@ public sealed class NewMenuService
             {
                 Package = string.Join(" / ", pkgList),
                 Packages = pkgList,
+                Hive = packageHives[pkgList[0]],
                 DisplayName = display,
                 ClassNames = DescribeClasses(clsids),
                 Location = location,
@@ -379,7 +390,8 @@ public sealed class NewMenuService
 
     public void SetBlocked(NewMenuItem item, bool blocked)
     {
-        if (!item.CanBlock)
+        // 恢复只是把这些 CLSID 移出屏蔽列表、把类登记改回原名，不会误伤其它扩展，所以只拦屏蔽
+        if (blocked && !item.CanBlock)
             throw new InvalidOperationException("该软件的包清单无法读取，无法确定哪些 COM 类属于右键菜单，已阻止屏蔽以避免误伤其它壳扩展。");
 
         var clsids = item.Clsids.ToList();
@@ -484,9 +496,6 @@ public sealed class NewMenuService
     }
 
     /// <summary>类登记是否还处于激活状态（改名走了就算停用）。</summary>
-    public static bool ClassKeyActive(string package, string clsid)
-        => ClassKeyActive(new[] { package }, clsid);
-
     public static bool ClassKeyActive(IReadOnlyList<string> packages, string clsid)
     {
         var leaf = "{" + NormalizeClsid(clsid) + "}";

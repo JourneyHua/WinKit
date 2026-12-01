@@ -29,35 +29,22 @@ public sealed class StubbornNodeService
     private const string NameSpaceHklm = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace";
     private const string NameSpaceHkcu = @"Software\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace";
 
-    private static readonly string[] PinValueNames =
-    {
-        "System.IsPinnedToNameSpaceTree",
-        "System.IsPinnedToNamespaceTree"
-    };
-
     private readonly ChangeJournal _journal;
 
     public StubbornNodeService(ChangeJournal journal) => _journal = journal;
 
-    public List<StubbornGroup> Load()
+    public List<StubbornGroup> Load() => Load(NavPinnedService.ReadPinnedRegistrations());
+
+    internal List<StubbornGroup> Load(IReadOnlyList<PinnedClsidRegistration> registrations)
     {
         var byName = new Dictionary<string, StubbornGroup>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var hive in new[] { HiveKind.LocalMachine, HiveKind.CurrentUser })
         {
-            foreach (var clsid in Reg.SubKeyNames(RegPath.Of(hive, @"Software\Classes\CLSID")))
+            foreach (var registration in registrations.Where(r => r.Hive == hive))
             {
-                if (!clsid.StartsWith('{')) continue;
-
+                var clsid = registration.Clsid;
                 var path = RegPath.Of(hive, $@"Software\Classes\CLSID\{clsid}");
-                using var key = Reg.Open(path, false);
-                if (key is null) continue;
-
-                var valueNames = key.GetValueNames();
-                var hasPin = PinValueNames.Any(n =>
-                    valueNames.Any(v => v.Equals(n, StringComparison.OrdinalIgnoreCase)));
-                if (!hasPin) continue;
-
                 var name = ContextMenuService.ResolveClsidName(clsid);
                 if (string.IsNullOrWhiteSpace(name)) continue;
 
@@ -206,7 +193,4 @@ public sealed class StubbornNodeService
         Native.NotifyAssociationsChanged();
     }
 
-    /// <summary>只结束扫描时已记录的实例；执行时不扩展到同目录中新出现的进程。</summary>
-    public int StopProcesses(StubbornGroup group)
-        => group.Processes.Distinct(StringComparer.OrdinalIgnoreCase).Count(label => StopProcess(group, label).Ok);
 }

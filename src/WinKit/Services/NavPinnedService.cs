@@ -34,6 +34,8 @@ public sealed class PinnedFolderItem : ObservableObject
     public string StatusText => IsVisible ? "显示中" : "已隐藏";
 }
 
+internal sealed record PinnedClsidRegistration(HiveKind Hive, string Clsid, string ValueName, bool IsPinned);
+
 /// <summary>
 /// 管理资源管理器左侧那些由软件钉上去的节点（iCloud Photos、WPS 云盘、应用宝文件管理等）。
 /// 原理：CLSID 上的 System.IsPinnedToNameSpaceTree = 1。改成 0 即从导航栏消失，改回 1 即恢复，不删任何键。
@@ -71,16 +73,15 @@ public sealed class NavPinnedService
 
     public NavPinnedService(ChangeJournal journal) => _journal = journal;
 
-    public List<PinnedFolderItem> Load()
+    // 两个导航服务共用这一轮的只读扫描：CLSID 列表和值名都只枚举一次。
+    internal static IReadOnlyList<PinnedClsidRegistration> ReadPinnedRegistrations()
     {
-        var result = new Dictionary<string, PinnedFolderItem>(StringComparer.OrdinalIgnoreCase);
-
+        var result = new List<PinnedClsidRegistration>();
         foreach (var hive in new[] { HiveKind.CurrentUser, HiveKind.LocalMachine })
         {
             foreach (var clsid in Reg.SubKeyNames(RegPath.Of(hive, @"Software\Classes\CLSID")))
             {
                 if (!clsid.StartsWith('{')) continue;
-                if (result.ContainsKey(clsid)) continue;
 
                 var path = RegPath.Of(hive, $@"Software\Classes\CLSID\{clsid}");
                 using var key = Reg.Open(path, false);
@@ -95,8 +96,22 @@ public sealed class NavPinnedService
                 var raw = key.GetValue(valueName);
                 var pinned = raw is int i && i != 0;
 
-                result[clsid] = BuildItem(hive, clsid, valueName, pinned);
+                result.Add(new PinnedClsidRegistration(hive, clsid, valueName, pinned));
             }
+        }
+        return result;
+    }
+
+    public List<PinnedFolderItem> Load() => Load(ReadPinnedRegistrations());
+
+    internal List<PinnedFolderItem> Load(IReadOnlyList<PinnedClsidRegistration> registrations)
+    {
+        var result = new Dictionary<string, PinnedFolderItem>(StringComparer.OrdinalIgnoreCase);
+        foreach (var registration in registrations)
+        {
+            if (result.ContainsKey(registration.Clsid)) continue;
+            result[registration.Clsid] = BuildItem(registration.Hive, registration.Clsid,
+                registration.ValueName, registration.IsPinned);
         }
 
         return result.Values

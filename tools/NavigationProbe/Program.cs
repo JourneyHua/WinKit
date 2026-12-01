@@ -19,7 +19,9 @@ internal static class Program
         {
             CheckShellSta();
             CheckTaskbarCache(new ChangeJournal(Path.Combine(root, "journal")));
-            CheckNavigationCache(new ChangeJournal(Path.Combine(root, "journal")));
+            var orderFile = Path.Combine(root, "order", "quickaccess-order.txt");
+            CheckOrderStore(orderFile);
+            CheckNavigationCache(new ChangeJournal(Path.Combine(root, "journal")), orderFile);
             CheckContextCache(new ChangeJournal(Path.Combine(root, "journal")));
             CheckManifestCache(Path.Combine(root, "manifests"));
             CheckProcessMatching();
@@ -82,9 +84,35 @@ internal static class Program
         vm.OnDeactivated();
     }
 
-    private static void CheckNavigationCache(ChangeJournal journal)
+    private static void CheckOrderStore(string path)
     {
-        var vm = new NavPaneViewModel(journal, _ => { });
+        var store = new QuickAccessOrderStore(path);
+        store.Save([@" C:\Fixture\First ", @"c:\fixture\first", "", @"C:\Fixture\Second"]);
+        Check(store.Load().SequenceEqual(new[] { @"C:\Fixture\First", @"C:\Fixture\Second" }),
+            "Order drafts must preserve order while trimming and deduplicating paths.");
+        store.Save([@"C:\Fixture\Second", @"C:\Fixture\First"]);
+        var expected = File.ReadAllBytes(path);
+        Check(!expected.Take(3).SequenceEqual(new byte[] { 0xEF, 0xBB, 0xBF })
+              && store.Load().SequenceEqual(new[] { @"C:\Fixture\Second", @"C:\Fixture\First" }),
+            "Replacing a draft must preserve its new order without a UTF-8 BOM.");
+        var failed = false;
+        using (var locked = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            try { store.Save([@"C:\Fixture\Replacement"]); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { failed = true; }
+        }
+        Check(failed && File.ReadAllBytes(path).SequenceEqual(expected),
+            "A failed replacement must report failure and leave the previous order intact.");
+        Check(Directory.GetFiles(Path.GetDirectoryName(path)!).Length == 1,
+            "Saving or failing to replace an order must not leave temporary draft files.");
+    }
+
+    private static void CheckNavigationCache(ChangeJournal journal, string orderFile)
+    {
+        var vm = new NavPaneViewModel(journal, _ => { }, orderFilePath: orderFile);
+        Check(Get<IReadOnlyList<string>>(vm, "_desiredOrder").SequenceEqual(
+                new[] { @"C:\Fixture\Second", @"C:\Fixture\First" }),
+            "Navigation must load only the injected order fixture.");
         vm.OnDeactivated();
         vm.Refresh();
         Check(!vm.IsLoading && Get<bool>(vm, "_refreshNeeded"), "Hidden navigation refresh must defer reading.");
@@ -98,6 +126,12 @@ internal static class Program
         vm.OnActivated();
         Check(vm.StubbornGroups.Count == 1 && ReferenceEquals(vm.StubbornGroups[0], group),
             "Navigation activation must commit only the pending snapshot.");
+        Check(vm.PurgeStubbornCommand.CanExecute(group)
+              && !vm.PurgeStubbornCommand.CanExecute(new StubbornGroup()),
+            "Only a group still in the displayed snapshot may be purged.");
+        Set(vm, "_isLoading", true);
+        Check(!vm.PurgeStubbornCommand.CanExecute(group), "A loading snapshot must disable purge.");
+        Set(vm, "_isLoading", false);
         for (var i = 0; i < 20; i++) { vm.SubView = "taskbar"; vm.SubView = "navpane"; }
         Check(!vm.IsLoading && !vm.Taskbar.IsLoading && ReferenceEquals(vm.StubbornGroups[0], group),
             "Switching navigation subviews must not rescan already loaded lists.");
@@ -110,6 +144,15 @@ internal static class Program
               && typeof(MenuEntry).Assembly == typeof(ChangeJournal).Assembly,
             "Context-menu fixtures must exercise the matching ViewModel and internal model from the supplied application assembly.");
         using var vm = new ContextMenuViewModel(journal, _ => { });
+        var unreadable = new NewMenuItem { CanBlock = false };
+        Check(!unreadable.CanToggleBlock && !vm.ToggleBlockCommand.CanExecute(unreadable)
+              && !string.IsNullOrWhiteSpace(unreadable.BlockHint),
+            "An unreadable manifest must disable blocking and explain why.");
+        unreadable.IsBlocked = true;
+        Check(unreadable.CanToggleBlock && vm.ToggleBlockCommand.CanExecute(unreadable),
+            "A blocked entry must remain restorable when its manifest becomes unreadable.");
+        new NewMenuService(journal).SetBlocked(unreadable, false); // Empty CLSID fixture never writes registry.
+        Check(true, "Restoring an unreadable empty fixture must not be rejected.");
         vm.OnDeactivated();
         vm.Refresh();
         Check(!vm.IsLoading && Get<bool>(vm, "_refreshNeeded"), "Hidden menu refresh must only invalidate.");

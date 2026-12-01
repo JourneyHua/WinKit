@@ -101,6 +101,7 @@
 
                                         <CheckBox Grid.Column="0" IsChecked="{Binding IsVisible, Mode=TwoWay}"
                                                   IsEnabled="{Binding CanToggle}"
+                                                  ToolTip="{Binding Note}" ToolTipService.ShowOnDisabled="True"
                                                   VerticalAlignment="Center" Margin="0,0,10,0"
                                                   Cursor="Hand" />
 

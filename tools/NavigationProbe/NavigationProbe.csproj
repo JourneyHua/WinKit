@@ -17,10 +17,14 @@
     <Compile Include="ProbeContracts.cs" />
     <Compile Include="..\..\src\WinKit\Core\ShellReadWorker.cs" Link="Core\ShellReadWorker.cs" />
     <Compile Include="..\..\src\WinKit\Services\AppxManifest.cs" Link="Services\AppxManifest.cs" />
+    <Compile Include="..\..\src\WinKit\Services\NavPinnedService.cs" Link="Services\NavPinnedService.cs" />
     <Compile Include="..\..\src\WinKit\Services\StubbornNodeService.cs" Link="Services\StubbornNodeService.cs" />
     <Compile Include="..\..\src\WinKit\Services\NavPaneService.cs" Link="Services\NavPaneService.cs" />
     <Compile Include="..\..\src\WinKit\ViewModels\NavPaneViewModel.cs" Link="ViewModels\NavPaneViewModel.cs" />
     <Compile Include="..\..\src\WinKit\ViewModels\TaskbarViewModel.cs" Link="ViewModels\TaskbarViewModel.cs" />
     <!-- ContextMenuViewModel and MenuEntry stay together in the supplied WinKit assembly. -->
   </ItemGroup>
+  <Target Name="RequireExistingWinKitAssembly" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(WinKitAssemblyPath)')" Text="Provide an existing WinKit.dll through -p:WinKitAssemblyPath=... . This probe never builds the main project." />
+  </Target>
 </Project>

@@ -14,7 +14,8 @@ public sealed class DomainNode : ObservableObject
 
     public MenuDomainKind Kind { get; init; }
     public string Title { get; init; } = "";
-    public string Description { get; init; } = "";
+    /// <summary>分组说明，显示为悬停提示；null 时不弹提示。</summary>
+    public string? Description { get; init; }
 
     public int Count
     {
@@ -93,7 +94,7 @@ public sealed class ContextMenuViewModel : ObservableObject, IModule, IModuleAct
         ShowNewMenuCommand = new RelayCommand(() => ShowNewMenu = true);
         ShowClassicMenuCommand = new RelayCommand(() => ShowNewMenu = false);
         UninstallCommand = new RelayCommand(p => Uninstall(p as NewMenuItem), p => p is NewMenuItem && !IsLoading);
-        ToggleBlockCommand = new RelayCommand(p => ToggleBlock(p as NewMenuItem), p => p is NewMenuItem && !IsLoading);
+        ToggleBlockCommand = new RelayCommand(p => ToggleBlock(p as NewMenuItem), p => p is NewMenuItem { CanToggleBlock: true } && !IsLoading);
 
         _selectedDomain = Domains.FirstOrDefault();
     }
@@ -445,7 +446,7 @@ public sealed class ContextMenuViewModel : ObservableObject, IModule, IModuleAct
                 },
                 Description = kind == MenuDomainKind.Drive
                     ? "含声明 Drive 的项，以及被驱动器继承的文件夹作用域项"
-                    : "",
+                    : null,
                 Count = count
             });
         }
@@ -457,6 +458,7 @@ public sealed class ContextMenuViewModel : ObservableObject, IModule, IModuleAct
             {
                 Kind = MenuDomainKind.Unknown,
                 Title = "作用域未确认",
+                Description = "读不到包清单或清单没有声明作用域，无法确认这些菜单项出现在哪里",
                 Count = unknown
             });
         }
@@ -517,14 +519,27 @@ public sealed class ContextMenuViewModel : ObservableObject, IModule, IModuleAct
         {
             _newService.SetBlocked(item, target);
             NoteDataChanged();
-            _status(target ? $"已屏蔽：{item.DisplayName}（重启资源管理器后生效）" : $"已恢复：{item.DisplayName}");
+            _status(BlockDoneText(item, target));
             ApplyNewMenuFilter();
         }
         catch (Exception ex)
         {
-            SetError($"屏蔽或恢复菜单项失败：{ex.Message}");
+            SetError(BlockFailedText(item, target, ex));
         }
     }
+
+    // 勾选框和行内按钮是同一个操作的两个入口，成功和失败的反馈共用这两条文案
+    private static string BlockDoneText(NewMenuItem item, bool blocked)
+    {
+        if (!blocked) return $"已恢复：{item.DisplayName}（重启资源管理器后生效）";
+
+        return item.DeepBlocked
+            ? $"已屏蔽：{item.DisplayName}（重启资源管理器后生效）"
+            : $"已屏蔽：{item.DisplayName}（重启资源管理器后生效）；包内类登记未能停用，菜单项可能仍会显示";
+    }
+
+    private static string BlockFailedText(NewMenuItem item, bool blocked, Exception ex)
+        => $"{(blocked ? "屏蔽" : "恢复")}「{item.DisplayName}」失败：{ex.Message}";
 
     private async void Uninstall(NewMenuItem? item)
     {
@@ -778,6 +793,17 @@ public sealed class ContextMenuViewModel : ObservableObject, IModule, IModuleAct
         return false;
     }
 
+    /// <summary>
+    /// 这次改动是否要写 HKLM（需要管理员）。COM 扩展的启用 / 禁用总会改 HKLM 的屏蔽列表；
+    /// 「发送到」只动用户文件夹；其余按条目所在的 hive 判断，当前用户的条目不要求管理员。
+    /// </summary>
+    private static bool WritesMachineScope(MenuEntry entry, bool toggling) => entry.Kind switch
+    {
+        MenuEntryKind.SendToItem => false,
+        MenuEntryKind.Handler when toggling => true,
+        _ => ContextMenuService.ParseId(entry.Id).Hive == HiveKind.LocalMachine
+    };
+
     private void OnToggleEntry(MenuEntry entry, bool enabled)
     {
         if (!EnsureCanMutate())
@@ -785,7 +811,7 @@ public sealed class ContextMenuViewModel : ObservableObject, IModule, IModuleAct
             Rollback(entry, enabled);
             return;
         }
-        if (Native.RequireAdmin("修改右键菜单") is { } adminNeeded)
+        if (WritesMachineScope(entry, toggling: true) && Native.RequireAdmin("修改所有用户的右键菜单") is { } adminNeeded)
         {
             SetError(RollbackFailure(entry, enabled, adminNeeded));
             return;
@@ -824,12 +850,12 @@ public sealed class ContextMenuViewModel : ObservableObject, IModule, IModuleAct
             _newService.SetBlocked(item, blocked);
             NoteDataChanged();
             ApplyNewMenuFilter();
-            _status($"{(blocked ? "已屏蔽" : "已恢复")}：{item.DisplayName}");
+            _status(BlockDoneText(item, blocked));
         }
         catch (Exception ex)
         {
             Rollback(item, blocked);
-            SetError($"{(blocked ? "屏蔽" : "恢复")}「{item.DisplayName}」失败：{ex.Message}");
+            SetError(BlockFailedText(item, blocked, ex));
         }
     }
 
@@ -863,13 +889,12 @@ public sealed class ContextMenuViewModel : ObservableObject, IModule, IModuleAct
 
     private void Delete(MenuEntry? entry)
     {
-        if (!EnsureCanMutate()) return;
-        if (Native.RequireAdmin("删除菜单项") is { } adminNeeded)
+        if (!EnsureCanMutate() || entry is null) return;
+        if (WritesMachineScope(entry, toggling: false) && Native.RequireAdmin("删除所有用户的右键菜单项") is { } adminNeeded)
         {
             SetError(adminNeeded);
             return;
         }
-        if (entry is null) return;
 
         var result = MessageBox.Show(
             $"将删除菜单项“{entry.DisplayName}”。\n\n删除前会自动保存快照，可通过“撤销上一步”恢复。\n\n{entry.RegistryPath}",
@@ -900,6 +925,11 @@ public sealed class ContextMenuViewModel : ObservableObject, IModule, IModuleAct
     private void Rename(MenuEntry? entry)
     {
         if (entry is null || !entry.CanRename || !EnsureCanMutate()) return;
+        if (WritesMachineScope(entry, toggling: false) && Native.RequireAdmin("重命名所有用户的右键菜单项") is { } adminNeeded)
+        {
+            SetError(adminNeeded);
+            return;
+        }
 
         var name = InputDialog.Prompt(Application.Current.MainWindow, "重命名菜单项",
             $"为“{entry.DisplayName}”设置显示名称\n（只改显示名，不改功能）", entry.DisplayName);
@@ -914,8 +944,8 @@ public sealed class ContextMenuViewModel : ObservableObject, IModule, IModuleAct
                 Kind = entry.Kind, Domain = entry.Domain, DomainTitle = entry.DomainTitle,
                 HiveText = entry.HiveText, Publisher = entry.Publisher, IsSystem = entry.IsSystem,
                 RegistryPath = entry.RegistryPath, CommandPath = entry.CommandPath, Clsid = entry.Clsid,
-                Note = entry.Note, CanToggle = entry.CanToggle, CanDelete = entry.CanDelete,
-                CanRename = entry.CanRename, IsDisabled = entry.IsDisabled, ToggleRequested = OnToggleEntry
+                Note = entry.Note, CanRename = entry.CanRename, IsDisabled = entry.IsDisabled,
+                ToggleRequested = OnToggleEntry
             };
             _service.Rename(entry, name.Trim());
             NoteDataChanged();
@@ -980,7 +1010,7 @@ public sealed class ContextMenuViewModel : ObservableObject, IModule, IModuleAct
         {
             MenuEntry entry when entry.RegistryPath.StartsWith("HKEY_", StringComparison.OrdinalIgnoreCase) => entry.RegistryPath,
             NewMenuItem item when item.Packages.Count > 0 =>
-                $@"HKEY_LOCAL_MACHINE\SOFTWARE\Classes\PackagedCom\Package\{item.Packages[0]}",
+                RegPath.Of(item.Hive, $@"Software\Classes\PackagedCom\Package\{item.Packages[0]}").FullPath,
             _ => null
         };
 

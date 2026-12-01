@@ -65,6 +65,22 @@ public sealed class QuickAccessOrderStore
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        File.WriteAllLines(_filePath, lines, new UTF8Encoding(false));
+        var tempPath = _filePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                using (var writer = new StreamWriter(stream, new UTF8Encoding(false), leaveOpen: true))
+                    foreach (var line in lines) writer.WriteLine(line);
+                stream.Flush(flushToDisk: true);
+            }
+            File.Move(tempPath, _filePath, overwrite: true);
+        }
+        finally
+        {
+            try { File.Delete(tempPath); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
     }
 }
