@@ -24,6 +24,8 @@
     <Compile Include="..\..\src\WinKit\Services\NetworkDiagnosticService.cs" Link="Services/NetworkDiagnosticService.cs" />
     <Compile Include="..\..\src\WinKit\Services\EventLogService.cs" Link="Services/EventLogService.cs" />
     <Compile Include="..\..\src\WinKit\Services\WindowsUpdateService.cs" Link="Services/WindowsUpdateService.cs" />
+    <Compile Include="..\..\src\WinKit\Services\StartupServiceManager.cs" Link="Services/StartupServiceManager.cs" />
+    <Compile Include="..\..\src\WinKit\Services\PublisherSignatureVerifier.cs" Link="Services/PublisherSignatureVerifier.cs" />
     <Compile Include="..\..\src\WinKit\ViewModels\WindowsUpdateViewModel.cs" Link="ViewModels/WindowsUpdateViewModel.cs" />
     <Compile Include="..\..\src\WinKit\ViewModels\NetworkViewModel.cs" Link="ViewModels/NetworkViewModel.cs" />
     <Compile Include="..\..\src\WinKit\ViewModels\OverviewViewModel.cs" Link="ViewModels/OverviewViewModel.cs" />

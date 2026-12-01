@@ -92,39 +92,40 @@ public sealed class VolumeHealthItem
 /// </summary>
 public sealed class DiskHealthService
 {
-    // Windows PowerShell 5.1 写重定向输出默认用 OEM 代码页（中文系统为 936），而 RunProcessAsync 按 UTF-8 解码；脚本先切成无 BOM 的 UTF-8。
-    private const string Script = """
-        try { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) } catch { }
-        $ErrorActionPreference = 'SilentlyContinue'
-        $devices = @(Get-CimInstance -ClassName Win32_DiskDrive | ForEach-Object {
-            [pscustomobject]@{ serial = [string]$_.SerialNumber; pnp = [string]$_.PNPDeviceID }
-        })
-        $disks = @(Get-PhysicalDisk | ForEach-Object {
-            $r = $_ | Get-StorageReliabilityCounter
-            [pscustomobject]@{
-                name = [string]$_.FriendlyName
-                media = [string]$_.MediaType
-                health = [string]$_.HealthStatus
-                size = [long]$_.Size
-                serial = [string]$_.SerialNumber
-                temp = if ($r -and $null -ne $r.Temperature) { [int]$r.Temperature } else { $null }
-                wear = if ($r -and $null -ne $r.Wear) { [int]$r.Wear } else { $null }
-                hours = if ($r -and $null -ne $r.PowerOnHours) { [long]$r.PowerOnHours } else { $null }
-                readErr = if ($r -and $null -ne $r.ReadErrorsTotal) { [long]$r.ReadErrorsTotal } else { $null }
-                writeErr = if ($r -and $null -ne $r.WriteErrorsTotal) { [long]$r.WriteErrorsTotal } else { $null }
-            }
-        })
-        $smart = @(Get-CimInstance -Namespace root/wmi -ClassName MSStorageDriver_FailurePredictStatus |
-            ForEach-Object { [pscustomobject]@{ instance = [string]$_.InstanceName; predict = if ($null -ne $_.PredictFailure) { [bool]$_.PredictFailure } else { $null } } })
-        [pscustomobject]@{ disks = $disks; devices = $devices; smart = $smart } | ConvertTo-Json -Depth 5 -Compress
-        """;
-
-    public (List<DiskHealthItem> Disks, List<VolumeHealthItem> Volumes, string? Error) Load()
+    public async Task<(List<DiskHealthItem> Disks, List<VolumeHealthItem> Volumes, string? Error)> LoadAsync()
     {
         var disks = new List<DiskHealthItem>();
-        var volumes = new List<VolumeHealthItem>();
+        var volumes = await Task.Run(ReadVolumes).ConfigureAwait(false);
         string? error = null;
 
+        try
+        {
+            var (code, output, err) = await SmartQueryService.Shared.ReadAsync().ConfigureAwait(false);
+
+            if (string.IsNullOrWhiteSpace(output))
+            {
+                error = string.IsNullOrWhiteSpace(err)
+                    ? "读取磁盘健康失败（PowerShell 无输出）"
+                    : err.Trim();
+                return (disks, volumes, error);
+            }
+
+            if (code != 0 || !string.IsNullOrWhiteSpace(err))
+                error = string.IsNullOrWhiteSpace(err) ? $"读取磁盘健康未完成（退出码 {code}）" : err.Trim();
+            disks.AddRange(ParseDisks(output));
+            if (disks.Count == 0) error ??= "未能读取物理磁盘健康信息；请刷新重试，必要时使用厂商工具核实。";
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+
+        return (disks, volumes, error);
+    }
+
+    private static List<VolumeHealthItem> ReadVolumes()
+    {
+        var volumes = new List<VolumeHealthItem>();
         // 卷占用不需要管理员，先取，保证至少有一部分信息
         foreach (var drive in DriveInfo.GetDrives())
         {
@@ -138,7 +139,7 @@ public sealed class DiskHealthService
                     Name = drive.Name.TrimEnd('\\'),
                     Label = string.IsNullOrWhiteSpace(drive.VolumeLabel) ? "本地磁盘" : drive.VolumeLabel,
                     Total = drive.TotalSize,
-                    Free = drive.AvailableFreeSpace
+                    Free = drive.TotalFreeSpace
                 });
             }
             catch (Exception)
@@ -146,35 +147,7 @@ public sealed class DiskHealthService
                 // 单个卷读不到就跳过
             }
         }
-
-        try
-        {
-            var escaped = Script.Replace("\"", "\\\"");
-            var args = $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"{escaped}\"";
-            var (code, output, err) = AppManagerService
-                .RunProcessAsync("powershell.exe", args, TimeSpan.FromSeconds(40))
-                .GetAwaiter()
-                .GetResult();
-
-            if (string.IsNullOrWhiteSpace(output))
-            {
-                error = string.IsNullOrWhiteSpace(err)
-                    ? "读取磁盘健康失败（PowerShell 无输出）"
-                    : err.Trim();
-                return (disks, volumes, error);
-            }
-
-            if (code != 0)
-                error = string.IsNullOrWhiteSpace(err) ? $"读取磁盘健康未完成（退出码 {code}）" : err.Trim();
-            disks.AddRange(ParseDisks(output));
-            if (disks.Count == 0) error ??= "未能读取物理磁盘健康信息；请刷新重试，必要时使用厂商工具核实。";
-        }
-        catch (Exception ex)
-        {
-            error = ex.Message;
-        }
-
-        return (disks, volumes, error);
+        return volumes;
     }
 
     // 解析与身份匹配可脱离真实硬件进行回归；绝不按数组位置或设备编号猜测。
@@ -203,7 +176,8 @@ public sealed class DiskHealthService
                 if (pnp.Length > 0 && devices.Count(d => SameIdentity(ReadString(d, "pnp"), pnp)) == 1)
                 {
                     identity = pnp;
-                    var matches = smart.Where(d => SameIdentity(SmartDeviceIdentity(ReadString(d, "instance")), pnp)).ToList();
+                    var instance = SmartQueryService.MatchInstance(pnp, smart.Select(d => ReadString(d, "instance")));
+                    var matches = smart.Where(d => instance is not null && SameIdentity(ReadString(d, "instance"), instance)).ToList();
                     // 重复、矛盾或格式不明的记录均保持未知，不自行挑选一条。
                     if (matches.Count == 1 && matches[0].TryGetProperty("predict", out var value) &&
                         value.ValueKind is JsonValueKind.True or JsonValueKind.False)
@@ -233,15 +207,6 @@ public sealed class DiskHealthService
     private static bool SameIdentity(string a, string b) => !string.IsNullOrWhiteSpace(a) &&
         !string.IsNullOrWhiteSpace(b) && a.Trim().Equals(b.Trim(), StringComparison.OrdinalIgnoreCase);
 
-    private static string SmartDeviceIdentity(string instance)
-    {
-        // WMI 在完整 PNPDeviceID 后附加实例后缀“_0”；仅移除此末尾数字后缀。
-        var value = instance.Trim();
-        var suffix = value.LastIndexOf('_');
-        return suffix > 0 && value[(suffix + 1)..].Length > 0 && value[(suffix + 1)..].All(char.IsAsciiDigit)
-            ? value[..suffix] : value;
-    }
-
     private static string ReadString(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : "";
 
@@ -268,7 +233,7 @@ public sealed class DiskHealthService
 
         var parts = new List<string>();
 
-        parts.Add(disks.Count == 0 ? "未能读取 SMART 信息" : $"{disks.Count} 块物理磁盘");
+        parts.Add(disks.Count == 0 ? "未能读取物理磁盘" : $"{disks.Count} 块物理磁盘");
         if (bad > 0) parts.Add($"{bad} 块异常");
         if (warn > 0) parts.Add($"{warn} 块需注意");
         if (unknown > 0) parts.Add($"{unknown} 块 SMART 未知（不能确认健康）");

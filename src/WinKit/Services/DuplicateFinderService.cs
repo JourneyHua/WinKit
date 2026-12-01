@@ -13,9 +13,7 @@ public sealed class DuplicateFile
     public DateTime Modified { get; init; }
     public string? PhysicalIdentity { get; init; }
     public uint? HardLinkCount { get; init; }
-    public string SizeText => ThisPcService.FormatSize(Size);
     public string ModifiedText => Modified == default ? "" : Modified.ToString("yyyy-MM-dd HH:mm");
-    public string Folder => Path.GetDirectoryName(FullPath) ?? "";
 }
 
 public sealed class DuplicateGroup : ObservableObject
@@ -44,6 +42,12 @@ public sealed class DuplicateGroup : ObservableObject
     public string CountText => $"{Files.Count} 份";
 }
 
+public sealed record DuplicateScanResult(List<DuplicateGroup> Groups, string? Error, string? Warning,
+    int ScannedFiles, int SkippedItems, int FailedItems)
+{
+    public string CoverageText => $"已扫描 {ScannedFiles} 个文件 · 跳过 {SkippedItems} 项 · 未能读取 {FailedItems} 项";
+}
+
 public sealed record DuplicateCleanupResult(IReadOnlyList<string> MovedPaths, IReadOnlyList<string> Failures)
 {
     public bool Ok => MovedPaths.Count > 0 && Failures.Count == 0;
@@ -60,25 +64,35 @@ public sealed class DuplicateFinderService
 {
     private const int HeadBytes = 64 * 1024;
 
-    public (List<DuplicateGroup> Groups, string? Error) Find(
+    public DuplicateScanResult Find(
         IEnumerable<string> roots,
-        long minSize = 1024,
+        long minSize = 1024 * 1024,
         bool includeHidden = false,
         Action<string>? progress = null,
         CancellationToken token = default)
     {
         var groups = new List<DuplicateGroup>();
         var identityUnavailable = 0;
+        var coverage = new ScanCoverage();
+        DuplicateScanResult Result(string? error = null)
+        {
+            var warnings = new List<string>();
+            if (coverage.Skipped > 0) warnings.Add("隐藏/系统项或链接已跳过，未扫描其内部内容");
+            if (coverage.Failed > 0) warnings.Add("部分路径、文件身份或内容无法读取，结果仅覆盖已成功检查的文件");
+            if (identityUnavailable > 0) warnings.Add($"{identityUnavailable} 个文件无法确认卷/文件 ID，未计入独立副本与体积估计");
+            return new DuplicateScanResult(SortBySavings(groups), error, warnings.Count == 0 ? null : string.Join("；", warnings),
+                coverage.Scanned, coverage.Skipped, coverage.Failed);
+        }
+        minSize = Math.Max(1, minSize);
 
         var validRoots = roots
             .Where(r => !string.IsNullOrWhiteSpace(r))
             .Select(NormalizePath)
             .OfType<string>()
-            .Where(r => Directory.Exists(r) || File.Exists(r))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        if (validRoots.Count == 0) return (groups, "请至少选择一个存在的扫描目录");
+        if (validRoots.Count == 0) return Result("请至少选择一个有效的扫描路径");
 
         try
         {
@@ -87,15 +101,17 @@ public sealed class DuplicateFinderService
 
             foreach (var root in validRoots)
             {
-                foreach (var file in Enumerate(root, includeHidden, token))
+                foreach (var file in Enumerate(root, includeHidden, coverage, token))
                 {
                     token.ThrowIfCancellationRequested();
 
                     var path = NormalizePath(file.FullName);
-                    if (path is null || !seenPaths.Add(path)) continue;
+                    if (path is null) { coverage.Failed++; continue; }
+                    if (!seenPaths.Add(path)) continue;
+                    coverage.Scanned++;
 
                     long size;
-                    try { size = file.Length; } catch (Exception) { continue; }
+                    try { size = file.Length; } catch (Exception) { coverage.Failed++; continue; }
                     if (size < minSize) continue;
 
                     if (!bySize.TryGetValue(size, out var list))
@@ -118,11 +134,12 @@ public sealed class DuplicateFinderService
                 // 相同卷/文件 ID 的路径只是同一物理文件的别名，不是独立副本；分组只在同一大小内进行，组内去重即可。
                 var seenIdentities = new HashSet<string>(StringComparer.Ordinal);
                 var distinct = new List<string>();
-                foreach (var path in sameSize)
+                // 代表路径与最终列表使用同一排序，避免遍历顺序改变保留首份和体积估计。
+                foreach (var path in sameSize.OrderBy(path => path, StringComparer.OrdinalIgnoreCase))
                 {
                     token.ThrowIfCancellationRequested();
                     var identity = ReadIdentity(path);
-                    if (identity is null) { identityUnavailable++; continue; }
+                    if (identity is null) { identityUnavailable++; coverage.Failed++; continue; }
                     if (!seenIdentities.Add(identity.Key)) continue;
                     identities[path] = identity;
                     distinct.Add(path);
@@ -139,13 +156,22 @@ public sealed class DuplicateFinderService
             {
                 token.ThrowIfCancellationRequested();
 
-                // 第二级：头部 64KB 相同的才可能重复
+                // 小文件直接从同一只已验证句柄读一次完整 SHA-256，避免头部和全文重复读取。
+                var smallFiles = new Dictionary<string, (string Hash, FileIdentity Identity)>(StringComparer.OrdinalIgnoreCase);
+                // 第二级：大文件先比较头部 64KB
                 var byHead = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
                 foreach (var path in paths)
                 {
                     token.ThrowIfCancellationRequested();
-                    var head = HashHead(path);
-                    if (head is null) continue;
+                    string? head;
+                    if (size <= HeadBytes)
+                    {
+                        var verified = HashVerified(path, size, identities[path], token);
+                        head = verified?.Hash;
+                        if (verified is not null) smallFiles[path] = verified.Value;
+                    }
+                    else head = HashHead(path);
+                    if (head is null) { coverage.Failed++; continue; }
 
                     if (!byHead.TryGetValue(head, out var list))
                     {
@@ -166,8 +192,9 @@ public sealed class DuplicateFinderService
                     {
                         token.ThrowIfCancellationRequested();
                         // 身份和完整内容来自同一只禁止写入/替换的句柄；扫描后被替换的路径不参与分组。
-                        var verified = HashVerified(path, size, identities[path], token);
-                        if (verified is null) continue;
+                        var verified = smallFiles.TryGetValue(path, out var cached)
+                            ? cached : HashVerified(path, size, identities[path], token);
+                        if (verified is null) { coverage.Failed++; continue; }
                         var (full, identity) = verified.Value;
                         identities[path] = identity;
 
@@ -185,17 +212,14 @@ public sealed class DuplicateFinderService
                         if (files.Count < 2) continue;
 
                         var groupFiles = new List<DuplicateFile>();
-                        foreach (var path in files.Distinct(StringComparer.OrdinalIgnoreCase)
-                                     .OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+                        foreach (var path in files.OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
                         {
-                            DateTime modified = default;
-                            try { modified = File.GetLastWriteTime(path); } catch (Exception) { }
 
                             groupFiles.Add(new DuplicateFile
                             {
                                 FullPath = path,
                                 Size = size,
-                                Modified = modified,
+                                Modified = identities[path]?.Modified ?? default,
                                 PhysicalIdentity = identities[path]?.Key,
                                 HardLinkCount = identities[path]?.LinkCount
                             });
@@ -214,14 +238,14 @@ public sealed class DuplicateFinderService
         }
         catch (OperationCanceledException)
         {
-            return (SortBySavings(groups), "已取消扫描");
+            return Result("已取消扫描");
         }
         catch (Exception ex)
         {
-            return (SortBySavings(groups), ex.Message);
+            return Result(ex.Message);
         }
 
-        return (SortBySavings(groups), identityUnavailable == 0 ? null : $"{identityUnavailable} 个文件无法确认卷/文件 ID，未计入独立副本与体积估计");
+        return Result();
     }
 
     // 取消或出错时返回的部分结果也按可省空间排序，与完整结果一致。
@@ -243,56 +267,54 @@ public sealed class DuplicateFinderService
         }
     }
 
-    private static IEnumerable<FileInfo> Enumerate(string root, bool includeHidden, CancellationToken token)
+    private sealed class ScanCoverage
     {
-        FileAttributes attributes;
-        try { attributes = File.GetAttributes(root); }
-        catch (Exception) { yield break; }
-        // 链接不参与内容分组，也不沿目录连接点走出用户选择的范围。
-        var skip = FileAttributes.ReparsePoint | (includeHidden ? FileAttributes.None : FileAttributes.System | FileAttributes.Hidden);
-        if ((attributes & skip) != 0) yield break;
-        if ((attributes & FileAttributes.Directory) == 0)
-        {
-            yield return new FileInfo(root);
-            yield break;
-        }
+        public int Scanned;
+        public int Skipped;
+        public int Failed;
+    }
 
-        var options = new EnumerationOptions
+    private static IEnumerable<FileInfo> Enumerate(string root, bool includeHidden, ScanCoverage coverage, CancellationToken token)
+    {
+        var pending = new Stack<(string Path, bool ExplicitRoot)>();
+        pending.Push((root, true));
+        var options = new EnumerationOptions { RecurseSubdirectories = false, IgnoreInaccessible = false, AttributesToSkip = 0 };
+        while (pending.TryPop(out var entry))
         {
-            RecurseSubdirectories = true,
-            IgnoreInaccessible = true,
-            ReturnSpecialDirectories = false,
-            AttributesToSkip = skip
-        };
-
-        IEnumerator<FileInfo>? enumerator = null;
-        try
-        {
-            enumerator = new DirectoryInfo(root).EnumerateFiles("*", options).GetEnumerator();
-        }
-        catch (Exception)
-        {
-            yield break;
-        }
-
-        using (enumerator)
-        {
-            while (true)
+            token.ThrowIfCancellationRequested();
+            FileAttributes attributes;
+            try { attributes = File.GetAttributes(entry.Path); }
+            catch (Exception) { coverage.Failed++; continue; }
+            // 明确选择的根不受隐藏过滤；任何位置的链接仍不越界跟随。
+            if ((attributes & FileAttributes.ReparsePoint) != 0 ||
+                (!entry.ExplicitRoot && !includeHidden && (attributes & (FileAttributes.System | FileAttributes.Hidden)) != 0))
             {
-                token.ThrowIfCancellationRequested();
+                coverage.Skipped++;
+                continue;
+            }
+            if ((attributes & FileAttributes.Directory) == 0)
+            {
+                yield return new FileInfo(entry.Path);
+                continue;
+            }
 
-                FileInfo? current;
-                try
+            IEnumerator<FileSystemInfo>? enumerator;
+            try { enumerator = new DirectoryInfo(entry.Path).EnumerateFileSystemInfos("*", options).GetEnumerator(); }
+            catch (Exception) { coverage.Failed++; continue; }
+            using (enumerator)
+            {
+                while (true)
                 {
-                    if (!enumerator.MoveNext()) break;
-                    current = enumerator.Current;
+                    token.ThrowIfCancellationRequested();
+                    FileSystemInfo current;
+                    try
+                    {
+                        if (!enumerator.MoveNext()) break;
+                        current = enumerator.Current;
+                    }
+                    catch (Exception) { coverage.Failed++; break; }
+                    pending.Push((current.FullName, false));
                 }
-                catch (Exception)
-                {
-                    break;
-                }
-
-                yield return current;
             }
         }
     }
@@ -323,7 +345,7 @@ public sealed class DuplicateFinderService
         return $"发现 {groups.Count} 组内容重复，涉及 {files} 个独立文件；保留每组首份的逻辑体积估计 {ThisPcService.FormatSize(wasted)}（不计额外硬链接/身份未知项，实际磁盘释放可能更少）";
     }
 
-    internal sealed record FileIdentity(string Key, uint LinkCount);
+    internal sealed record FileIdentity(string Key, uint LinkCount, DateTime Modified = default);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct FileIdInfo
@@ -377,7 +399,8 @@ public sealed class DuplicateFinderService
         if (!GetFileInformationByHandleEx(handle, 18, out var id, (uint)Marshal.SizeOf<FileIdInfo>()) ||
             !GetFileInformationByHandle(handle, out var info) || info.NumberOfLinks == 0 ||
             (info.Attributes & (uint)(FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) return null;
-        return new FileIdentity($"{id.VolumeSerialNumber:X16}:{id.FileIdHigh:X16}{id.FileIdLow:X16}", info.NumberOfLinks);
+        return new FileIdentity($"{id.VolumeSerialNumber:X16}:{id.FileIdHigh:X16}{id.FileIdLow:X16}", info.NumberOfLinks,
+            DateTime.FromFileTimeUtc(((long)info.LastWriteTime.dwHighDateTime << 32) | (uint)info.LastWriteTime.dwLowDateTime).ToLocalTime());
     }
 
     internal static (string Hash, FileIdentity Identity)? HashVerified(string path, long expectedSize,

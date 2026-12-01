@@ -39,7 +39,7 @@
 
         <Border Grid.Row="2" Style="{StaticResource Card}" Padding="14,10" Margin="0,0,0,10">
             <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap"
-                       Text="SMART 的「当前值/最差/阈值」是硬盘固件给的 0~255 归一化分数：越低越糟，跌到阈值以下厂家就是在说「该换了」。「原始值」才是计数本身。这些数据只有管理员能读；USB 外置盘、RAID 卡后面的盘和虚拟盘通常读不到——那是控制器不透传，不是盘坏了。" />
+                       Text="本页读取 ATA SMART 属性表。「当前值/最差/阈值」是固件给的 0~255 归一化分数，越低越糟；「原始值」是厂商定义的计数。NVMe 使用不同协议，通常不提供本页的 ATA 属性表。" />
         </Border>
 
         <Border Grid.Row="3" Style="{StaticResource Card}" Padding="0">
@@ -130,8 +130,7 @@
 
                 <TextBlock Grid.Row="1" Style="{StaticResource EmptyState}"
                            Visibility="{Binding ShowEmptyState, Converter={StaticResource BoolToVis}}">
-                    这块盘没有可读的 SMART 属性。<LineBreak />
-                    先点「刷新」（需要管理员权限）；USB 外置盘、RAID 与虚拟盘读不到属正常，可以回「磁盘健康」页看汇总结论。
+                    点击「刷新」读取属性；未提供属性表时，请查看上方原因或「磁盘健康」页。
                 </TextBlock>
 
                 <Border Grid.Row="1" Style="{StaticResource BusyOverlay}"

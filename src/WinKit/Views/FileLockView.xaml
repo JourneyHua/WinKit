@@ -27,7 +27,7 @@
         <Border Grid.Row="0" Style="{StaticResource Card}" Padding="14,10" Margin="0,0,0,12"
                 Background="{DynamicResource Brush.AccentSoft}" BorderBrush="{DynamicResource Brush.AccentSoftBorder}">
             <TextBlock Style="{StaticResource Muted}" Foreground="{DynamicResource Brush.Accent}"
-                       Text="删除或移动文件时提示“文件正在被使用”？这里用系统自带的 Restart Manager 查出到底是谁占着它，并可直接结束占用进程。只读查询，不会修改文件。" />
+                       Text="删除或移动文件时提示“文件正在被使用”？这里用系统自带的 Restart Manager 查出到底是谁占着它，并可直接结束占用进程。仅支持文件，不支持文件夹；查询不会修改文件。" />
         </Border>
 
         <Grid Grid.Row="1" Margin="0,0,0,12">
@@ -38,7 +38,7 @@
 
             <TextBox Grid.Column="0" Style="{StaticResource SearchBox}" Margin="0,0,8,0"
                      Text="{Binding PathText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                     ToolTip="可以粘贴文件或文件夹的完整路径" />
+                     ToolTip="可以粘贴文件的完整路径（不支持文件夹）" />
 
             <StackPanel Grid.Column="1" Orientation="Horizontal">
                 <Button Content="选择文件" Style="{StaticResource BtnBase}" Margin="0,0,8,0"

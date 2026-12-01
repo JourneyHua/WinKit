@@ -87,8 +87,7 @@ public sealed class FileLockViewModel : ObservableObject, IModule
 
     public bool HasLockers => Lockers.Count > 0;
     private static bool IsKillable(FileLocker locker) => locker.CanKill && locker.StartTimeUtcTicks.HasValue
-        && locker.ProcessId > 4 && locker.ProcessId != Environment.ProcessId
-        && locker.AppTypeText != "系统关键进程";
+        && locker.ProcessId > 4 && locker.ProcessId != Environment.ProcessId;
     private bool CanEnd(FileLocker? locker) => !IsBusy && HasCurrentResults
         && locker is not null && Lockers.Contains(locker) && IsKillable(locker);
 
@@ -112,7 +111,7 @@ public sealed class FileLockViewModel : ObservableObject, IModule
             CheckFileExists = true,
             Multiselect = false
         };
-        if (dialog.ShowDialog() == true) PathText = dialog.FileName;
+        if (dialog.ShowDialog(Application.Current.MainWindow) == true) PathText = dialog.FileName;
     }
 
     private async Task ScanAsync()
@@ -121,7 +120,7 @@ public sealed class FileLockViewModel : ObservableObject, IModule
         var path = PathText.Trim().Trim('"');
         if (string.IsNullOrWhiteSpace(path))
         {
-            ResultText = "请先选择或粘贴一个文件/文件夹路径。";
+            ResultText = "请先选择或粘贴一个文件路径。";
             return;
         }
 

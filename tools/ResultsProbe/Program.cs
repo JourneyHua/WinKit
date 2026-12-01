@@ -1,5 +1,6 @@
 using WinKit.Services;
 
+var assertions = 0;
 RegistrySafetyFixtures.Run();
 
 var service = new SystemCleanService();
@@ -56,6 +57,14 @@ try
         Assert(unreadableSummary.Contains("未能比较") && !unreadableSummary.Contains("未发现差异"),
             "unreadable summary must not claim equality");
     }
+    await File.WriteAllTextAsync(right, "same-size-A");
+    File.SetLastWriteTime(right, stamp.AddHours(1));
+    var sameContent = diff.Compare(left, right, compareHash: true);
+    Assert(sameContent.Error is null && sameContent.Entries.Single().Kind == DiffKind.Same
+        && sameContent.Entries.Single().Detail.Contains("时间不同"),
+        "equal content with a different timestamp must remain hideable as Same");
+    Assert(new DiffEntry { LeftSize = 0 }.LeftSizeText == "0 B"
+        && new DiffEntry().LeftSizeText == "—", "empty files and missing sides must have distinct size labels");
     Assert(diff.Compare(left, right, token: cancelled.Token).Error == "已取消对比",
         "single-file comparison must observe cancellation");
     var hashCancelled = false;
@@ -70,6 +79,36 @@ try
     var duplicateResult = new DuplicateFinderService().Find([duplicates], minSize: 1);
     Assert(duplicateResult.Error is null && duplicateResult.Groups.Single().Count == 2,
         "stable equal files must remain discoverable");
+
+    Assert(new DuplicateFinderService().Find([duplicates]).Groups.Count == 0,
+        "the default duplicate minimum must be 1 MB");
+    var hiddenChild = Path.Combine(duplicates, "hidden-child");
+    Directory.CreateDirectory(hiddenChild);
+    await File.WriteAllTextAsync(Path.Combine(hiddenChild, "hidden.dat"), "identical fixture");
+    File.SetAttributes(duplicates, FileAttributes.Directory | FileAttributes.Hidden);
+    File.SetAttributes(hiddenChild, FileAttributes.Directory | FileAttributes.Hidden);
+    try
+    {
+        var covered = new DuplicateFinderService().Find([duplicates], minSize: 1);
+        Assert(covered.Error is null && covered.Warning is not null && covered.SkippedItems == 1
+            && covered.ScannedFiles == 2 && covered.Groups.Single().Count == 2,
+            "an explicitly selected hidden root must scan while omitted descendants produce a warning and coverage");
+        var partial = new DuplicateFinderService().Find([duplicates, Path.Combine(root, "missing-root")], minSize: 1);
+        Assert(partial.Error is null && partial.Warning is not null && partial.FailedItems == 1
+            && partial.Groups.Count == 1 && partial.CoverageText.Contains("未能读取 1"),
+            "one unreadable root must preserve successful duplicate groups and report incomplete coverage as a warning");
+    }
+    finally
+    {
+        File.SetAttributes(hiddenChild, FileAttributes.Directory);
+        File.SetAttributes(duplicates, FileAttributes.Directory);
+    }
+    var emptyCopies = Path.Combine(root, "empty-copies");
+    Directory.CreateDirectory(emptyCopies);
+    await File.WriteAllBytesAsync(Path.Combine(emptyCopies, "a.dat"), []);
+    await File.WriteAllBytesAsync(Path.Combine(emptyCopies, "b.dat"), []);
+    Assert(new DuplicateFinderService().Find([emptyCopies], minSize: 0).Groups.Count == 0,
+        "a caller-supplied zero minimum must still exclude empty files");
 
     var data = new byte[512];
     data[2] = 5;
@@ -96,8 +135,58 @@ try
     Assert(new DiskHealthItem { Wear = 255 }.Level == "unknown",
         "out-of-range wear must not become a failure prediction");
 
+    const string pnp = @"SCSI\DISK\ABC";
+    object[] devices = [new { index = 0, model = "ATA fixture", serial = "SER-0", pnp }];
+    object[] raw = [new { inst = pnp + "_0", bytes = Convert.ToBase64String(data) }];
+    string Snapshot(object[] status, object[]? rawRows = null, object[]? deviceRows = null) =>
+        System.Text.Json.JsonSerializer.Serialize(new { disks = new[] { new { name = "fixture", serial = "SER-0" } },
+            devices = deviceRows ?? devices, smart = status, data = rawRows ?? raw, thresholds = Array.Empty<object>() });
+    var nullPrediction = Snapshot([new { instance = pnp + "_0", predict = (bool?)null }]);
+    Assert(SmartAttributeService.ParseDisks(nullPrediction).Disks.Single().PredictText == "不可用"
+        && DiskHealthService.ParseDisks(nullPrediction).Single().PredictFailure is null,
+        "null prediction must remain unavailable on both SMART pages");
+    var explicitFalse = Snapshot([new { instance = pnp + "_0", predict = false }]);
+    Assert(SmartAttributeService.ParseDisks(explicitFalse).Disks.Single().PredictText == "未预测故障"
+        && DiskHealthService.ParseDisks(explicitFalse).Single().PredictFailure == false,
+        "an explicit false prediction must remain distinguishable from missing data");
+    var conflict = Snapshot([new { instance = pnp + "_0", predict = true }, new { instance = pnp + "_0", predict = false }]);
+    Assert(SmartAttributeService.ParseDisks(conflict).Disks.Single().PredictText == "不可用"
+        && DiskHealthService.ParseDisks(conflict).Single().PredictFailure is null,
+        "contradictory records must not assign a healthy or failed prediction to either page");
+    Assert(SmartAttributeService.ParseDisks(Snapshot([], [raw[0], raw[0]])).Disks.Single().Attributes.Count == 0,
+        "duplicate raw-data identities must remain unavailable instead of silently overwriting one row");
+    var duplicateDevice = SmartAttributeService.ParseDisks(Snapshot([], deviceRows: [devices[0], devices[0]])).Disks;
+    Assert(duplicateDevice.All(disk => disk.Attributes.Count == 0 && disk.PredictText == "不可用"),
+        "repeated PNP devices must not share another disk's attributes");
+    var unsupported = SmartAttributeService.ParseDisks(Snapshot([], [])).Disks.Single();
+    Assert(unsupported.Error?.Contains("NVMe") == true, "missing ATA attributes must explain the NVMe protocol boundary");
+    Assert(SmartAttributeService.ParseDisks("{\"devices\":[]}").Error?.Contains("物理磁盘") == true
+        && DiskHealthService.Summarize([], []).Contains("物理磁盘"), "empty device results must identify physical-disk availability");
+
+    var pendingQuery = new TaskCompletionSource<(int ExitCode, string StdOut, string? StdErr)>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var queryRuns = 0;
+    var query = new SmartQueryService(() => { Interlocked.Increment(ref queryRuns); return pendingQuery.Task; });
+    var reads = new[] { query.ReadAsync(), query.ReadAsync(), query.ReadAsync() };
+    Assert(queryRuns == 1 && reads.All(read => !read.IsCompleted),
+        "concurrent page refreshes must await one asynchronous query");
+    pendingQuery.SetResult((0, explicitFalse, null));
+    var sharedResults = await Task.WhenAll(reads);
+    Assert(queryRuns == 1 && sharedResults.All(result => result.StdOut == explicitFalse),
+        "concurrent callers must receive the same successful query snapshot");
+    await query.ReadAsync();
+    Assert(queryRuns == 1, "a subsequent page refresh must reuse the short-lived successful snapshot");
+    var retryRuns = 0;
+    var retry = new SmartQueryService(() => Task.FromResult(++retryRuns switch
+    {
+        1 => (1, "", (string?)"fixture failure"),
+        2 => (0, "invalid JSON", (string?)null),
+        _ => (0, explicitFalse, (string?)null)
+    }));
+    await retry.ReadAsync(); await retry.ReadAsync(); await retry.ReadAsync(); await retry.ReadAsync();
+    Assert(retryRuns == 3, "process and parse failures must be retryable immediately; only a valid success may be cached");
+
     FileSafetyFixtures.Run(root);
-    Console.WriteLine("PASS: Top-K/cap/cancel, content hashes/read failures, duplicate stability, SMART bounds/identity/unknown metrics");
+    Console.WriteLine($"PASS: results ({assertions} assertions: hashes, coverage, duplicates, SMART identity and async cache)");
 }
 finally
 {
@@ -109,7 +198,8 @@ finally
     catch (Exception ex) { Console.Error.WriteLine($"WARN fixture cleanup failed {root}: {ex.Message}"); }
 }
 
-static void Assert(bool condition, string message)
+void Assert(bool condition, string message)
 {
+    assertions++;
     if (!condition) throw new InvalidOperationException(message);
 }

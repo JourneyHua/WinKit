@@ -105,17 +105,20 @@
                         <DataGridTemplateColumn Header="操作" Width="{StaticResource OpCol.Wide}" CanUserSort="False">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
-                                <StackPanel Orientation="Horizontal">
+                                <UniformGrid Columns="2" Rows="2">
                                     <Button Content="定位左" Style="{StaticResource BtnSmall}" Margin="0,0,6,0"
                                             Command="{Binding DataContext.OpenLeftFolderCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
                                             CommandParameter="{Binding}" />
                                     <Button Content="定位右" Style="{StaticResource BtnSmall}" Margin="0,0,6,0"
                                             Command="{Binding DataContext.OpenRightFolderCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
                                             CommandParameter="{Binding}" />
-                                    <Button Content="复制左路径" Style="{StaticResource BtnSmall}"
+                                    <Button Content="复制左路径" Style="{StaticResource BtnSmall}" Margin="0,2,6,0"
                                             Command="{Binding DataContext.CopyLeftPathCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
                                             CommandParameter="{Binding}" />
-                                </StackPanel>
+                                    <Button Content="复制右路径" Style="{StaticResource BtnSmall}" Margin="0,2,6,0"
+                                            Command="{Binding DataContext.CopyRightPathCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
+                                            CommandParameter="{Binding}" />
+                                </UniformGrid>
                             </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>

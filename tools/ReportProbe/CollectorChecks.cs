@@ -189,7 +189,7 @@ internal static class CollectorChecks
             catch (OperationCanceledException) { Check(starts == 0, "pre-cancelled source never starts a process"); }
             try { await ReportCollectionWorker.ReadAsync<FixtureReply>("arbitrary-command", TimeSpan.FromSeconds(1), default, () => { starts++; return new(); }); }
             catch (ArgumentException) { Check(starts == 0, "unapproved source never starts a process"); }
-            Check(ReportCollectionWorker.Run([ReportCollectionWorker.Switch, "overview", "extra"]) == 2, "invalid internal invocation does not collect anything");
+            Check(await ReportCollectionWorker.RunAsync([ReportCollectionWorker.Switch, "overview", "extra"]) == 2, "invalid internal invocation does not collect anything");
             return new { assertions = checks, fixtureProcesses, actualSystemCollections = 0, confirmedExited = fixtureProcesses };
         }
         finally

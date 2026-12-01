@@ -67,7 +67,7 @@ public sealed class DiskHealthViewModel : ObservableObject, IModule
         try
         {
             _status("正在读取磁盘健康信息…");
-            var (disks, volumes, error) = await Task.Run(() => _service.Load());
+            var (disks, volumes, error) = await _service.LoadAsync();
 
             Disks.Clear();
             foreach (var disk in disks) Disks.Add(disk);

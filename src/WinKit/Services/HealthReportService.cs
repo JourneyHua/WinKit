@@ -117,9 +117,9 @@ public sealed class HealthReportService
     };
 
     // 仅由固定来源的内部只读 worker 调用，父进程负责预算和强制清理。
-    internal static ReportSection ReadWorkerSection(string source) => source switch
+    internal static async Task<ReportSection> ReadWorkerSectionAsync(string source) => source switch
     {
-        "report-overview" => BuildOverview(), "report-disks" => BuildDisks(),
+        "report-overview" => BuildOverview(), "report-disks" => await BuildDisksAsync().ConfigureAwait(false),
         "report-events" => BuildEvents(), "report-updates" => BuildUpdates(),
         "report-startup" => BuildStartup(),
         _ => throw new ArgumentException("不支持的报告采集来源", nameof(source))
@@ -157,9 +157,9 @@ public sealed class HealthReportService
         };
     }
 
-    private static ReportSection BuildDisks()
+    private static async Task<ReportSection> BuildDisksAsync()
     {
-        var (disks, volumes, error) = new DiskHealthService().Load();
+        var (disks, volumes, error) = await new DiskHealthService().LoadAsync().ConfigureAwait(false);
         return BuildDiskSection(disks, volumes, error);
     }
 
@@ -446,7 +446,7 @@ internal static class ReportCollectionWorker
 
     internal static bool IsInvocation(string[] arguments) => arguments.Contains(Switch, StringComparer.Ordinal);
 
-    internal static int Run(string[] arguments)
+    internal static async Task<int> RunAsync(string[] arguments)
     {
         if (arguments.Length != 2 || arguments[0] != Switch || !Sources.Contains(arguments[1])) return 2;
         try
@@ -455,7 +455,7 @@ internal static class ReportCollectionWorker
             {
                 "overview" => new SystemOverviewService().Load(),
                 "update-history" => WindowsUpdateService.ReadInstalledInWorker(),
-                _ => HealthReportService.ReadWorkerSection(arguments[1])
+                _ => await HealthReportService.ReadWorkerSectionAsync(arguments[1]).ConfigureAwait(false)
             };
             var json = JsonSerializer.Serialize(data, data.GetType());
             if (json.Length > MaxOutputCharacters) return 3;

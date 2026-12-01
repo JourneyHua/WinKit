@@ -25,7 +25,7 @@ public partial class App : Application
         "-?"
     ];
 
-    protected override void OnStartup(StartupEventArgs e)
+    protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
 
@@ -33,7 +33,8 @@ public partial class App : Application
         // 只读 worker 在配置、更新互斥、单实例与监测启动前退出。
         if (Services.ReportCollectionWorker.IsInvocation(arguments))
         {
-            Shutdown(Services.ReportCollectionWorker.Run(arguments));
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            Shutdown(await Services.ReportCollectionWorker.RunAsync(arguments));
             return;
         }
         if (Services.AppUpdateInstaller.IsHelperInvocation(arguments))

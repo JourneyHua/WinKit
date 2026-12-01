@@ -20,8 +20,8 @@ public sealed class DiffEntry
 {
     public string RelativePath { get; init; } = "";
     public DiffKind Kind { get; init; }
-    public long LeftSize { get; init; }
-    public long RightSize { get; init; }
+    public long? LeftSize { get; init; }
+    public long? RightSize { get; init; }
     public DateTime LeftTime { get; init; }
     public DateTime RightTime { get; init; }
     public bool IsFolder { get; init; }
@@ -38,8 +38,8 @@ public sealed class DiffEntry
         _ => "相同"
     };
 
-    public string LeftSizeText => IsFolder ? "目录" : LeftSize > 0 ? ThisPcService.FormatSize(LeftSize) : "—";
-    public string RightSizeText => IsFolder ? "目录" : RightSize > 0 ? ThisPcService.FormatSize(RightSize) : "—";
+    public string LeftSizeText => LeftSize is { } size ? IsFolder ? "目录" : ThisPcService.FormatSize(size) : "—";
+    public string RightSizeText => RightSize is { } size ? IsFolder ? "目录" : ThisPcService.FormatSize(size) : "—";
     public string LeftTimeText => LeftTime == default ? "" : LeftTime.ToString("yyyy-MM-dd HH:mm");
     public string RightTimeText => RightTime == default ? "" : RightTime.ToString("yyyy-MM-dd HH:mm");
 
@@ -155,6 +155,7 @@ public sealed class DiffService
                 var rightMap = WalkDirectory(right, recursive, progress, token, entries, "右侧", rightCoverage);
                 var allKeys = leftMap.Keys.Union(rightMap.Keys, StringComparer.OrdinalIgnoreCase)
                     .OrderBy(k => k, StringComparer.OrdinalIgnoreCase);
+                var hashComparisons = 0;
                 foreach (var key in allKeys)
                 {
                     token.ThrowIfCancellationRequested();
@@ -162,8 +163,8 @@ public sealed class DiffService
                     var inRight = rightMap.TryGetValue(key, out var r);
                     if (inLeft && inRight)
                     {
-                        if (compareHash && !l!.IsDirectory && !r!.IsDirectory)
-                            progress?.Invoke($"正在校验内容：{key}");
+                        if (compareHash && !l!.IsDirectory && !r!.IsDirectory && ++hashComparisons % 2000 == 1)
+                            progress?.Invoke($"正在校验内容（第 {hashComparisons} 项）：{key}");
                         var pair = ComparePair(l!, r!, key, compareHash, token);
                         entries.Add(pair);
                         if (pair.Kind == DiffKind.Unknown) { leftCoverage.Failed++; rightCoverage.Failed++; }
@@ -177,8 +178,8 @@ public sealed class DiffService
                         RelativePath = key,
                         Kind = !missingSideComplete ? DiffKind.Unknown : inLeft ? DiffKind.OnlyLeft : DiffKind.OnlyRight,
                         Detail = missingSideComplete ? "" : $"{(inLeft ? "右侧" : "左侧")}扫描不完整，无法确认是否存在；请排除读取问题后重新对比。",
-                        LeftSize = l?.Length ?? 0,
-                        RightSize = r?.Length ?? 0,
+                        LeftSize = l?.Length,
+                        RightSize = r?.Length,
                         LeftTime = l?.LastWriteTime ?? default,
                         RightTime = r?.LastWriteTime ?? default,
                         IsFolder = (l ?? r)!.IsDirectory
@@ -234,6 +235,8 @@ public sealed class DiffService
             {
                 RelativePath = key,
                 Kind = DiffKind.Same,
+                LeftSize = 0,
+                RightSize = 0,
                 LeftTime = l.LastWriteTime,
                 RightTime = r.LastWriteTime,
                 IsFolder = true
@@ -256,8 +259,11 @@ public sealed class DiffService
                 detail = $"{(leftHash is null && rightHash is null ? "两侧" : leftHash is null ? "左侧" : "右侧")}文件无法读取，尚不能确认内容；请检查访问权限或文件占用后重新对比。";
             }
             else if (leftHash != rightHash) kind = DiffKind.ContentDiffers;
-            else kind = l.LastWriteTime == r.LastWriteTime ? DiffKind.Same
-                : l.LastWriteTime > r.LastWriteTime ? DiffKind.NewerLeft : DiffKind.NewerRight;
+            else
+            {
+                kind = DiffKind.Same;
+                if (l.LastWriteTime != r.LastWriteTime) detail = "内容相同，修改时间不同";
+            }
         }
         else if (l.LastWriteTime == r.LastWriteTime)
         {

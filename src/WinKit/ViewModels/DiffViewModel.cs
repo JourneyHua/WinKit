@@ -1,4 +1,3 @@
-using System.Collections.ObjectModel;
 using System.IO;
 using System.Windows;
 using WinKit.Core;
@@ -30,8 +29,8 @@ public sealed class DiffViewModel : ObservableObject, IModule
     {
         _status = status;
 
-        Entries = new ObservableCollection<DiffEntry>();
-        Filtered = new ObservableCollection<DiffEntry>();
+        Entries = new ResettableObservableCollection<DiffEntry>();
+        Filtered = new ResettableObservableCollection<DiffEntry>();
 
         CompareCommand = new RelayCommand(() => _ = CompareAsync(),
             () => CanEditInputs && !string.IsNullOrWhiteSpace(LeftPath) && !string.IsNullOrWhiteSpace(RightPath));
@@ -45,8 +44,8 @@ public sealed class DiffViewModel : ObservableObject, IModule
         OpenRightFolderCommand = new RelayCommand(p => OpenFolder(p as DiffEntry, false), CanUseResult);
     }
 
-    public ObservableCollection<DiffEntry> Entries { get; }
-    public ObservableCollection<DiffEntry> Filtered { get; }
+    public ResettableObservableCollection<DiffEntry> Entries { get; }
+    public ResettableObservableCollection<DiffEntry> Filtered { get; }
 
     public RelayCommand CompareCommand { get; }
     public RelayCommand CancelCommand { get; }
@@ -173,7 +172,7 @@ public sealed class DiffViewModel : ObservableObject, IModule
             Multiselect = false
         };
 
-        if (dialog.ShowDialog() != true) return;
+        if (dialog.ShowDialog(Application.Current?.MainWindow) != true) return;
 
         if (left) LeftPath = dialog.FolderName;
         else RightPath = dialog.FolderName;
@@ -242,7 +241,7 @@ public sealed class DiffViewModel : ObservableObject, IModule
             OnPropertyChanged(nameof(ResultScopeText));
             ErrorText = error ?? "";
 
-            foreach (var entry in entries) Entries.Add(entry);
+            Entries.ReplaceAll(entries);
             ApplyFilter();
 
             if (error is not null || token.IsCancellationRequested)
@@ -282,12 +281,7 @@ public sealed class DiffViewModel : ObservableObject, IModule
 
     private void ApplyFilter()
     {
-        Filtered.Clear();
-        foreach (var entry in Entries)
-        {
-            if (_onlyDifferences && entry.Kind == DiffKind.Same) continue;
-            Filtered.Add(entry);
-        }
+        Filtered.ReplaceAll(_onlyDifferences ? Entries.Where(entry => entry.Kind != DiffKind.Same) : Entries);
     }
 
     internal string? ResolveResultPath(DiffEntry? entry, bool left)

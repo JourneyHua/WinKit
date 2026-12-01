@@ -1,6 +1,4 @@
 using System.Collections.ObjectModel;
-using System.Collections.Specialized;
-using System.ComponentModel;
 using System.IO;
 using System.Windows;
 using WinKit.Core;
@@ -170,7 +168,7 @@ public sealed class DuplicateViewModel : ObservableObject, IModule
             Multiselect = false
         };
 
-        if (dialog.ShowDialog() != true || IsBusy) return;
+        if (dialog.ShowDialog(Application.Current?.MainWindow) != true || IsBusy) return;
         if (Roots.Contains(dialog.FolderName, StringComparer.OrdinalIgnoreCase)) return;
 
         Roots.Add(dialog.FolderName);
@@ -192,7 +190,7 @@ public sealed class DuplicateViewModel : ObservableObject, IModule
     {
         error = null;
         var raw = (text ?? "").Trim().ToUpperInvariant();
-        if (raw.Length == 0) return 1024;
+        if (raw.Length == 0) return 1024 * 1024;
 
         var units = new (string Suffix, long Factor)[]
         {
@@ -211,17 +209,17 @@ public sealed class DuplicateViewModel : ObservableObject, IModule
                 || value < 0 || value * factor >= 9223372036854775808d)
             {
                 error = $"无法识别的最小体积：{text}";
-                return 1024;
+                return 1024 * 1024;
             }
 
-            return (long)(value * factor);
+            return Math.Max(1, (long)(value * factor));
         }
 
         if (double.TryParse(raw, out var bytes) && double.IsFinite(bytes)
-            && bytes >= 0 && bytes < 9223372036854775808d) return (long)bytes;
+            && bytes >= 0 && bytes < 9223372036854775808d) return Math.Max(1, (long)bytes);
 
         error = $"无法识别的最小体积：{text}";
-        return 1024;
+        return 1024 * 1024;
     }
 
     private void InvalidateScanResults()
@@ -255,16 +253,15 @@ public sealed class DuplicateViewModel : ObservableObject, IModule
 
         if (Roots.Count == 0)
         {
-            MessageBox.Show("请先添加至少一个要扫描的文件夹（可以点「加入常用文件夹」快速开始）。",
-                "WinKit", MessageBoxButton.OK, MessageBoxImage.Information);
+            ErrorText = "请先添加至少一个要扫描的文件夹（可以点「加入常用文件夹」快速开始）。";
             return;
         }
 
         var minSize = ParseMinSize(MinSizeText, out var sizeError);
         if (sizeError is not null)
         {
-            MessageBox.Show(sizeError, "WinKit", MessageBoxButton.OK, MessageBoxImage.Warning);
-            return;
+            MinSizeText = "1 MB";
+            sizeError += "，已改用默认 1 MB";
         }
 
         var scanRoots = Roots.ToArray();
@@ -281,7 +278,7 @@ public sealed class DuplicateViewModel : ObservableObject, IModule
 
         try
         {
-            var (groups, error) = await Task.Run(
+            var result = await Task.Run(
                 () => _service.Find(scanRoots, minSize, includeHidden, s => _status(s), token), token);
 
             if (rootsVersion != _rootsVersion)
@@ -292,14 +289,16 @@ public sealed class DuplicateViewModel : ObservableObject, IModule
                 return;
             }
 
-            ErrorText = error ?? "";
+            var groups = result.Groups;
+            var error = result.Error;
+            ErrorText = string.Join("；", new[] { sizeError, error, result.Warning }.Where(s => !string.IsNullOrWhiteSpace(s)));
 
             _groups.ReplaceAll(groups);
 
             if (error is not null || token.IsCancellationRequested)
             {
                 var cancelled = token.IsCancellationRequested || error == "已取消扫描";
-                ErrorText = error ?? "已取消扫描";
+                ErrorText = string.Join("；", new[] { sizeError, error ?? "已取消扫描", result.Warning }.Where(s => !string.IsNullOrWhiteSpace(s)));
                 SummaryText = cancelled
                     ? $"扫描已取消，结果不完整（已发现 {groups.Count} 组）"
                     : $"扫描失败：{error}（已发现 {groups.Count} 组，结果不完整）";
@@ -307,8 +306,8 @@ public sealed class DuplicateViewModel : ObservableObject, IModule
                 return;
             }
 
-            SummaryText = DuplicateFinderService.Summarize(groups);
-            _status($"重复文件扫描完成：{groups.Count} 组");
+            SummaryText = DuplicateFinderService.Summarize(groups) + " · " + result.CoverageText;
+            _status($"重复文件扫描完成：{groups.Count} 组 · {result.CoverageText}");
         }
         catch (OperationCanceledException)
         {
@@ -370,25 +369,12 @@ public sealed class DuplicateViewModel : ObservableObject, IModule
 
         try
         {
-            Native.RevealInExplorer(file.FullPath);
+            if (!Native.RevealInExplorer(file.FullPath)) ErrorText = $"无法定位：{file.FullPath}";
         }
         catch (Exception ex)
         {
-            _status($"打开失败：{ex.Message}");
+            ErrorText = $"无法定位：{file.FullPath}（{ex.Message}）";
         }
     }
 
-    private sealed class ResettableObservableCollection<T> : ObservableCollection<T>
-    {
-        public void ReplaceAll(IEnumerable<T> items)
-        {
-            var replacement = items.ToArray();
-            CheckReentrancy();
-            Items.Clear();
-            foreach (var item in replacement) Items.Add(item);
-            OnPropertyChanged(new PropertyChangedEventArgs(nameof(Count)));
-            OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
-            OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
-        }
-    }
 }

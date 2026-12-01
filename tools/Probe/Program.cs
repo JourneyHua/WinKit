@@ -11,12 +11,12 @@ namespace WinKitProbe;
 internal static class Program
 {
     [STAThread]
-    private static int Main(string[] args)
+    private static async Task<int> Main(string[] args)
     {
         Console.OutputEncoding = Encoding.UTF8;
 
         if (ReportCollectionWorker.IsInvocation(args))
-            return ReportCollectionWorker.Run(args);
+            return await ReportCollectionWorker.RunAsync(args);
 
         if (args.Length > 1)
         {
@@ -25,10 +25,10 @@ internal static class Program
         }
 
         if (args.Length > 0 && args[0] == "--selftest")
-            return SelfTest();
+            return await SelfTest();
 
         if (args.Length > 0 && args[0] == "--selftest-cleanup-selftest")
-            return SelfTestCleanupSelfTest();
+            return await SelfTestCleanupSelfTest();
 
         if (args.Length > 0 && args[0] == "--recovery-selftest")
             return RecoveryChecks.Run();
@@ -245,7 +245,7 @@ internal static class Program
     /// 只读类用例（解析器、分类器、概览、网卡过滤）在任何会话都能跑。
     /// 低完整性级别（沙箱/受限令牌）下 HKCU 写入会被拒绝，此时写入类用例标记 SKIP 而不是崩溃。
     /// </summary>
-    private static int SelfTest()
+    private static async Task<int> SelfTest()
     {
         var failures = 0;
         var skipped = 0;
@@ -273,7 +273,7 @@ internal static class Program
             Console.WriteLine($"  SKIP  {name}（{reason}）");
         }
 
-        var errors = fixtures.Execute(() =>
+        var errors = await fixtures.ExecuteAsync(async () =>
         {
             var journal = new ChangeJournal(fixtures.BackupDirectory);
             Console.WriteLine("=== WinKit 自测 ===");
@@ -582,7 +582,9 @@ internal static class Program
                 File.WriteAllText(Path.Combine(dupDir, "c.txt"), "duplicate-payloaX"); // 同长度不同内容
                 File.WriteAllText(Path.Combine(dupDir, "unique.txt"), "only-one");
 
-                var (dupGroups, dupError) = new DuplicateFinderService().Find(new[] { dupDir }, minSize: 1);
+                var duplicateResult = new DuplicateFinderService().Find(new[] { dupDir }, minSize: 1);
+                var dupGroups = duplicateResult.Groups;
+                var dupError = duplicateResult.Error;
                 Check("重复检测无错误", dupError is null, dupError ?? "");
                 Check("重复检测只认内容相同（同大小不同内容不算）",
                     dupGroups.Count == 1 && dupGroups[0].Count == 2,
@@ -650,12 +652,12 @@ internal static class Program
                 Check("PATH 展开环境变量", parsedPath.Any(e => e.Raw == "%SystemRoot%" && e.Exists));
 
                 // 磁盘健康：卷信息不依赖管理员，必须能拿到
-                var (diskItems, volumeItems, _) = new DiskHealthService().Load();
+                var (diskItems, volumeItems, _) = await new DiskHealthService().LoadAsync();
                 Check("磁盘健康可读到卷信息", volumeItems.Count > 0);
                 Check("卷占用百分比在合理范围", volumeItems.All(v => v.UsedPercent is >= 0 and <= 100));
 
                 // 体检报告：结构完整、能导出两种格式
-                var report = new HealthReportService().Build();
+                var report = await new HealthReportService().BuildAsync();
                 Check("体检报告包含 5 个分区", report.Sections.Count == 5);
                 Check("完整体检评分在0~100，不完整体检不显示分数",
                     report.Score is >= 0 and <= 100 || !report.IsComplete && report.Score is null);
@@ -981,6 +983,45 @@ internal static class Program
             }
         }
 
+        public async Task<IReadOnlyList<SelfTestFailure>> ExecuteAsync(Func<Task> body, Action<string>? beforeCleanup = null)
+        {
+            var errors = new List<SelfTestFailure>();
+            try
+            {
+                await body();
+            }
+            catch (Exception ex)
+            {
+                errors.Add(new("自测主体异常", ex));
+            }
+            finally
+            {
+                foreach (var view in new[] { RegViewKind.X86, RegViewKind.X64 })
+                {
+                    var currentView = view;
+                    Cleanup("主注册表夹具", $@"HKCU\{RegistryRoot} [{view}]", () => Reg.DeleteTreeOrThrow(RegPath.Hkcu(RegistryRoot).WithView(currentView)));
+                    Cleanup("视图注册表夹具", $@"HKCU\{ViewRoot} [{view}]", () => Reg.DeleteTreeOrThrow(RegPath.Hkcu(ViewRoot).WithView(currentView)));
+                }
+                Cleanup("临时快捷方式", TempFile, () => File.Delete(TempFile));
+                Cleanup("备份目录", BackupDirectory, () => DeleteDirectory(BackupDirectory));
+                Cleanup("工作目录", WorkDirectory, () => DeleteDirectory(WorkDirectory));
+            }
+            return errors;
+
+            void Cleanup(string stage, string target, Action action)
+            {
+                try
+                {
+                    beforeCleanup?.Invoke(stage);
+                    action();
+                }
+                catch (Exception ex)
+                {
+                    errors.Add(new($"清理{stage} {target}", ex));
+                }
+            }
+        }
+
         private static void DeleteDirectory(string path)
         {
             try { Directory.Delete(path, true); }
@@ -989,7 +1030,7 @@ internal static class Program
     }
 
     /// <summary>只创建当前 GUID 的 HKCU/文件夹具，在共享生命周期内分阶段抛出受控异常。</summary>
-    private static int SelfTestCleanupSelfTest()
+    private static async Task<int> SelfTestCleanupSelfTest()
     {
         var checks = 0;
         var failures = 0;
@@ -1029,7 +1070,7 @@ internal static class Program
             }
             try
             {
-                var errors = fixtures.Execute(() =>
+                var errors = await fixtures.ExecuteAsync(async () =>
                 {
                     registryWritable = ProbeRegistryWrite(fixtures.RegistryRoot + @"\WriteProbe");
                     if (registryWritable)
@@ -1109,11 +1150,16 @@ internal static class Program
         {
             Directory.CreateDirectory(left);
             Directory.CreateDirectory(right);
+            var directoryLock = new FileLockService().FindLockers(root);
+            Check("文件占用拒绝文件夹且不进入系统查询", directoryLock.Lockers.Count == 0 && directoryLock.Error?.Contains("仅支持") == true);
             var lf = Path.Combine(left, "same.txt");
             var rf = Path.Combine(right, "same.txt");
             var payload = Enumerable.Range(0, 128 * 1024 + 7).Select(i => (byte)(i % 251)).ToArray();
             File.WriteAllBytes(lf, payload);
             File.WriteAllBytes(rf, payload);
+            Check("模块路径规范化消除相对路径和扩展前缀",
+                FileLockService.NormalizeModulePath(Path.Combine(left, "..", "left", "same.txt")) == Path.GetFullPath(lf)
+                && FileLockService.NormalizeModulePath(@"\\?\" + lf) == Path.GetFullPath(lf));
             var stamp = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
             File.SetLastWriteTimeUtc(lf, stamp);
             File.SetLastWriteTimeUtc(rf, stamp);

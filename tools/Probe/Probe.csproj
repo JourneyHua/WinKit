@@ -61,6 +61,7 @@
     <Compile Include="..\..\src\WinKit\Services\ProcessService.cs" Link="Services\ProcessService.cs" />
     <Compile Include="..\..\src\WinKit\Services\ProcessTargetIdentity.cs" Link="Services\ProcessTargetIdentity.cs" />
     <Compile Include="..\..\src\WinKit\Services\SmartAttributeService.cs" Link="Services\SmartAttributeService.cs" />
+    <Compile Include="..\..\src\WinKit\Services\SmartQueryService.cs" Link="Services\SmartQueryService.cs" />
     <Compile Include="..\..\src\WinKit\Services\SystemRestoreService.cs" Link="Services\SystemRestoreService.cs" />
   </ItemGroup>
 

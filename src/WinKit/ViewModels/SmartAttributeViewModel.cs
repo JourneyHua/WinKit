@@ -88,7 +88,7 @@ public sealed class SmartAttributeViewModel : ObservableObject, IModule
         try
         {
             _status("正在读取 SMART 原始属性（需要管理员权限）…");
-            var (disks, error) = await Task.Run(() => _service.Load());
+            var (disks, error) = await _service.LoadAsync();
 
             var previous = _selectedDisk?.Index;
 
@@ -143,16 +143,12 @@ public sealed class SmartAttributeViewModel : ObservableObject, IModule
             return;
         }
 
-        var warn = Attributes.Count(a => a.Level != "ok");
-        SummaryText = $"{_selectedDisk.DisplayName} · 预测：{_selectedDisk.PredictText} · "
-                      + (Attributes.Count == 0
-                          ? "没有可读属性"
-                          : $"共 {Attributes.Count} 条属性" + (warn > 0 ? $"，{warn} 条需要注意" : "，全部正常"));
+        SummaryText = $"{_selectedDisk.DisplayName} · 预测：{_selectedDisk.PredictText} · {_selectedDisk.SummaryText}";
     }
 
     /// <summary>
     /// 导出当前选中磁盘的属性表为 CSV。CSV 不写 BOM 时 Excel 打开中文全是乱码，
-    /// 所以这里用 UTF-8 with BOM；文件落在 Exports 目录，导出后直接打开该目录。
+    /// 所以这里用 UTF-8 with BOM；文件落在 Exports 目录，需要时可点击「打开导出目录」。
     /// </summary>
     private void Export()
     {
@@ -180,13 +176,13 @@ public sealed class SmartAttributeViewModel : ObservableObject, IModule
             }
 
             builder.AppendLine();
-            builder.AppendLine(Quote($"磁盘,{_selectedDisk.DisplayName},预测,{_selectedDisk.PredictText},导出时间,{DateTime.Now:yyyy-MM-dd HH:mm:ss}"));
+            builder.AppendLine(string.Join(',', "磁盘", Quote(_selectedDisk.DisplayName), "预测",
+                Quote(_selectedDisk.PredictText), "导出时间", Quote($"{DateTime.Now:yyyy-MM-dd HH:mm:ss}"), ""));
 
             File.WriteAllText(path, builder.ToString(), new UTF8Encoding(true));
             _lastExportPath = path;
 
             _status($"已导出 SMART 属性：{path}");
-            Native.OpenPath(SmartAttributeService.ExportDirectory);
         }
         catch (Exception ex)
         {

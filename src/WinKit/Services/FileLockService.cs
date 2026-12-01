@@ -20,7 +20,7 @@ public sealed class FileLocker
 }
 
 /// <summary>
-/// 用 Windows Restart Manager 查“谁占着这个文件/文件夹”。
+/// 用 Windows Restart Manager 查“谁占着这个文件”。不支持目录查询。
 /// 这是系统自带能力（安装程序判断文件占用用的就是它），比遍历句柄安全得多。
 /// </summary>
 public sealed class FileLockService
@@ -34,8 +34,12 @@ public sealed class FileLockService
         if (string.IsNullOrWhiteSpace(path))
             return (new List<FileLocker>(), "请先选择或输入文件路径");
 
-        if (!File.Exists(path) && !Directory.Exists(path))
-            return (new List<FileLocker>(), "路径不存在");
+        if (Directory.Exists(path))
+            return (new List<FileLocker>(), "仅支持查询文件占用，请选择文件夹中的具体文件");
+        if (!File.Exists(path))
+            return (new List<FileLocker>(), "文件不存在");
+
+        path = NormalizeModulePath(path);
 
         var (rmLockers, rmError) = QueryRestartManager(path);
         if (rmError is null) return (rmLockers, null);
@@ -51,7 +55,7 @@ public sealed class FileLockService
             {
                 true => "\n文件当前存在共享冲突（无法独占打开）。",
                 false => "\n文件当前可以独占打开，可能并未被占用。",
-                null => "\n无法通过独占读取确认占用状态（可能是目录、权限不足或其它读取错误）。"
+                null => "\n无法通过独占读取确认占用状态（可能是权限不足或其它读取错误）。"
             };
 
         return (fallback, note);
@@ -80,7 +84,7 @@ public sealed class FileLockService
     private static List<FileLocker> ScanLoadedModules(string path)
     {
         var results = new List<FileLocker>();
-        var target = path;
+        var target = NormalizeModulePath(path);
 
         // 只有 DLL/EXE 这类会作为模块被加载的文件才能用这招
         var ext = Path.GetExtension(path);
@@ -95,8 +99,6 @@ public sealed class FileLockService
             {
                 if (process.Id is 0 or 4) continue;
 
-                var identity = ProcessTargetIdentity.Capture(process);
-                var startTime = identity.StartTimeUtcTicks is long ticks ? new DateTime(ticks, DateTimeKind.Utc) : (DateTime?)null;
                 ProcessModuleCollection modules;
                 try
                 {
@@ -113,13 +115,15 @@ public sealed class FileLockService
                 {
                     var file = modules[i].FileName;
                     if (string.IsNullOrWhiteSpace(file)) continue;
-                    if (!file.Equals(target, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!NormalizeModulePath(file).Equals(target, StringComparison.OrdinalIgnoreCase)) continue;
                     hit = true;
                     break;
                 }
 
                 if (!hit) continue;
 
+                var identity = ProcessTargetIdentity.Capture(process);
+                var startTime = identity.StartTimeUtcTicks is long ticks ? new DateTime(ticks, DateTimeKind.Utc) : (DateTime?)null;
                 var exePath = identity.ExecutablePath;
 
                 results.Add(new FileLocker
@@ -147,6 +151,25 @@ public sealed class FileLockService
 
         return results.OrderBy(l => l.ProcessName, StringComparer.CurrentCulture).ToList();
     }
+
+    // GetLongPathName 展开 8.3 短名称；读取失败时仍保留完整路径，不能因此匹配到别的文件。
+    internal static string NormalizeModulePath(string path)
+    {
+        var full = Path.GetFullPath(path);
+        if (full.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) full = @"\\" + full[8..];
+        else if (full.StartsWith(@"\\?\", StringComparison.Ordinal)) full = full[4..];
+        var buffer = new StringBuilder(full.Length + 1);
+        var length = GetLongPathName(full, buffer, (uint)buffer.Capacity);
+        if (length >= buffer.Capacity)
+        {
+            buffer = new StringBuilder(checked((int)length + 1));
+            length = GetLongPathName(full, buffer, (uint)buffer.Capacity);
+        }
+        return length > 0 && length < buffer.Capacity ? buffer.ToString() : full;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint GetLongPathName(string shortPath, StringBuilder longPath, uint bufferLength);
 
     private (List<FileLocker> Lockers, string? Error) QueryRestartManager(string path)
     {
