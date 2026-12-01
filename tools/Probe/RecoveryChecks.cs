@@ -45,9 +45,12 @@ internal static class RecoveryChecks
             var target = Path.Combine(root, "restore.txt");
             File.WriteAllText(target, "original");
             var snapshot = Snapshot(target, "complete restored data");
-            var created = File.GetCreationTimeUtc(target);
-            var acl = ReadAccess(target);
+            var beforeAdsAcl = ReadAccess(target);
             File.WriteAllText(target + ":evidence", "retain-current-ADS");
+            // Capture the restore input after all fixture writes; diagnose setup changes separately.
+            var acl = ReadAccess(target);
+            PrintAccessDifference("ADS fixture setup (before restore)", beforeAdsAcl, acl);
+            var created = File.GetCreationTimeUtc(target);
             SnapshotEngine.RestoreFile(snapshot);
             Check("atomic replacement restores complete unnamed stream", File.ReadAllText(target) == "complete restored data");
             CheckAccess("replacement preserves existing ACL", acl, ReadAccess(target));
@@ -97,8 +100,6 @@ internal static class RecoveryChecks
                 legacyAcl.DiscretionaryAcl!.Cast<GenericAce>().Any(ace => ace.IsInherited));
             SnapshotEngine.RestoreFile(Snapshot(legacyTarget, "legacy restored"));
             CheckAccess("replacement preserves legacy inherited ACL", legacyAcl, ReadAccess(legacyTarget));
-
-            ProbeReplacementVariants(root);
 
             var descriptor = new RawSecurityDescriptor("O:SYG:BAD:AI(A;;FR;;;SY)(A;;FW;;;BA)");
             var inheritedMetadata = new RawSecurityDescriptor(descriptor.GetSddlForm(AccessSections));
@@ -160,48 +161,6 @@ internal static class RecoveryChecks
         }
         Console.WriteLine($"Recovery checks: {passed} passed, {failed} failed.");
         return failed == 0 ? 0 : 1;
-    }
-
-    private static void ProbeReplacementVariants(string root)
-    {
-        foreach (var variant in new[] { "inherited-stage", "legacy-stage", "protected-stage", "ai-stage" })
-        {
-            var dir = Path.Combine(root, variant);
-            Directory.CreateDirectory(dir);
-            var target = Path.Combine(dir, "target.txt");
-            var stage = Path.Combine(dir, "stage.txt");
-            File.WriteAllText(target, "before");
-            File.WriteAllText(stage, "after");
-            var original = ReadAccess(target);
-            original.SetFlags(original.ControlFlags & ~ControlFlags.DiscretionaryAclAutoInherited);
-            void Assign(string path, RawSecurityDescriptor descriptor)
-            {
-                var bytes = new byte[descriptor.BinaryLength];
-                descriptor.GetBinaryForm(bytes, 0);
-                if (!SetFileSecurity(path, 4, bytes)) throw new Win32Exception(Marshal.GetLastWin32Error());
-            }
-            Assign(target, original);
-            if (variant != "inherited-stage")
-            {
-                var stageSecurity = ReadAccess(stage);
-                stageSecurity.SetFlags(stageSecurity.ControlFlags & ~ControlFlags.DiscretionaryAclAutoInherited);
-                if (variant == "protected-stage")
-                    stageSecurity.SetFlags(stageSecurity.ControlFlags | ControlFlags.DiscretionaryAclProtected);
-                if (variant == "ai-stage")
-                {
-                    stageSecurity.SetFlags(stageSecurity.ControlFlags | ControlFlags.DiscretionaryAclAutoInherited);
-                    var security = new FileSecurity();
-                    var bytes = new byte[stageSecurity.BinaryLength];
-                    stageSecurity.GetBinaryForm(bytes, 0);
-                    security.SetSecurityDescriptorBinaryForm(bytes, AccessControlSections.Access);
-                    new FileInfo(stage).SetAccessControl(security);
-                }
-                else Assign(stage, stageSecurity);
-            }
-            Console.WriteLine($"VARIANT {variant} staging: {ReadAccess(stage).GetSddlForm(AccessSections)}");
-            File.Replace(stage, target, null, ignoreMetadataErrors: false);
-            PrintAccessDifference(variant, original, ReadAccess(target));
-        }
     }
 
     private const AccessControlSections AccessSections =
