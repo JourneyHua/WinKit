@@ -37,7 +37,11 @@ internal static class Program
             return 0;
         }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
-        finally { Directory.Delete(_root, recursive: true); }
+        finally
+        {
+            try { Directory.Delete(_root, recursive: true); }
+            catch (Exception ex) { Console.Error.WriteLine($"WARN fixture cleanup failed {_root}: {ex.Message}"); }
+        }
     }
     private static void Check(bool condition, string label)
     {

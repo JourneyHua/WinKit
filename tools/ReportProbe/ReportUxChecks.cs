@@ -19,7 +19,7 @@ internal static class ReportUxChecks
         };
         var report = new HealthReport { Sections = [section] };
         Require(report.Score is null && !report.IsComplete && report.Grade == "未完成", "unknown evidence cannot become 100/A");
-        Require(report.UnknownCount == 1 && !report.SummaryText.Contains("全部正常"), "unknown evidence must remain visible");
+        Require(report.UnknownCount == 1 && report.SummaryText == "检查不完整 · 1 项未能确认", "unknown evidence must remain visible");
         Require(HealthReportService.ToMarkdown(report).Contains("暂不评分") && section.Items[0].StatusText == "未能确认", "exports and UI need explicit unknown status");
         using var json = JsonDocument.Parse(HealthReportService.ToJson(report));
         Require(!json.RootElement.TryGetProperty("Score", out var score) || score.ValueKind == JsonValueKind.Null, "JSON must not export a numeric score for unknown evidence");
@@ -100,9 +100,13 @@ internal static class ReportUxChecks
         }
         finally
         {
-            var full = Path.GetFullPath(root);
-            Require(full.StartsWith(Path.GetFullPath(Path.GetTempPath()), StringComparison.OrdinalIgnoreCase) && Path.GetFileName(full).StartsWith("winkit_report_ux_"), "fixture cleanup boundary");
-            Directory.Delete(full, recursive: true);
+            try
+            {
+                var full = Path.GetFullPath(root);
+                Require(full.StartsWith(Path.GetFullPath(Path.GetTempPath()), StringComparison.OrdinalIgnoreCase) && Path.GetFileName(full).StartsWith("winkit_report_ux_"), "fixture cleanup boundary");
+                Directory.Delete(full, recursive: true);
+            }
+            catch (Exception ex) { Console.Error.WriteLine($"WARN fixture cleanup failed {root}: {ex.Message}"); }
         }
     }
 

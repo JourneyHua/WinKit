@@ -90,13 +90,13 @@ internal static class Program
         var report = new HealthReport
         {
             Machine = "probe", User = "probe",
-            Sections = [new ReportSection { Title = "fixture", Level = "", Items = [new ReportItem { Label = "label|line\nnext", Value = "<script>&value", Detail = "path\\file\r\nnext" }] }]
+            Sections = [new ReportSection { Title = "fixture", Level = "", Items = [new ReportItem { Label = "label|line\nnext", Value = "<script>&value", Detail = "path\\file\r\nnext", Level = "unknown" }] }]
         };
         var markdown = HealthReportService.ToMarkdown(report);
         Require(markdown.Contains(@"label\|line<br>next"), "label pipes and newlines must stay within one Markdown cell");
         Require(markdown.Contains("&lt;script&gt;&amp;value") && !markdown.Contains("<script>"), "Markdown cells must not interpret raw HTML");
         Require(markdown.Contains(@"path\\file<br>next"), "backslashes and CRLF must survive export");
-        Require(markdown.Contains("## ℹ️ fixture") && !report.SummaryText.Contains("全部检查项正常"), "unassessed items must not claim all checks passed");
+        Require(markdown.Contains("## ℹ️ fixture") && report.SummaryText == "检查不完整 · 1 项未能确认", "unassessed items must not claim all checks passed");
         using var json = JsonDocument.Parse(HealthReportService.ToJson(report));
         Require(json.RootElement.GetProperty("Sections")[0].GetProperty("Items")[0].GetProperty("Value").GetString() == "<script>&value", "JSON must preserve the original value");
         return new { wifiStates = 4, wifiRateLocales = 2, eventProviders = 3, escapedExportCells = 3, realMachineActions = 0 };

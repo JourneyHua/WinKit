@@ -19,12 +19,15 @@ internal static partial class Program
             case "--pipe-parent":
                 var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false };
                 foreach (var argument in ProbeChildArguments("--pipe-descendant")) start.ArgumentList.Add(argument);
-                using (var child = Process.Start(start)!) Console.WriteLine(child.Id);
+                using (var child = Process.Start(start)!)
+                    Console.WriteLine(JsonSerializer.Serialize(new FixtureProcessIdentity(child.Id, child.StartTime.ToUniversalTime().Ticks)));
                 return 0;
             case "--pipe-descendant": Thread.Sleep(8000); return 0;
             default: return 2;
         }
     }
+
+    private sealed record FixtureProcessIdentity(int Pid, long StartTimeUtcTicks);
 
     private static string[] ProbeChildArguments(params string[] arguments)
         => string.Equals(Path.GetFileNameWithoutExtension(Environment.ProcessPath), "dotnet", StringComparison.OrdinalIgnoreCase)
@@ -164,9 +167,33 @@ internal static partial class Program
             flooded.ExitCode == -1 && flooded.StdOut.Length <= AppManagerService.ProcessOutputLimit && flooded.StdErr?.Contains("上限") == true && clock.Elapsed < TimeSpan.FromSeconds(5));
         clock.Restart(); arguments = ProbeChildArguments("--pipe-parent");
         var inherited = await AppManagerService.RunProcessAsync(host, arguments, TimeSpan.FromMilliseconds(1200));
+        FixtureProcessIdentity? descendant = null;
+        try { descendant = JsonSerializer.Deserialize<FixtureProcessIdentity>(inherited.StdOut.Trim()); }
+        catch (JsonException) { }
         try { Check($"exited parent with inherited pipe obeys total timeout; {Details(arguments, inherited, clock.Elapsed)}",
-            inherited.ExitCode == -1 && int.TryParse(inherited.StdOut.Trim(), out _) && inherited.StdErr?.Contains("超时") == true && clock.Elapsed < TimeSpan.FromSeconds(3)); }
-        finally { if (int.TryParse(inherited.StdOut.Trim(), out var pid)) { try { using var child = Process.GetProcessById(pid); child.Kill(true); child.WaitForExit(2000); } catch (ArgumentException) { } } }
+            inherited.ExitCode == -1 && descendant is { Pid: > 0, StartTimeUtcTicks: > 0 } && inherited.StdErr?.Contains("超时") == true && clock.Elapsed < TimeSpan.FromSeconds(3)); }
+        finally
+        {
+            if (descendant is { Pid: > 0, StartTimeUtcTicks: > 0 })
+            {
+                try
+                {
+                    using var child = Process.GetProcessById(descendant.Pid);
+                    if (!child.HasExited)
+                    {
+                        if (child.StartTime.ToUniversalTime().Ticks != descendant.StartTimeUtcTicks)
+                            Console.Error.WriteLine($"WARN fixture process identity changed; skipped cleanup for PID {descendant.Pid}.");
+                        else
+                        {
+                            child.Kill(true);
+                            if (!child.WaitForExit(2000)) Console.Error.WriteLine($"WARN fixture process cleanup timed out for PID {descendant.Pid}.");
+                        }
+                    }
+                }
+                catch (ArgumentException) { }
+                catch (Exception ex) { Console.Error.WriteLine($"WARN fixture process cleanup failed for PID {descendant.Pid}: {ex.Message}"); }
+            }
+        }
         Console.WriteLine($"PASS: process output and inherited-pipe budget fixtures ({clock.ElapsedMilliseconds} ms inherited case).");
     }
 

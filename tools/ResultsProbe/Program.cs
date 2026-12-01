@@ -101,7 +101,12 @@ try
 }
 finally
 {
-    Console.WriteLine($"Fixture retained (no automatic deletion): {root}");
+    try
+    {
+        FileSafetyFixtures.RemoveFixtureJunction(root);
+        Directory.Delete(root, recursive: true);
+    }
+    catch (Exception ex) { Console.Error.WriteLine($"WARN fixture cleanup failed {root}: {ex.Message}"); }
 }
 
 static void Assert(bool condition, string message)

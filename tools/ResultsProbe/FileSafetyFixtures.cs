@@ -170,6 +170,14 @@ internal static class FileSafetyFixtures
         Console.WriteLine($"PASS: file result safety ({assertions} fixture assertions: R19–R24; no system operations)");
     }
 
+    internal static void RemoveFixtureJunction(string root)
+    {
+        // Unlink only this fixture junction; recursive deletion can fail on it at Low integrity.
+        if (RemoveDirectory(Path.Combine(root, "coverage-left", "linked"))) return;
+        var error = Marshal.GetLastWin32Error();
+        if (error is not (2 or 3)) throw new Win32Exception(error);
+    }
+
     private static void CreateJunction(string path, string destination)
     {
         Directory.CreateDirectory(path);
@@ -187,6 +195,9 @@ internal static class FileSafetyFixtures
             IntPtr.Zero, 0, out _, IntPtr.Zero)) throw new Win32Exception(Marshal.GetLastWin32Error());
     }
 
+    [DllImport("kernel32.dll", EntryPoint = "RemoveDirectoryW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool RemoveDirectory(string path);
     [DllImport("kernel32.dll", EntryPoint = "CreateHardLinkW", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CreateHardLink(string name, string existing, IntPtr attributes);

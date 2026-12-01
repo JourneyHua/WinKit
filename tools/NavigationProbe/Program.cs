@@ -29,7 +29,11 @@ internal static class Program
             return 0;
         }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
-        finally { Directory.Delete(root, true); }
+        finally
+        {
+            try { Directory.Delete(root, true); }
+            catch (Exception ex) { Console.Error.WriteLine($"WARN fixture cleanup failed {root}: {ex.Message}"); }
+        }
     }
 
     private static void Check(bool condition, string message)

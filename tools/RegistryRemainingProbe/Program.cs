@@ -109,13 +109,16 @@ static class Program
         try { new RegistryAuditService(journal).Remove(one); } catch (InvalidOperationException) { blocked = true; }
         Check("R02 parent fingerprint changes block mutation", blocked && journal.Writes == 0);
         Reg.Reset(); SeedServer("{dual}", "InprocServer32", missing); SeedServer("{dual}", "LocalServer32", "\"" + exists + "\" /Embedding");
-        Check("R02 valid sibling blocks deletion", Clsids().Items.All(i => !i.CanRemove));
+        var validSibling = Clsids().Items;
+        Check("R02 valid sibling blocks deletion", validSibling.Count == 1 && validSibling.All(i => !i.CanRemove && i.IsUncertain));
         Reg.Reset(); SeedServer("{dual}", "InprocServer32", missing); SeedServer("{dual}", "LocalServer32", "\"" + Path.ChangeExtension(missing, ".exe") + "\" /Embedding");
         Check("R02 two missing servers independently listed", Clsids().Items.Count(i => i.CanRemove) == 2);
         Reg.Seed(Cu, $@"{Classes}\CLSID\{{dual}}\TreatAs", "", "{other}");
-        Check("R02 activation metadata blocks deletion", Clsids().Items.All(i => !i.CanRemove));
+        var activationMetadata = Clsids().Items;
+        Check("R02 activation metadata blocks deletion", activationMetadata.Count == 2 && activationMetadata.All(i => !i.CanRemove && i.IsUncertain));
         Reg.Reset(); SeedServer("{denied}", "InprocServer32", missing); Reg.Seed(Cu, $@"{Classes}\CLSID\{{denied}}\LocalServer32").Denied = true;
-        Check("R02 unreadable sibling blocks deletion", Clsids().Items.All(i => !i.CanRemove));
+        var unreadableSibling = Clsids().Items;
+        Check("R02 unreadable sibling blocks deletion", unreadableSibling.Count == 1 && unreadableSibling.All(i => !i.CanRemove && i.IsUncertain));
         Reg.Reset(); SeedServer("{bare}", "InprocServer32", "unresolved-fixture.dll");
         Check("R02 unresolved server displayed uncertain", Clsids().Items.Single() is { CanRemove: false, IsUncertain: true });
         Reg.Reset();

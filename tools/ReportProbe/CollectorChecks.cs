@@ -103,12 +103,21 @@ internal static class CollectorChecks
         Check(HealthReportService.ToMarkdown(partial).Contains("暂不评分"), "partial Markdown is honest");
         using (var json = JsonDocument.Parse(HealthReportService.ToJson(partial)))
             Check(!json.RootElement.TryGetProperty("Score", out var value) || value.ValueKind == JsonValueKind.Null, "partial JSON cannot export full score");
-        using var cancel = new CancellationTokenSource(75);
+        using var cancel = new CancellationTokenSource();
+        var sourceEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var cancelledCalls = 0;
+        var cancelledBuild = HealthReportService.BuildAsync(null, cancel.Token, async (_, _, token) =>
+        {
+            cancelledCalls++;
+            sourceEntered.TrySetResult();
+            await Task.Delay(Timeout.Infinite, token);
+            return new ReportSection();
+        });
+        await sourceEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        cancel.Cancel();
         try
         {
-            await HealthReportService.BuildAsync(null, cancel.Token, async (_, _, token) =>
-            { cancelledCalls++; await Task.Delay(Timeout.Infinite, token); return new ReportSection(); });
+            await cancelledBuild.WaitAsync(TimeSpan.FromSeconds(10));
             throw new InvalidOperationException("cancellation not propagated");
         }
         catch (OperationCanceledException) { Check(cancelledCalls == 1, "cancel reaches active source and prevents later sources"); }
@@ -185,9 +194,13 @@ internal static class CollectorChecks
         }
         finally
         {
-            var full = Path.GetFullPath(root);
-            Require(full.StartsWith(Path.GetFullPath(Path.GetTempPath()), StringComparison.OrdinalIgnoreCase) && Path.GetFileName(full).StartsWith("winkit_collectors_"), "fixture cleanup scope");
-            Directory.Delete(full, true);
+            try
+            {
+                var full = Path.GetFullPath(root);
+                Require(full.StartsWith(Path.GetFullPath(Path.GetTempPath()), StringComparison.OrdinalIgnoreCase) && Path.GetFileName(full).StartsWith("winkit_collectors_"), "fixture cleanup scope");
+                Directory.Delete(full, true);
+            }
+            catch (Exception ex) { Console.Error.WriteLine($"WARN fixture cleanup failed {root}: {ex.Message}"); }
         }
     }
 
