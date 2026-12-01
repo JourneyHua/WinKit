@@ -34,6 +34,7 @@ jobs:
     env:
       PACKAGE_REF: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || inputs.release_tag || github.ref_name }}
       REQUESTED_RELEASE_TAG: ${{ inputs.release_tag }}
+      FRAMEWORK_DEPENDENT_ONLY: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
 
     steps:
       - uses: actions/checkout@v7.0.1
@@ -80,7 +81,10 @@ jobs:
           "release_tag=$releaseTag" >> $env:GITHUB_OUTPUT
           "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
           "version=$version" >> $env:GITHUB_OUTPUT
-          "RELEASE_EXE=WinKit-v$version-win-x64.exe" >> $env:GITHUB_ENV
+          $selfContained = $env:FRAMEWORK_DEPENDENT_ONLY -ne "true"
+          $suffix = if ($selfContained) { "" } else { "-framework-dependent" }
+          "PACKAGE_SELF_CONTAINED=$($selfContained.ToString().ToLowerInvariant())" >> $env:GITHUB_ENV
+          "RELEASE_EXE=WinKit-v$version-win-x64$suffix.exe" >> $env:GITHUB_ENV
           "RELEASE_METADATA=WinKit-v$version-win-x64.update.json" >> $env:GITHUB_ENV
 
       - name: Restore & build
@@ -156,13 +160,13 @@ jobs:
         shell: pwsh
         run: ./tools/WorkspaceCleanupProbe/Test-Cleanup.ps1
 
-      - name: Publish single EXE for smoke and release (asInvoker)
+      - name: Publish selected single EXE (asInvoker)
         shell: pwsh
         run: |
           dotnet publish src/WinKit/WinKit.csproj -c Release -m:1 `
-            -t:Rebuild -r win-x64 --self-contained true `
+            -t:Rebuild -r win-x64 --self-contained $env:PACKAGE_SELF_CONTAINED `
             -p:Version=$env:RELEASE_VERSION -p:PublishSingleFile=true `
-            -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=embedded `
+            "-p:IncludeNativeLibrariesForSelfExtract=$env:PACKAGE_SELF_CONTAINED" -p:DebugType=embedded `
             -p:PublishTrimmed=false -p:PublishAot=false `
             -o publish/preview --nologo
           if ($LASTEXITCODE -ne 0) { throw "Publish for smoke failed" }
@@ -185,7 +189,16 @@ jobs:
           if ($exeText -notmatch 'level="asInvoker"') { throw "清单没有嵌入 asInvoker，启动权限模型不符合预期" }
           if ($exeText -match 'level="requireAdministrator"') { throw "exe 的清单仍然要求提权" }
 
+      - name: Update preferences regression (no EXE fixture)
+        if: env.FRAMEWORK_DEPENDENT_ONLY == 'true'
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          dotnet run --project tools/UpdateProbe/UpdateProbe.csproj -c Release -- --preferences-only
+          if ($LASTEXITCODE -ne 0) { throw "Update preferences regression failed with exit code $LASTEXITCODE" }
+
       - name: Update protocol self test
+        if: env.FRAMEWORK_DEPENDENT_ONLY != 'true'
         timeout-minutes: 5
         shell: pwsh
         run: |
@@ -193,6 +206,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Update protocol selftest failed with exit code $LASTEXITCODE" }
 
       - name: Update installer transaction self test
+        if: env.FRAMEWORK_DEPENDENT_ONLY != 'true'
         timeout-minutes: 5
         shell: pwsh
         run: |
@@ -200,12 +214,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Update installer selftest failed with exit code $LASTEXITCODE" }
 
       - name: Build public-update acceptance probe
+        if: env.FRAMEWORK_DEPENDENT_ONLY != 'true'
         shell: pwsh
         run: |
           dotnet build tools/UpdateEndToEndProbe/UpdateEndToEndProbe.csproj -c Release --nologo -m:1
           if ($LASTEXITCODE -ne 0) { throw "Public-update probe build failed" }
 
       - name: Validate public-update observer environment
+        if: env.FRAMEWORK_DEPENDENT_ONLY != 'true'
         timeout-minutes: 2
         shell: pwsh
         run: |
@@ -224,7 +240,8 @@ jobs:
         id: text_smoke
         shell: pwsh
         run: |
-          $fixture = ./tools/IntegrationProbe/Build-TextSmoke.ps1 -OutputDirectory "$PWD/ci/text-smoke"
+          $packageKind = if ($env:FRAMEWORK_DEPENDENT_ONLY -eq "true") { "framework-dependent" } else { "self-contained" }
+          $fixture = ./tools/IntegrationProbe/Build-TextSmoke.ps1 -OutputDirectory "$PWD/ci/text-smoke" -PackageKind $packageKind
           "executable=$fixture" >> $env:GITHUB_OUTPUT
 
       - name: UI smoke with assertions (isolated layout-only fixture)
@@ -392,34 +409,40 @@ jobs:
             smoke.stderr.txt
           if-no-files-found: warn
 
-      - name: Prepare verified EXE and update metadata
+      - name: Prepare verified package
+        id: package
         shell: pwsh
         run: |
-          # Release uses the unmodified tagged binary; the isolated layout-only fixture is never shipped.
+          # Ship the unmodified selected binary; the isolated layout-only fixture is never shipped.
           $assetPath = Join-Path $PWD $env:RELEASE_EXE
           Copy-Item -LiteralPath publish/preview/WinKit.exe -Destination $assetPath -Force
           ./tools/StartupProbe/Set-ArtifactIntegrity.ps1 -ExecutablePath $assetPath
           ./tools/StartupProbe/Invoke-StartupProbe.ps1 -ExecutablePath $assetPath -ExpectedVersion $env:RELEASE_VERSION -ExpectedProcessIntegrity Medium -ReportPath startup-out/default.json
           if ($LASTEXITCODE -ne 0) { throw "Final-named EXE ordinary startup failed" }
-          $asset = Get-Item -LiteralPath $assetPath
-          $metadata = [ordered]@{
-            schemaVersion = 1
-            version = $env:RELEASE_VERSION
-            rid = "win-x64"
-            fileName = $asset.Name
-            sha256 = (Get-FileHash -LiteralPath $assetPath -Algorithm SHA256).Hash.ToLowerInvariant()
-            size = [long]$asset.Length
+          $packageFiles = @($env:RELEASE_EXE)
+          if ($env:PACKAGE_SELF_CONTAINED -eq "true") {
+            $asset = Get-Item -LiteralPath $assetPath
+            $metadata = [ordered]@{
+              schemaVersion = 1
+              version = $env:RELEASE_VERSION
+              rid = "win-x64"
+              fileName = $asset.Name
+              sha256 = (Get-FileHash -LiteralPath $assetPath -Algorithm SHA256).Hash.ToLowerInvariant()
+              size = [long]$asset.Length
+            }
+            $metadataPath = Join-Path $PWD $env:RELEASE_METADATA
+            [System.IO.File]::WriteAllText($metadataPath, ($metadata | ConvertTo-Json), [System.Text.UTF8Encoding]::new($false))
+            $packageFiles += $env:RELEASE_METADATA
           }
-          $metadataPath = Join-Path $PWD $env:RELEASE_METADATA
-          [System.IO.File]::WriteAllText($metadataPath, ($metadata | ConvertTo-Json), [System.Text.UTF8Encoding]::new($false))
+          "files<<PACKAGE_FILES" >> $env:GITHUB_OUTPUT
+          $packageFiles >> $env:GITHUB_OUTPUT
+          "PACKAGE_FILES" >> $env:GITHUB_OUTPUT
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v7.0.2
         with:
           name: WinKit-${{ env.PACKAGE_REF }}
-          path: |
-            ${{ env.RELEASE_EXE }}
-            ${{ env.RELEASE_METADATA }}
+          path: ${{ steps.package.outputs.files }}
           if-no-files-found: error
 
       - name: Build and verify optional release EXEs

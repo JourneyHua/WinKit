@@ -1,6 +1,10 @@
 #Requires -Version 7.4
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$OutputDirectory)
+param(
+    [Parameter(Mandatory)][string]$OutputDirectory,
+    [ValidateSet("self-contained", "framework-dependent")]
+    [string]$PackageKind = "self-contained"
+)
 
 $ErrorActionPreference = 'Stop'
 $repositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot "../..")).Path
@@ -37,14 +41,16 @@ $body = $body.Substring(0, $match.Index) + $match.Groups[1].Value + $replacement
 $published = Join-Path $output "publish"
 $dotnet = Join-Path $env:USERPROFILE "dotnet-sdk/dotnet.exe"
 if (-not (Test-Path -LiteralPath $dotnet)) { $dotnet = "dotnet" }
-& $dotnet publish (Join-Path $source "src/WinKit/WinKit.csproj") -c Release -r win-x64 --self-contained true -m:1 -t:Rebuild --nologo `
-    -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=embedded -p:PublishTrimmed=false -p:PublishAot=false -o $published | Out-Host
+$selfContained = ($PackageKind -eq "self-contained").ToString().ToLowerInvariant()
+& $dotnet publish (Join-Path $source "src/WinKit/WinKit.csproj") -c Release -r win-x64 --self-contained $selfContained -m:1 -t:Rebuild --nologo `
+    -p:PublishSingleFile=true "-p:IncludeNativeLibrariesForSelfExtract=$selfContained" -p:DebugType=embedded -p:PublishTrimmed=false -p:PublishAot=false -o $published | Out-Host
 if ($LASTEXITCODE -ne 0) { throw "Publishing the isolated layout-only smoke fixture failed." }
 $executable = Join-Path $published "WinKit.exe"
 & (Join-Path $repositoryRoot "tools/StartupProbe/Set-ArtifactIntegrity.ps1") -ExecutablePath $executable | Out-Host
 $evidence = [ordered]@{
     productSourceRevision = $sourceRevision
     captureMode = "layout-only"
+    packageKind = $PackageKind
     isolatedFixture = $true
     modifiedHelper = "App.Capture"
     fixtureSha256 = (Get-FileHash -LiteralPath $executable -Algorithm SHA256).Hash.ToLowerInvariant()

@@ -35,6 +35,10 @@ The default artifact is `artifacts/integration-report.json`; screenshots are dis
 
 The nested dispatcher test pump runs below Normal-priority async continuations, avoiding false timeouts from an inherited ApplicationIdle synchronization context. EnvironmentManager’s `SelectedTool.Name`, `.Detail` and `.SupportText` bindings produce PathError when SelectedTool is null; a synthetic selected tool exercises the actual contract without scanning the host. A cleared-selection state is not asserted as a missing-property error.
 
+## Isolated layout smoke package
+
+`Build-TextSmoke.ps1 -OutputDirectory <fresh-directory>` copies tracked product sources and replaces only the screenshot helper in that copy. `-PackageKind self-contained` is the default; `-PackageKind framework-dependent` produces a single EXE without a runtime and requires .NET 10 Desktop Runtime (Windows x64). The main workflow selects the latter for ordinary master pushes, matching its delivery package. Both modes retain the same layout assertions. `fixture.json` records the package kind, source revision and executable SHA256; the fixture is never shipped.
+
 ## Interpretation
 
 Exit 0 / Result PASS means the listed fixtures and layout contracts passed. Exit 1 preserves all failures and binding paths; it does not authorize real operations. Finite/bounded layout checks do not replace manual accessibility or interactive QA for every possible data set.
