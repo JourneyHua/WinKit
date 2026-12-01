@@ -21,6 +21,6 @@ dotnet tools/UpdateProbe/bin/Release/net10.0/WinKit.UpdateProbe.dll --preference
 dotnet tools/UpdateProbe/bin/Release/net10.0/WinKit.UpdateProbe.dll --fixture <已发布的自包含WinKit.exe>
 ```
 
-可追加 `--framework-dependent-fixture <框架依赖WinKit.exe>` 验证这类产物不能作为下载或缓存中的自动更新候选。EXE 夹具只读；所有模拟下载和偏好均使用唯一临时目录。仅有归档、压缩变体、框架依赖变体或其它架构 EXE 时，不会替代正式的 x64 自包含更新资产。
+可追加 `--framework-dependent-fixture <框架依赖WinKit.exe>` 验证这类产物不能作为下载或缓存中的自动更新候选。EXE 夹具只读；所有模拟下载和偏好均使用唯一临时目录。完整合同还覆盖只保留一个较新待安装包、清理已安装包/较旧包及超过一小时的 GUID 临时文件、占用文件和未知名称保留、检查与下载阶段各自的超时反馈、证书吊销连接失败说明，以及同一响应复用读取取消令牌。仅有归档、压缩变体、框架依赖变体或其它架构 EXE 时，不会替代正式的 x64 自包含更新资产。
 
-使用系统 `dotnet` 宿主可以避免工作区生成的 apphost 自身完整性标签影响纯夹具。若测试进程需要专用临时目录，仅设置该次进程的 `TEMP`/`TMP` 并记录实际命令；这类隔离通过不代表默认用户临时目录或默认 apphost 环境通过。不要修改用户持久环境、ACL 或安全策略。
+标准 `dotnet` 宿主与工作区 apphost 的对照结果须分开记录；仅凭入口对照不能认定子进程令牌差异或 MIC 根因。若测试进程需要专用临时目录，仅设置该次进程的 `TEMP`/`TMP` 并记录实际命令；这类隔离通过不代表默认用户临时目录或默认 apphost 环境通过。不要修改用户持久环境、ACL 或安全策略。

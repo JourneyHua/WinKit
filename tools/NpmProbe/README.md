@@ -8,4 +8,4 @@ Run from the WinKit repository root:
  dotnet run --project tools/NpmProbe/NpmProbe.csproj -c Release
 ```
 
-The project links the production NpmService source directly and has no external package dependencies.
+The project links the production NpmService source directly and has no external package dependencies. It does not compile or exercise WPF views or view models; UI behavior needs its own integration coverage.

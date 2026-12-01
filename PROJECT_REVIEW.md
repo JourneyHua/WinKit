@@ -1,8 +1,39 @@
-# WinKit 项目审查完成记录
+# WinKit 项目审查记录
 
-2026-12-01 · 本地 master · v1.17.0
+历史审计基线：2026-12-01 · 本地 master · v1.17.0
 
-首轮 17 组确定性修复已保留，原待审 R01–R45 现已 **45/45 完成**。基线合并、实现、回归、文档与已核实输出清理均已完成；下文逐项列出处理机制与证据。完成不等于所有真实系统写入或发布路径均已实机验收，边界见文末。
+本文保留首轮 17 组修复与历史 R01–R45 的 **45/45 完成**记录，并单列后续 188 项修订。历史章节的“已完成”、计数、源码规模、提交与测试只描述当时基线，不是本轮验收，也不表示旧行为仍是当前限制。当前使用行为以 [README.md](README.md) 和当前分支源码为准；未合并的分组报告不构成现有能力。
+
+## 本轮 188 项修订（2026-12-02 完成记录）
+
+本轮与下文历史 R01–R45 采用不同清单。188 项建议修订及相应文档同步已完成；最终源码验证 HEAD 为 `1bc3381085ff8d5231790e425c5553100cbabb9f`，文档由集成人统一作本地提交。以下是本次合并版的实际结果，不能解释为所有运行入口或真实系统、UAC、公开发布均已验收。
+
+### 合并版验证与仍受阻入口
+
+| 检查 | 本次结果 |
+| --- | --- |
+| 23 个项目 Release 构建 | 23/23 通过；每项 0 警告、0 错误。PerformanceProbe 与 UpdateEndToEndProbe 在此仅构建，不代表已运行。 |
+| 原入口统一检查 | 28 项中 27 项通过；唯一非零为 `run-UpdateInstallerProbe`，退出 1，11/20 组、466 断言，9 组仍报 `RmStartSession=29`（`The system cannot write to the specified device`）。 |
+| 同一最终 HEAD 的标准 dotnet 直接 DLL 补充对照 | 保持原只读 EXE 夹具，不重编译或放松断言，20/20 组、525 断言，退出 0；原受阻的 9 条事务路径均实际执行。该结果单列，不将原入口改记为通过。 |
+| WPF IntegrationProbe | 本次实际 890 项 PASS，`Failures=[]`、`BindingErrors=[]`、`SourceAndLoadedMatch=true`，启动守卫有效，真实用户设置前后指纹一致。 |
+
+- 首轮在 `e1f020f` 构建 23 项时，NavigationProbe 因跨程序集不可见的 `ThisPcService.IsWindowsComponentModule` 报 `CS0117`，该轮未运行测试。集成人在 `1bc3381` 仅为探针链接真实 `ThisPcService.cs`，未扩大 public API 或改变产品行为；定向构建 0 警告/0 错误、36 断言通过，之后完成上表统一重跑。
+- 原仓库 apphost 的 9 组 Restart Manager 失败，与未修改 `4e4670b` 对照的同 9 组一致（原版 9/18 组）。此前 `443bf74` 标准宿主对照也为 20/20；本次最终 HEAD 已再次直接执行并通过，不能仅引用早期实验代替最终证据。未分别采集两个子进程令牌，不据宿主差异认定 MIC 根因。
+- 本次 WPF 源与加载 DLL 的 SHA256 同为 `0304E155E81B0C5E5F3F0B5413B11E89916A9A0A193559A4BE650A122C34CC64`，MVID 为 `a4b0416d-4e0c-44b4-8c46-c2c8f54db8c4`；`SettingsBefore` / `SettingsAfter` 同为 `DD39B0F6F4E363924E0555F706A5D50CEB44E29AEADC1CDED331955ECADA2669`。
+- 验证使用进程专用 TEMP，不改主机/用户持久 TEMP、ACL、完整性标签或安全策略；隔离夹具通过不代替默认 TEMP/apphost 环境通过。tooling 首次 SDK restore 日志曾出现 `Installed an ASP.NET Core HTTPS development certificate.`；报告保留该提示，后续设置 `DOTNET_GENERATE_ASPNET_CERTIFICATE=false`，未删除或修改该证书，不能声称本轮验证全程零系统副作用。
+- 本次未执行真实 WinKit 正常启动、更新重启/UAC、PerformanceProbe、UpdateEndToEndProbe、打包或公开发布验收；真实注册表、服务、计划任务、安全配置恢复与硬件操作仍须相应专用环境。服务/任务 journal 夹具只证明持久化与逆操作契约。
+
+### 证据归属
+
+代码、探针、脚本与本文件属于入库材料；以下链接均为本机 local、受忽略规则保护且未入库的报告/日志，不随克隆提供。分组验证只适用于其报告版本，最终结果以上述 HEAD 和本次汇总为准。
+
+- 最终合并版：[统一检查汇总](.workbuddy/review-20261201/verification-final/summary.json)、[原入口安装器失败](.workbuddy/review-20261201/verification-final/run-UpdateInstallerProbe.log)、[同 HEAD 直接 DLL 对照](.workbuddy/review-20261201/verification-final/run-UpdateInstallerProbe-direct.log)、[WPF 实际集成报告](.workbuddy/review-20261201/verification-final/integration/integration-report.json)。
+- 首轮记录：[首轮构建汇总](.workbuddy/review-20261201/verification-first-build-20261202-0301/summary.json)、[NavigationProbe 原始构建错误](.workbuddy/review-20261201/verification-first-build-20261202-0301/build-NavigationProbe.log)；开发证书提示见[首次 restore 日志](.workbuddy/review-20261201/wt/tooling/.workbuddy/review-20261201/verify/restore-WinKit.log)。
+- 较早宿主对照：[说明报告](.workbuddy/review-20261201/fix-reports/installer-host-comparison.md)、[443bf74 运行日志](.workbuddy/review-20261201/verification-environment/installer-direct-dotnet-utf8.log)。分组报告及进度位于同一本机忽略目录 `.workbuddy/review-20261201/fix-reports/`。
+
+## 历史 R01–R45 审计范围
+
+以下“交付与基线”至“验收边界”保留原审计事实；远端 CI 后续另列。历史证据链接区分入库文件和本机 local 输出，后者未入库，克隆仓库不会自动取得，也不保证当前机器仍保留。
 
 ## 交付与基线
 
@@ -15,7 +46,7 @@
 
 以已合并的 master 为交付基线，保留原有修改及 v1.17.0 安全边界，完成首轮 17 组修复与 R01–R45 全部处理。当前主工作区源码、视图、主题、相关探针、脚本、文档和输出用途均已核对；其它工作树及生成二进制单独保留。
 
-| 范围 | 当前覆盖 |
+| 范围 | 历史覆盖 |
 | --- | --- |
 | Services | 83 个 C# 文件（含子目录） |
 | ViewModels | 32 个 C# 文件 |
@@ -478,7 +509,7 @@ COM 搜索回退显式设置并读回 Online=false，历史读取也走有预算
 
 验证：WorkspaceCleanupProbe 26/26；逐文件计划、前后盘点及 65 项全部 deleted 回执齐全，同哈希保留源复核。
 
-位置：[Clean-Workspace.ps1](<tools/Clean-Workspace.ps1>)；[applied-20261130.json](<.workbuddy/workspace-cleanup/applied-20261130.json>)；[README.md](<README.md>)。
+入库实现：[Clean-Workspace.ps1](<tools/Clean-Workspace.ps1>)；[README.md](<README.md>)。本机 local 清理回执（忽略输出，未入库）：[applied-20261130.json](<.workbuddy/workspace-cleanup/applied-20261130.json>)。
 
 ## 保留的首轮修复
 
@@ -584,7 +615,7 @@ sc 返回成功后仍确认目标状态；停服失败拒绝删缓存；保留�
 
 位置：[OverviewView.xaml](<src/WinKit/Views/OverviewView.xaml>)；[DiagnosticsViewModel.cs](<src/WinKit/ViewModels/DiagnosticsViewModel.cs>)；[DiagnosticsView.xaml](<src/WinKit/Views/DiagnosticsView.xaml>)；[Program.cs](<tools/IntegrationProbe/Program.cs>)。
 
-## 验证结果
+## 历史 R01–R45 验证结果
 
 | 检查 | 结果 | 范围与依据 |
 | --- | --- | --- |
@@ -602,13 +633,13 @@ sc 返回成功后仍确认目标状态；停服失败拒绝删缓存；保留�
 | 先前保留结果 | 历史证据 | 首轮 UpdateInstaller 18 组 513 项、Exposure 85、npm 50、图标 9 帧与身份策略 21 项通过。未将其计为本轮最终 DLL 的重新验收。 |
 | 静态及交付一致性 | 通过 | 16 份文档、156 处本地引用、101 个唯一本地目标全部存在；5/5 PowerShell AST 无语法错误；发布门槛、git diff --check 与 HTML 脚本语法检查通过。 |
 
-最终集成证据：[integration-report.json](<tools/IntegrationProbe/artifacts/master-delivery/integration-report.json>)；构建日志：[product-build.log](<tools/IntegrationProbe/artifacts/master-delivery/product-build.log>)、[integration-build.log](<tools/IntegrationProbe/artifacts/master-delivery/integration-build.log>)。
+历史本机 local 集成证据（以下 3 份均为忽略输出，未入库）：[integration-report.json](<tools/IntegrationProbe/artifacts/master-delivery/integration-report.json>)；构建日志：[product-build.log](<tools/IntegrationProbe/artifacts/master-delivery/product-build.log>)、[integration-build.log](<tools/IntegrationProbe/artifacts/master-delivery/integration-build.log>)。
 
 - Release DLL SHA-256：`4A13C1CF825DA384D3E23FD64EAC45972AF7C3580A58E51610D2FA3736585224`
 - Release DLL MVID：`c269015b-b4b8-49d8-9c65-6aae1cd198b8`
 - 源/加载程序集一致：`true`；StartupGuard：`true`
 
-其它可复核证据：[latest-results.utf8.txt](<tools/RegistryRemainingProbe/artifacts/latest-results.utf8.txt>)；[report-probe.utf8.json](<tools/ReportProbe/artifacts/task19/report-probe.utf8.json>)；[selftest.log](<tools/Probe/artifacts/master-verified/selftest.log>)；[recovery-selftest.log](<tools/Probe/artifacts/master-verified/recovery-selftest.log>)。
+其它历史本机 local 证据（以下 4 份均为忽略输出，未入库）：[latest-results.utf8.txt](<tools/RegistryRemainingProbe/artifacts/latest-results.utf8.txt>)；[report-probe.utf8.json](<tools/ReportProbe/artifacts/task19/report-probe.utf8.json>)；[selftest.log](<tools/Probe/artifacts/master-verified/selftest.log>)；[recovery-selftest.log](<tools/Probe/artifacts/master-verified/recovery-selftest.log>)。
 
 ## 输出清理
 
@@ -621,7 +652,7 @@ sc 返回成功后仍确认目标状态；停服失败拒绝删缓存；保留�
 | 根目录空 -m | 1 | 0 |
 | 合计 | 65 | 1,069,643,198 |
 
-清单：[applied-20261130.json](<.workbuddy/workspace-cleanup/applied-20261130.json>)；前后盘点：[inventory-before-20261130.json](<.workbuddy/workspace-cleanup/inventory-before-20261130.json>)、[inventory-after-20261130.json](<.workbuddy/workspace-cleanup/inventory-after-20261130.json>)。唯一哈希包及元数据、所有 publish、其它工作树、更新夹具、审查补丁、日志、报告、截图及在用 bin/obj 继续保留。
+历史本机 local 清理证据（以下 3 个链接均为忽略输出，未入库）：[applied-20261130.json](<.workbuddy/workspace-cleanup/applied-20261130.json>)；前后盘点：[inventory-before-20261130.json](<.workbuddy/workspace-cleanup/inventory-before-20261130.json>)、[inventory-after-20261130.json](<.workbuddy/workspace-cleanup/inventory-after-20261130.json>)。唯一哈希包及元数据、所有 publish、其它工作树、更新夹具、审查补丁、日志、报告、截图及在用 bin/obj 继续保留。
 
 ## 验收边界
 
@@ -633,10 +664,10 @@ sc 返回成功后仍确认目标状态；停服失败拒绝删缓存；保留�
 - 恢复拒绝无法安全覆盖的 EFS、重解析点、多链接等目标；已验证受支持 ACL 的普通文件原子替换及共享冲突时保持原件，未覆盖 ReplaceFile 1176/1177 等罕见部分失败、不同 owner/group 的替换、恶意并发祖先连接点替换、所有文件系统与断电故障。
 - 历史导出有固定输入/记录/时长预算并明确标记截断；OS 文件读取或 DPAPI 自身的阻塞不构成严格实时保证。
 
-## 2026-12-01 · 远端 CI 后续
+## 2026-12-01 · 远端 CI 后续（历史记录）
 
 - `master` 的一次推送原先同时触发主工作流和变体打包；现在只有主工作流自动运行，变体工作流改为手动入口。分支/PR 检查会取消过期运行，标签发布采用串行保护；保留全部现有验收门槛，并为主构建设置 45 分钟上限。已推送的修订均已核实每个提交只有一次自动运行。
-- 13 处 Actions 调用升级到已核实的 Node 24 版本；早期检查失败时，未生成的 smoke 日志/启动报告不再触发空产物上传。手动重跑已有标签会重新生成 Release 正文，已在 README 明示。
+- 13 处 Actions 调用升级到已核实的 Node 24 版本；早期检查失败时，未生成的 smoke 日志/启动报告不再触发空产物上传。当时手动重跑已有标签会重新生成 Release 正文，彼时已在 README 明示；本轮 188 项已将重发改为保留正文、只替换附件，现行行为见 README。
 - 实际失败并非重复推送冲突：Windows Server 2025 / .NET 10.0.15 下，`File.Replace` 对含 ADS、未受保护且无 AI 标记的旧式 DACL 目标新增了显式 ACE。日志证明创建 ADS 前后权限完全相同，变化发生在恢复阶段；没有放宽 ACE、owner/group 或继承标记断言来规避失败。
 - 生产修复在创建暂存文件前及替换前只读检查目标 DACL；只要未受保护且无 AI 就拒绝，即使没有 ADS 或继承 ACE 也拒绝。不改原 ACL、不回退为原地覆盖。恢复专项增加完整 SDDL/flags（含 AI）、owner/group、原始 ACE、内容、ADS、创建时间和无暂存残留的拒绝断言；成功夹具只初始化自身新建的 GUID 文件为受支持的现代 ACL。
 - 后续 CI 入口预检还修正两处探针契约：AppData 自启动仅在 dotnet 宿主下前置 DLL，apphost 直接接收模式参数，特殊字符逐项比较、输出上限及继承管道预算继续严格校验；Navigation 的菜单 ViewModel 与内部模型统一使用同一预编译产品程序集，避免链接源码跨程序集调用内部成员导致编译失败。AppData 默认环境三种宿主均通过 123 项；导航 26 项、报告 18 组、后续九个专项夹具及本修订的 WPF 集成均在本地通过。Navigation 默认 TEMP 访问拒绝仍单独保留，隔离夹具目录下的结果不替代默认环境验收。
@@ -645,4 +676,4 @@ sc 返回成功后仍确认目标状态；停服失败拒绝删缓存；保留�
 
 ## 后续入口
 
-[README.md](<README.md>) 说明实际功能、验证和维护命令；[AGENTS.md](<AGENTS.md>) 记录构建入口与副作用边界；[集成探针说明](<tools/IntegrationProbe/README.md>) 说明实际 DLL 与 WPF 夹具契约；[release.yml](<.github/workflows/release.yml>) 是发布门槛依据。本记录是本轮 R01–R45 完成情况的仓库内权威记录，交互页面由同一数据生成。项目记忆未改写。
+[README.md](<README.md>) 说明实际功能、验证和维护命令；[AGENTS.md](<AGENTS.md>) 记录构建入口与副作用边界；[集成探针说明](<tools/IntegrationProbe/README.md>) 说明实际 DLL 与 WPF 夹具契约；[release.yml](<.github/workflows/release.yml>) 是发布门槛依据。本记录保存历史 R01–R45 的仓库内审计结论，并在开头单列本轮 188 项修订状态；历史测试与本轮最终验证分别解读。历史交互页面由当时同一数据生成，项目记忆未改写。
