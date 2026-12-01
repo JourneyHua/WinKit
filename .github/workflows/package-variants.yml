@@ -1,14 +1,14 @@
 name: package-variants
+run-name: Optional packages · ${{ github.ref_name }} · manual
 
+# The main workflow owns automatic validation and tagged release packages.
+# Keep this entry point for an explicit optional-package preview only.
 on:
-  push:
-    branches: ['**']
-    paths:
-      - 'src/WinKit/**'
-      - 'tools/StartupProbe/**'
-      - 'build-variants.ps1'
-      - '.github/workflows/package-variants.yml'
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read

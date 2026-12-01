@@ -1,4 +1,5 @@
 name: build-and-release
+run-name: Build and verify · ${{ inputs.release_tag || github.ref_name }} · ${{ github.event_name }}
 
 on:
   push:
@@ -14,12 +15,19 @@ on:
         required: false
         default: ""
 
+# Supersede stale branch/PR checks, but serialize release attempts without
+# interrupting an in-progress upload or public-update acceptance.
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') && !inputs.release_tag }}
+
 permissions:
   contents: write
 
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 45
     outputs:
       release_version: ${{ steps.release_version.outputs.version }}
       release_tag: ${{ steps.release_version.outputs.release_tag }}
@@ -88,10 +96,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Diff/disk uncertainty regression failed with exit code $LASTEXITCODE" }
           dotnet run --project tools/Probe/Probe.csproj -c Release --no-build -- --ui-settings-selftest
           if ($LASTEXITCODE -ne 0) { throw "UI settings regression failed with exit code $LASTEXITCODE" }
-          foreach ($mode in @("--recovery-selftest", "--selftest-cleanup-selftest")) {
-            dotnet run --project tools/Probe/Probe.csproj -c Release --no-build -- $mode
-            if ($LASTEXITCODE -ne 0) { throw "$mode failed with exit code $LASTEXITCODE" }
-          }
+          dotnet run --project tools/Probe/Probe.csproj -c Release --no-build -- --selftest-cleanup-selftest
+          if ($LASTEXITCODE -ne 0) { throw "Selftest cleanup regression failed with exit code $LASTEXITCODE" }
+
+      - name: File recovery and ACL regression
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          dotnet run --project tools/Probe/Probe.csproj -c Release --no-build -- --recovery-selftest
+          if ($LASTEXITCODE -ne 0) { throw "File recovery regression failed with exit code $LASTEXITCODE" }
 
       - name: Package management and page-cache regression tests
         shell: pwsh

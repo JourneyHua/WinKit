@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using WinKit.Core;
 
@@ -19,6 +20,13 @@ internal static class RecoveryChecks
             Console.WriteLine($"{(value ? "PASS" : "FAIL")} {name}");
             if (value) passed++; else failed++;
         }
+        void CheckAccess(string name, RawSecurityDescriptor before, RawSecurityDescriptor after)
+        {
+            var unchanged = SameAccess(before, after);
+            if (!unchanged || before.GetSddlForm(AccessSections) != after.GetSddlForm(AccessSections))
+                PrintAccessDifference(name, before, after);
+            Check(name, unchanged);
+        }
         bool Refused(Action action)
         {
             try { action(); return false; }
@@ -34,13 +42,53 @@ internal static class RecoveryChecks
             File.WriteAllText(target, "original");
             var snapshot = Snapshot(target, "complete restored data");
             var created = File.GetCreationTimeUtc(target);
-            var acl = new FileInfo(target).GetAccessControl().GetSecurityDescriptorSddlForm(AccessControlSections.Access);
+            var acl = ReadAccess(target);
             File.WriteAllText(target + ":evidence", "retain-current-ADS");
             SnapshotEngine.RestoreFile(snapshot);
             Check("atomic replacement restores complete unnamed stream", File.ReadAllText(target) == "complete restored data");
-            Check("replacement preserves existing ACL", new FileInfo(target).GetAccessControl().GetSecurityDescriptorSddlForm(AccessControlSections.Access) == acl);
+            CheckAccess("replacement preserves existing ACL", acl, ReadAccess(target));
             Check("replacement preserves creation time", File.GetCreationTimeUtc(target) == created);
             Check("replacement retains existing ADS outside snapshot scope", File.ReadAllText(target + ":evidence") == "retain-current-ADS");
+            var protectedTarget = Path.Combine(root, "protected-acl.txt");
+            File.WriteAllText(protectedTarget, "protected original");
+            var protectedSecurity = new FileInfo(protectedTarget).GetAccessControl(AccessSections);
+            protectedSecurity.SetAccessRuleProtection(isProtected: true, preserveInheritance: true);
+            protectedSecurity.AddAccessRule(new FileSystemAccessRule(
+                new SecurityIdentifier(WellKnownSidType.LocalServiceSid, null),
+                FileSystemRights.ReadAttributes, AccessControlType.Allow));
+            new FileInfo(protectedTarget).SetAccessControl(protectedSecurity);
+            var protectedAcl = ReadAccess(protectedTarget);
+            Check("protected ACL fixture differs from inherited staging permissions",
+                protectedAcl.ControlFlags.HasFlag(ControlFlags.DiscretionaryAclProtected) &&
+                protectedAcl.DiscretionaryAcl is not null && protectedAcl.DiscretionaryAcl.Cast<GenericAce>()
+                    .OfType<CommonAce>().Any(ace => !ace.IsInherited && ace.AceQualifier == AceQualifier.AccessAllowed &&
+                        ace.SecurityIdentifier.IsWellKnown(WellKnownSidType.LocalServiceSid) &&
+                        (ace.AccessMask & (int)FileSystemRights.ReadAttributes) != 0) &&
+                DaclBytes(acl.DiscretionaryAcl) != DaclBytes(protectedAcl.DiscretionaryAcl));
+            SnapshotEngine.RestoreFile(Snapshot(protectedTarget, "protected restored"));
+            Check("protected ACL replacement restores content", File.ReadAllText(protectedTarget) == "protected restored");
+            CheckAccess("replacement preserves protected DACL, explicit ACE, owner and group", protectedAcl, ReadAccess(protectedTarget));
+
+            var descriptor = new RawSecurityDescriptor("O:SYG:BAD:AI(A;;FR;;;SY)(A;;FW;;;BA)");
+            var inheritedMetadata = new RawSecurityDescriptor(descriptor.GetSddlForm(AccessSections));
+            inheritedMetadata.SetFlags(inheritedMetadata.ControlFlags ^ ControlFlags.DiscretionaryAclAutoInherited);
+            Check("ACL comparison recognizes AutoInherited-only metadata difference",
+                descriptor.GetSddlForm(AccessControlSections.Access) != inheritedMetadata.GetSddlForm(AccessControlSections.Access) &&
+                SameAccess(descriptor, inheritedMetadata));
+            foreach (var (name, sddl) in new[]
+            {
+                ("owner", "O:BAG:BAD:AI(A;;FR;;;SY)(A;;FW;;;BA)"),
+                ("group", "O:SYG:SYD:AI(A;;FR;;;SY)(A;;FW;;;BA)"),
+                ("ACE access mask", "O:SYG:BAD:AI(A;;FW;;;SY)(A;;FW;;;BA)"),
+                ("ACE identity", "O:SYG:BAD:AI(A;;FR;;;WD)(A;;FW;;;BA)"),
+                ("ACE type", "O:SYG:BAD:AI(D;;FR;;;SY)(A;;FW;;;BA)"),
+                ("ACE order", "O:SYG:BAD:AI(A;;FW;;;BA)(A;;FR;;;SY)"),
+                ("ACE inheritance flags", "O:SYG:BAD:AI(A;ID;FR;;;SY)(A;;FW;;;BA)"),
+                ("DACL protection", "O:SYG:BAD:PAI(A;;FR;;;SY)(A;;FW;;;BA)"),
+                ("auto-inherit request", "O:SYG:BAD:ARAI(A;;FR;;;SY)(A;;FW;;;BA)"),
+            })
+                Check("ACL comparison rejects changed " + name, !SameAccess(descriptor, new RawSecurityDescriptor(sddl)));
+
             using (var locked = new FileStream(target, FileMode.Open, FileAccess.Read, FileShare.Read))
                 Check("sharing failure leaves complete target untouched", Refused(() => SnapshotEngine.RestoreFile(Snapshot(target, "must not appear"))) && File.ReadAllText(target) == "complete restored data");
             Check("failed replacement removes its staging file", Directory.GetFiles(root, ".winkit-restore-*.tmp").Length == 0);
@@ -81,6 +129,52 @@ internal static class RecoveryChecks
         }
         Console.WriteLine($"Recovery checks: {passed} passed, {failed} failed.");
         return failed == 0 ? 0 : 1;
+    }
+
+    private const AccessControlSections AccessSections =
+        AccessControlSections.Access | AccessControlSections.Owner | AccessControlSections.Group;
+
+    private static RawSecurityDescriptor ReadAccess(string path) =>
+        new(new FileInfo(path).GetAccessControl(AccessSections).GetSecurityDescriptorBinaryForm(), 0);
+
+    // Compare every ACE byte (including order, masks, inheritance and object GUIDs),
+    // owner/group and every control bit except the auto-inheritance bookkeeping bit.
+    // In particular, DACL presence, protection and auto-inherit requests are not ignored.
+    private static bool SameAccess(RawSecurityDescriptor before, RawSecurityDescriptor after) =>
+        Equals(before.Owner, after.Owner) && Equals(before.Group, after.Group) &&
+        (before.ControlFlags & ~ControlFlags.DiscretionaryAclAutoInherited) ==
+        (after.ControlFlags & ~ControlFlags.DiscretionaryAclAutoInherited) &&
+        DaclBytes(before.DiscretionaryAcl) == DaclBytes(after.DiscretionaryAcl);
+
+    private static string DaclBytes(RawAcl? acl)
+    {
+        if (acl is null) return "<null>";
+        var bytes = new byte[acl.BinaryLength];
+        acl.GetBinaryForm(bytes, 0);
+        return Convert.ToHexString(bytes);
+    }
+
+    private static void PrintAccessDifference(string name, RawSecurityDescriptor before, RawSecurityDescriptor after)
+    {
+        Console.WriteLine($"ACL DIFF {name}: unchanged access={SameAccess(before, after)}; " +
+            $"legacy Access SDDL equal={before.GetSddlForm(AccessControlSections.Access) == after.GetSddlForm(AccessControlSections.Access)}");
+        Console.WriteLine($"  before SDDL: {before.GetSddlForm(AccessSections)}");
+        Console.WriteLine($"  after  SDDL: {after.GetSddlForm(AccessSections)}");
+        Console.WriteLine($"  owner: {before.Owner} -> {after.Owner}; group: {before.Group} -> {after.Group}");
+        Console.WriteLine($"  flags: {before.ControlFlags} -> {after.ControlFlags}; changed: {before.ControlFlags ^ after.ControlFlags}");
+        Console.WriteLine($"  DACL bytes equal: {DaclBytes(before.DiscretionaryAcl) == DaclBytes(after.DiscretionaryAcl)}");
+        var count = Math.Max(before.DiscretionaryAcl?.Count ?? 0, after.DiscretionaryAcl?.Count ?? 0);
+        for (var i = 0; i < count; i++)
+        {
+            string AceBytes(RawAcl? acl)
+            {
+                if (acl is null || i >= acl.Count) return "<absent>";
+                var bytes = new byte[acl[i].BinaryLength];
+                acl[i].GetBinaryForm(bytes, 0);
+                return Convert.ToHexString(bytes);
+            }
+            Console.WriteLine($"  ACE[{i}]: {AceBytes(before.DiscretionaryAcl)} -> {AceBytes(after.DiscretionaryAcl)}");
+        }
     }
 
     [DllImport("kernel32.dll", EntryPoint = "CreateHardLinkW", CharSet = CharSet.Unicode, SetLastError = true)]
