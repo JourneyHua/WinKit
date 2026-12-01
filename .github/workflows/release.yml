@@ -126,6 +126,9 @@ jobs:
           foreach ($probe in @("ExposureProbe", "MonitorProbe", "ProcessProbe", "EnvironmentProbe", "RemediationProbe", "NetworkMutationProbe", "MutationSetterProbe", "SecurityBackupMutationProbe", "JournalPrewriteProbe")) {
             dotnet run --project "tools/$probe/$probe.csproj" -c Release
             if ($LASTEXITCODE -ne 0) { throw "$probe failed with exit code $LASTEXITCODE" }
+            if ($probe -eq "RemediationProbe") {
+              ./tools/RemediationProbe/ValidatePowerShell.ps1
+            }
           }
 
       - name: WPF integration and bounded performance fixtures

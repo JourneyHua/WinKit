@@ -46,8 +46,14 @@ internal static class CleanupMutationGuardFixture
         var summary = vm.SummaryText;
         var windowCount = System.Windows.Application.Current?.Windows.Count ?? 0;
         var reason = DuplicateFinderService.AutomaticRecycleUnavailableReason;
-        check(!DuplicateFinderService.CanAutomaticallyRecycle && vm.RecycleSafetyText == reason,
-            "Duplicate automatic recycling is closed with an explicit safety explanation");
+        // Automatic recycling is closed; verify the service and UI contract together.
+        var refused = DuplicateFinderService.MoveToRecycleBin([duplicatePath], keepPath, group.Size, group.Hash);
+        check(!DuplicateFinderService.CanAutomaticallyRecycle && !refused.Ok && refused.MovedPaths.Count == 0
+            && refused.Failures.Count == 1 && refused.Failures[0].Contains(reason, StringComparison.Ordinal)
+            && !vm.DeleteGroupDuplicatesCommand.CanExecute(group) && !vm.DeleteFileCommand.CanExecute(duplicate)
+            && vm.RecycleSafetyText == reason && File.ReadAllBytes(keepPath).SequenceEqual(content)
+            && File.ReadAllBytes(duplicatePath).SequenceEqual(content),
+            "Duplicate service refuses recycling and both UI commands stay disabled with files preserved");
 
         var entries = new (string Name, object?[] Arguments)[]
         {

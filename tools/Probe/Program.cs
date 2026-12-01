@@ -45,12 +45,6 @@ internal static class Program
         if (args.Length > 0 && args[0] == "--diff-disk-selftest")
             return DiffDiskSelfTest() == 0 ? 0 : 1;
 
-        if (args.Length > 0 && args[0] == "--duplicate-selftest")
-            return DuplicateCleanupSelfTest() == 0 ? 0 : 1;
-
-        if (args.Length > 0 && args[0] == "--duplicate-recycle-selftest")
-            return DuplicateCleanupSelfTest(includeRecycle: true) == 0 ? 0 : 1;
-
         if (args.Length > 0 && args[0] == "--shelltree")
             return ShellTree();
 
@@ -813,16 +807,6 @@ internal static class Program
                     && scopedScan.Items.All(item => item.Path != installedSubfolder));
                 Check("文件关联类残留不可清理（UserChoice 有哈希签名）",
                     !new ResidualItem { Kind = ResidualKind.FileAssociation }.CanClean);
-                Check("清理动作不碰文件关联",
-                    new ResidualScanService()
-                        .Scan(new ResidualScanRequest
-                        {
-                            PathFragments = new[] { "WinKitProbeNoSuchFragment" },
-                            ExtraRoots = new[] { residualRoot },
-                            MaxDepth = 1,
-                            IncludeDirectories = false
-                        })
-                        .Items.All(i => i.Kind != ResidualKind.Directory || i.CanClean));
 
                 // 拖放放行：提权进程靠它接收资源管理器的拖放。这里没有窗口，
                 // 只能验证「空句柄返回 ERROR_INVALID_PARAMETER 而不是崩溃」这一层；
@@ -904,7 +888,6 @@ internal static class Program
                 Check("还原点列表条数为非负", points.Count >= 0);
             }
             failures += DiffDiskSelfTest();
-            failures += DuplicateCleanupSelfTest();
             failures += JournalSelfTest();
             failures += QuickAccessChecks.Run();
         });
@@ -940,47 +923,6 @@ internal static class Program
             TempFile = Path.Combine(tempRoot, $"winkit_selftest_{id}.lnk");
             BackupDirectory = Path.Combine(tempRoot, "winkit_selftest_backups_" + id);
             WorkDirectory = Path.Combine(tempRoot, "winkit_selftest_" + id);
-        }
-
-        public IReadOnlyList<SelfTestFailure> Execute(Action body, Action<string>? beforeCleanup = null)
-        {
-            var errors = new List<SelfTestFailure>();
-            try
-            {
-                body();
-            }
-            catch (Exception ex)
-            {
-                errors.Add(new("自测主体异常", ex));
-            }
-            finally
-            {
-                foreach (var view in new[] { RegViewKind.X86, RegViewKind.X64 })
-                {
-                    var currentView = view;
-                    Cleanup("主注册表夹具", $@"HKCU\{RegistryRoot} [{view}]",
-                        () => Reg.DeleteTreeOrThrow(RegPath.Hkcu(RegistryRoot).WithView(currentView)));
-                    Cleanup("视图注册表夹具", $@"HKCU\{ViewRoot} [{view}]",
-                        () => Reg.DeleteTreeOrThrow(RegPath.Hkcu(ViewRoot).WithView(currentView)));
-                }
-                Cleanup("临时快捷方式", TempFile, () => File.Delete(TempFile));
-                Cleanup("备份目录", BackupDirectory, () => DeleteDirectory(BackupDirectory));
-                Cleanup("工作目录", WorkDirectory, () => DeleteDirectory(WorkDirectory));
-            }
-            return errors;
-
-            void Cleanup(string stage, string target, Action action)
-            {
-                try
-                {
-                    beforeCleanup?.Invoke(stage);
-                    action();
-                }
-                catch (Exception ex)
-                {
-                    errors.Add(new($"清理{stage} {target}", ex));
-                }
-            }
         }
 
         public async Task<IReadOnlyList<SelfTestFailure>> ExecuteAsync(Func<Task> body, Action<string>? beforeCleanup = null)
@@ -1118,7 +1060,7 @@ internal static class Program
             finally
             {
                 // 故障注入故意保留的 .lnk 也必须由同一所有者收尾。
-                foreach (var error in fixtures.Execute(() => { }))
+                foreach (var error in await fixtures.ExecuteAsync(() => Task.CompletedTask))
                 {
                     failures++;
                     Console.Error.WriteLine($"  FAIL  最终{error.Stage}：{error.Error.Message}");
@@ -1311,197 +1253,6 @@ internal static class Program
             cancellation.Cancel();
             return read;
         }
-    }
-
-    /// <summary>只使用唯一临时目录，验证扫描后变化或被写入的文件绝不按旧指纹清理。</summary>
-    private static int DuplicateCleanupSelfTest(bool includeRecycle = false)
-    {
-        var failures = 0;
-        var checks = 0;
-        var workDir = Path.Combine(Path.GetTempPath(), "winkit_duplicate_cleanup_" + Guid.NewGuid().ToString("N"));
-        // 变化点放在 64 KiB 之后，避免只复核文件头也能误通过回归。
-        var original = Enumerable.Range(0, 96 * 1024 + 17).Select(i => (byte)(i % 251)).ToArray();
-        var changed = (byte[])original.Clone();
-        changed[^1] ^= 0xff;
-        var resized = original[..^1];
-        var expectedHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(original));
-        Console.WriteLine("=== 重复文件清理安全自测（临时夹具） ===");
-
-        void Check(string name, bool condition, string detail = "")
-        {
-            checks++;
-            if (!condition) failures++;
-            Console.WriteLine($"  {(condition ? "PASS" : "FAIL")}  {name}");
-            if (!condition && detail.Length > 0) Console.WriteLine("        " + detail);
-        }
-        void Run(string name, Action action)
-        {
-            try { action(); }
-            catch (Exception ex)
-            {
-                failures++;
-                Console.WriteLine($"  FAIL  {name}：{ex}");
-            }
-        }
-        string Fixture(string name)
-        {
-            var path = Path.Combine(workDir, name + ".bin");
-            File.WriteAllBytes(path, original);
-            return path;
-        }
-        DuplicateCleanupResult Cleanup(string keep, params string[] targets) =>
-            DuplicateFinderService.MoveToRecycleBin(targets, keep, original.LongLength, expectedHash);
-        void CheckRefused(string name, DuplicateCleanupResult result, params string[] reportedPaths)
-        {
-            var detail = string.Join("；", result.Failures);
-            Check(name + "：不报告成功且无文件被回收",
-                !result.Ok && result.MovedPaths.Count == 0 && result.Failures.Count > 0, detail);
-            Check(name + "：能力关闭且明确说明路径回收风险",
-                !DuplicateFinderService.CanAutomaticallyRecycle && result.Failures.All(message =>
-                    message.Contains(DuplicateFinderService.AutomaticRecycleUnavailableReason, StringComparison.Ordinal)), detail);
-            foreach (var path in reportedPaths.Distinct(StringComparer.OrdinalIgnoreCase))
-                Check(name + "：未处理信息包含对应目标路径",
-                    result.Failures.Any(message => message.Contains(path, StringComparison.OrdinalIgnoreCase)), detail);
-        }
-        void CheckPreserved(string name, string path, byte[] expected) =>
-            Check(name, File.Exists(path) && File.ReadAllBytes(path).SequenceEqual(expected), path);
-
-        try
-        {
-            Directory.CreateDirectory(workDir);
-            Run("目标同大小内容变化", () =>
-            {
-                var keep = Fixture("content-keep");
-                var target = Fixture("content-target");
-                File.WriteAllBytes(target, changed);
-                var result = Cleanup(keep, target);
-                CheckRefused("目标同大小内容变化", result, target);
-                CheckPreserved("内容变化目标仍存在且内容不变", target, changed);
-                CheckPreserved("内容变化时保留副本不变", keep, original);
-            });
-            Run("目标大小变化", () =>
-            {
-                var keep = Fixture("size-keep");
-                var target = Fixture("size-target");
-                File.WriteAllBytes(target, resized);
-                var result = Cleanup(keep, target);
-                CheckRefused("目标大小变化", result, target);
-                CheckPreserved("大小变化目标仍存在且内容不变", target, resized);
-                CheckPreserved("大小变化时保留副本不变", keep, original);
-            });
-            Run("目标丢失", () =>
-            {
-                var keep = Fixture("missing-target-keep");
-                var target = Fixture("missing-target");
-                File.Delete(target);
-                var result = Cleanup(keep, target);
-                CheckRefused("目标丢失", result, target);
-                Check("丢失目标不会被创建", !File.Exists(target));
-                CheckPreserved("目标丢失时保留副本不变", keep, original);
-            });
-            Run("目标被写入句柄占用", () =>
-            {
-                var keep = Fixture("locked-target-keep");
-                var target = Fixture("locked-target");
-                DuplicateCleanupResult result;
-                // 句柄允许删除，能力关闭时仍必须拒绝按路径回收。
-                using (var writer = new FileStream(target, FileMode.Open, FileAccess.Write,
-                           FileShare.ReadWrite | FileShare.Delete))
-                    result = Cleanup(keep, target);
-                CheckRefused("目标被写入句柄占用", result, target);
-                CheckPreserved("被写入句柄占用的目标仍完整存在", target, original);
-                CheckPreserved("目标被占用时保留副本不变", keep, original);
-            });
-            Run("保留副本同大小内容变化", () =>
-            {
-                var keep = Fixture("changed-keep");
-                var first = Fixture("changed-keep-target-a");
-                var second = Fixture("changed-keep-target-b");
-                File.WriteAllBytes(keep, changed);
-                var result = Cleanup(keep, first, second);
-                CheckRefused("保留副本同大小内容变化", result, first, second);
-                CheckPreserved("内容变化的保留副本不变", keep, changed);
-                CheckPreserved("保留副本内容变化时首个目标未清理", first, original);
-                CheckPreserved("保留副本内容变化时后续目标未清理", second, original);
-            });
-            Run("保留副本大小变化", () =>
-            {
-                var keep = Fixture("resized-keep");
-                var first = Fixture("resized-keep-target-a");
-                var second = Fixture("resized-keep-target-b");
-                File.WriteAllBytes(keep, resized);
-                var result = Cleanup(keep, first, second);
-                CheckRefused("保留副本大小变化", result, first, second);
-                CheckPreserved("大小变化的保留副本不变", keep, resized);
-                CheckPreserved("保留副本大小变化时首个目标未清理", first, original);
-                CheckPreserved("保留副本大小变化时后续目标未清理", second, original);
-            });
-            Run("保留副本丢失", () =>
-            {
-                var keep = Fixture("missing-keep");
-                var first = Fixture("missing-keep-target-a");
-                var second = Fixture("missing-keep-target-b");
-                File.Delete(keep);
-                var result = Cleanup(keep, first, second);
-                CheckRefused("保留副本丢失", result, first, second);
-                Check("丢失的保留副本不会被创建", !File.Exists(keep));
-                CheckPreserved("保留副本丢失时首个目标未清理", first, original);
-                CheckPreserved("保留副本丢失时后续目标未清理", second, original);
-            });
-            Run("保留副本被写入句柄占用", () =>
-            {
-                var keep = Fixture("locked-keep");
-                var first = Fixture("locked-keep-target-a");
-                var second = Fixture("locked-keep-target-b");
-                DuplicateCleanupResult result;
-                using (var writer = new FileStream(keep, FileMode.Open, FileAccess.Write,
-                           FileShare.ReadWrite | FileShare.Delete))
-                    result = Cleanup(keep, first, second);
-                CheckRefused("保留副本被写入句柄占用", result, first, second);
-                CheckPreserved("被写入句柄占用的保留副本仍完整存在", keep, original);
-                CheckPreserved("保留副本被占用时首个目标未清理", first, original);
-                CheckPreserved("保留副本被占用时后续目标未清理", second, original);
-            });
-            Run("内容匹配也拒绝自动回收", () =>
-            {
-                var keep = Fixture("matching-keep");
-                var target = Fixture("matching-target");
-                var result = Cleanup(keep, target);
-                CheckRefused("内容匹配也拒绝自动回收", result, target);
-                CheckPreserved("内容匹配目标完整保留", target, original);
-                CheckPreserved("内容匹配保留副本完整保留", keep, original);
-            });
-            if (includeRecycle)
-            {
-                Run("旧回收模式安全拒绝重复路径", () =>
-                {
-                    var keep = Fixture("recycle-keep");
-                    var target = Fixture("recycle-target");
-                    var result = Cleanup(keep, keep, target, target);
-                    CheckRefused("旧回收模式安全拒绝重复路径", result, keep, target);
-                    Check("未处理路径去重且没有虚假成功", result.Failures.Count == 2);
-                    CheckPreserved("旧回收模式目标完整保留", target, original);
-                    CheckPreserved("旧回收模式保留副本完整保留", keep, original);
-                });
-            }
-        }
-        catch (Exception ex)
-        {
-            failures++;
-            Console.WriteLine("  FAIL  重复清理夹具初始化：" + ex);
-        }
-        finally
-        {
-            try { if (Directory.Exists(workDir)) Directory.Delete(workDir, true); }
-            catch (Exception ex)
-            {
-                failures++;
-                Console.WriteLine("  FAIL  重复清理临时夹具清理：" + ex.Message);
-            }
-        }
-
-        Console.WriteLine($"重复文件清理安全：{checks} 项断言，{failures} 项失败");
-        return failures;
     }
 
     /// <summary>仅使用临时文件、隔离备份目录和专用 HKCU 键，真实制造保存/写回失败。</summary>

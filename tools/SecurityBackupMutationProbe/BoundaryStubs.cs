@@ -34,10 +34,13 @@ namespace System.Windows.Input
         public static void InvalidateRequerySuggested() => RequerySuggested?.Invoke(null, EventArgs.Empty);
     }
 }
-namespace WinKit.Core
+namespace WinKit.ViewModels
 {
     public interface IModule { void Refresh(); }
     public interface IModuleActivation : IModule { void OnActivated(); void OnDeactivated(); }
+}
+namespace WinKit.Core
+{
     public sealed record BackupListing(IReadOnlyList<FileInfo> Files, IReadOnlyList<string> Errors);
     public sealed record BackupPreview(string Title, string TargetsText, string ContentHash, bool RequiresElevation);
     public sealed record JournalRestoreResult(bool Succeeded, string Message);

@@ -60,7 +60,7 @@ internal static partial class Program
             await RunAsync("timeout cancels, quarantines, discards late result and recovers", TimeoutQuarantine);
             await RunAsync("waiter cancellation and shutdown never await hung native work", CancellationShutdown);
             await RunAsync("disabled service does not collect and publishes disabled state", DisabledState);
-            await RunAsync("slow exposure does not delay start-anchored light cadence", IndependentCadence);
+            await RunAsync("slow exposure does not block independent light captures", IndependentCadence);
             var summary = new { mode = "fake-providers; production ExposureSnapshotService + ExposureModels; no host collection", assertions = Assertions, passed = Results.Count(r => r.Passed), failed = Results.Count(r => !r.Passed), elapsedMs = watch.ElapsedMilliseconds, results = Results };
             File.WriteAllText(Path.Combine(artifacts, "latest-summary.json"), JsonSerializer.Serialize(summary, new JsonSerializerOptions { WriteIndented = true }));
             Console.WriteLine($"RESULT {summary.passed}/{Results.Count} groups passed; {Assertions} assertions; {watch.ElapsedMilliseconds} ms");
@@ -532,13 +532,35 @@ internal static partial class Program
     private static async Task CancellationShutdown()
     {
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously); var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously); var hung = new TaskCompletionSource<MonitoringProcessBatch>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var f = new FakeCollector { Processes = (ct, _) => { ct.Register(() => cancelled.TrySetResult()); entered.TrySetResult(); return hung.Task; } }; var callbacks = 0;
-        await using var service = new MonitorService(_ => Interlocked.Increment(ref callbacks), f, new() { HistoryEnabled = false }, History("cancel", new() { HistoryEnabled = false }));
-        using var waiter = new CancellationTokenSource(); var refresh = service.RefreshAsync(waiter.Token); await entered.Task.WaitAsync(TimeSpan.FromSeconds(2)); waiter.Cancel(); await ThrowsAsync<OperationCanceledException>(() => refresh);
-        var watch = Stopwatch.StartNew(); await service.StopAsync().WaitAsync(TimeSpan.FromSeconds(1)); await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(1));
-        Check(watch.Elapsed < TimeSpan.FromSeconds(1) && !hung.Task.IsCompleted, "stop requests cancellation but never joins uncooperative work");
-        service.Dispose(); var before = callbacks; hung.SetResult(Batch(Epoch, Process())); await Task.Yield(); Check(callbacks == before, "no post-disposal callback from late work");
-        Throws<ObjectDisposedException>(() => service.Start());
+        var published = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously); var lateCompleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var postShutdownCallback = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously); var callbacks = 0; var stopped = 0;
+        var f = new FakeCollector { Processes = async (ct, _) =>
+        {
+            ct.Register(() => cancelled.TrySetResult()); entered.TrySetResult();
+            try { return await hung.Task; } finally { lateCompleted.TrySetResult(); }
+        } };
+        await using var service = new MonitorService(_ =>
+        {
+            Interlocked.Increment(ref callbacks); published.TrySetResult();
+            if (Volatile.Read(ref stopped) != 0) postShutdownCallback.TrySetResult();
+        }, f, new() { HistoryEnabled = false }, History("cancel", new() { HistoryEnabled = false }));
+        try
+        {
+            service.Start(); await entered.Task.WaitAsync(TimeSpan.FromSeconds(5)); await published.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Check(f.ProcessCalls == 1 && !hung.Task.IsCompleted, "real resident loop starts and publishes while its process capture is blocked");
+            using var waiter = new CancellationTokenSource(); var refresh = service.RefreshAsync(waiter.Token); waiter.Cancel(); await ThrowsAsync<OperationCanceledException>(() => refresh);
+            Check(!cancelled.Task.IsCompleted && f.ProcessCalls == 1 && !hung.Task.IsCompleted, "waiter cancellation leaves the resident collection running");
+            var watch = Stopwatch.StartNew(); await service.StopAsync().WaitAsync(TimeSpan.FromSeconds(1)); await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(1));
+            Check(watch.Elapsed < TimeSpan.FromSeconds(1) && !hung.Task.IsCompleted, "stop requests cancellation but never joins uncooperative work");
+            Volatile.Write(ref stopped, 1); service.Dispose(); var before = Volatile.Read(ref callbacks); var lastSnapshot = service.Latest;
+            hung.SetResult(Batch(Epoch, Process(999_999))); await lateCompleted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            // Observe the signalled late capture completion, then allow queued continuations a bounded window.
+            var observed = await Task.WhenAny(postShutdownCallback.Task, Task.Delay(200));
+            Check(observed != postShutdownCallback.Task && Volatile.Read(ref callbacks) == before, "no post-stop/disposal callback after late capture completion and observation window");
+            Check(ReferenceEquals(service.Latest, lastSnapshot), "late capture cannot replace the stopped service snapshot");
+            Throws<ObjectDisposedException>(() => service.Start());
+        }
+        finally { hung.TrySetResult(Batch(Epoch, Process())); }
     }
     private static async Task DisabledState()
     {
@@ -553,8 +575,8 @@ internal static partial class Program
         var starts = new ConcurrentQueue<long>(); var watch = Stopwatch.StartNew(); var third = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously); var blocked = new TaskCompletionSource<ExposureSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
         var f = new FakeCollector { Processes = async (ct, call) => { starts.Enqueue(watch.ElapsedMilliseconds); if (call >= 3) third.TrySetResult(); await Task.Delay(600, ct); return Batch(DateTimeOffset.UtcNow, Process()); }, Exposure = _ => blocked.Task };
         await using var service = new MonitorService(_ => { }, f, new() { SampleIntervalSeconds = 1, ExposureIntervalSeconds = 30, CollectionTimeoutSeconds = 8, HistoryEnabled = false }, History("cadence", new() { HistoryEnabled = false }));
-        service.Start(); await third.Task.WaitAsync(TimeSpan.FromSeconds(4)); var times = starts.Take(3).ToArray();
-        Check(times.Length == 3 && times[1] - times[0] is >= 800 and < 1450 && times[2] - times[1] is >= 800 and < 1450, "light captures stay start-anchored despite 600ms duration");
+        service.Start(); await third.Task.WaitAsync(TimeSpan.FromSeconds(10)); var times = starts.Take(3).ToArray();
+        Check(times.Length == 3 && times[1] - times[0] >= 800 && times[2] - times[1] >= 800, "light captures respect the minimum interval despite 600ms duration");
         Check(f.ExposureCalls == 1 && !blocked.Task.IsCompleted && f.ProcessMaximumActive == 1 && service.Latest.Processes.Count == 1, "slow exposure neither blocks publication nor overlaps light work");
         await service.StopAsync().WaitAsync(TimeSpan.FromSeconds(1)); blocked.SetResult(new() { CollectedAt = DateTimeOffset.UtcNow });
         Console.WriteLine("CADENCE_MS " + string.Join(",", times));

@@ -25,7 +25,7 @@ internal static class UiSettingsChecks
             const string damaged = """
                 {"Theme":999,"Density":-1,"WindowWidth":"Infinity","WindowHeight":-8,
                  "WindowLeft":"-Infinity","WindowTop":"NaN","LastModuleKey":null,
-                 "CollapsedGroups":null,"ExpandedGroups":null}
+                 "CollapsedGroups":null,"ExpandedGroups":null,"KeepInTrayOnClose":true}
                 """;
             File.WriteAllText(path, damaged);
             var loaded = UiSettingsService.Load(path);
@@ -33,6 +33,7 @@ internal static class UiSettingsChecks
             Check("invalid dimensions cannot reach WPF", loaded.WindowWidth == defaults.WindowWidth && loaded.WindowHeight == defaults.WindowHeight);
             Check("invalid coordinates use automatic placement", double.IsNaN(loaded.WindowLeft) && double.IsNaN(loaded.WindowTop));
             Check("null navigation settings are usable", loaded.LastModuleKey == "overview" && loaded.CollapsedGroups.Count == 0 && loaded.ExpandedGroups.Count == 0);
+            Check("valid fields survive correction of damaged preferences", loaded.KeepInTrayOnClose);
             Check("loading does not overwrite configuration", File.ReadAllText(path) == damaged);
             File.WriteAllText(path, """
                 {"Theme":2,"Density":1,"WindowWidth":1440,"WindowHeight":900,
