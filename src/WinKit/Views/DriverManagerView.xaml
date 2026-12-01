@@ -80,6 +80,9 @@
                     <Button Content="检查驱动更新" Style="{StaticResource BtnPrimary}" Margin="0,0,6,4"
                             ToolTip="通过 Windows Update 查找可用的驱动更新"
                             Command="{Binding CheckWindowsUpdatesCommand}" />
+                    <Button Content="取消检查" Style="{StaticResource BtnBase}" Margin="0,0,6,4"
+                            Visibility="{Binding IsSearchingUpdates, Converter={StaticResource BoolToVis}}"
+                            Command="{Binding CancelUpdateSearchCommand}" />
                     <Button Content="刷新驱动列表" Style="{StaticResource BtnBase}" Margin="0,0,6,4"
                             Command="{Binding RefreshCommand}" />
                     <Button Content="{Binding RestoreBackupText}" Style="{StaticResource BtnBase}" Margin="0,0,0,4"

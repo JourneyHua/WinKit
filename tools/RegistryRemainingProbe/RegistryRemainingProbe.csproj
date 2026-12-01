@@ -9,6 +9,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/WinKit/Core/Mvvm.cs" Link="Mvvm.cs" />
+    <Compile Include="../../src/WinKit/Core/SystemSettingSnapshot.cs" Link="SystemSettingSnapshot.cs" />
+    <Compile Include="../../src/WinKit/Services/PublisherSignatureVerifier.cs" Link="PublisherSignatureVerifier.cs" />
     <Compile Include="../../src/WinKit/Services/RegistryCleanupSafety.cs" Link="RegistryCleanupSafety.cs" />
     <Compile Include="../../src/WinKit/Services/RegistryAuditService.cs" Link="RegistryAuditService.cs" />
     <Compile Include="../../src/WinKit/Services/FileAssocService.cs" Link="FileAssocService.cs" />

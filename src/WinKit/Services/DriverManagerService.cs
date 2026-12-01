@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -47,7 +48,7 @@ public sealed class DriverBackupEntry
     public string Summary => $"{OriginalName} ({PublishedName}) · {Provider} · v{Version}";
 }
 
-public sealed class WindowsDriverUpdateItem : ObservableObject
+public sealed class WindowsDriverUpdateItem : ObservableObject, IDisposable
 {
     public string UpdateId { get; init; } = "";
     public string Title { get; init; } = "";
@@ -55,7 +56,14 @@ public sealed class WindowsDriverUpdateItem : ObservableObject
     public string Model { get; init; } = "";
     public string DriverClass { get; init; } = "";
     public string Description { get; init; } = "";
-    public object? ComUpdateObject { get; init; }
+    private object? _comUpdateObject;
+    public object? ComUpdateObject { get => _comUpdateObject; init => _comUpdateObject = value; }
+
+    public void Dispose()
+    {
+        var update = Interlocked.Exchange(ref _comUpdateObject, null);
+        if (update is not null && Marshal.IsComObject(update)) Marshal.ReleaseComObject(update);
+    }
 
     public string DetailText => string.IsNullOrWhiteSpace(Manufacturer) && string.IsNullOrWhiteSpace(Model)
         ? Description
@@ -118,7 +126,6 @@ public sealed class DriverManagerService
     public DriverManagerService()
     {
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-        Directory.CreateDirectory(DriverBackupRoot);
     }
 
     private static Encoding GetPnpEncoding() => AppManagerService.GetOemEncoding();
@@ -356,13 +363,11 @@ public sealed class DriverManagerService
     }
 
     public async Task<(bool Success, bool InUseNeedsForce, string Message)> UninstallDriverAsync(
-        DriverPackageItem driver,
-        bool force = false)
+        DriverPackageItem driver)
     {
-        var forceArg = force ? " /force" : "";
         var (code, output, err) = await AppManagerService.RunProcessAsync(
             "pnputil.exe",
-            $"/delete-driver {driver.PublishedName} /uninstall{forceArg}",
+            $"/delete-driver {driver.PublishedName} /uninstall",
             TimeSpan.FromMinutes(2),
             GetPnpEncoding());
 
@@ -370,7 +375,7 @@ public sealed class DriverManagerService
         if (code == 0)
             return (true, false, $"已卸载驱动包：{driver.DisplayTitle}");
 
-        var inUse = !force && (combined.Contains("currently in use", StringComparison.OrdinalIgnoreCase)
+        var inUse = (combined.Contains("currently in use", StringComparison.OrdinalIgnoreCase)
                                || combined.Contains("正在使用", StringComparison.OrdinalIgnoreCase)
                                || combined.Contains("一个或多个设备", StringComparison.OrdinalIgnoreCase)
                                || combined.Contains("one or more devices", StringComparison.OrdinalIgnoreCase));
@@ -466,59 +471,98 @@ public sealed class DriverManagerService
     /// <summary>
     /// 通过 Windows Update COM 接口搜索微软官方 WHQL 驱动更新（IsInstalled=0 and Type='Driver' and IsHidden=0）。
     /// </summary>
-    public Task<(List<WindowsDriverUpdateItem> Updates, string? Error)> SearchWindowsDriverUpdatesAsync()
+    [ComVisible(true)]
+    [ClassInterface(ClassInterfaceType.AutoDispatch)]
+    public sealed class SearchCompletedCallback
+    {
+        [DispId(0)]
+        public void Invoke(object searchJob, object callbackArgs) { }
+    }
+
+    private static void ReleaseCom(object? value)
+    {
+        if (value is not null && Marshal.IsComObject(value)) Marshal.ReleaseComObject(value);
+    }
+
+    public Task<(List<WindowsDriverUpdateItem> Updates, string? Error)> SearchWindowsDriverUpdatesAsync(
+        CancellationToken cancellationToken = default)
     {
         return Task.Run(() =>
         {
             var list = new List<WindowsDriverUpdateItem>();
+            object? session = null, searcher = null, job = null, searchResult = null, updates = null;
+            var callback = new SearchCompletedCallback();
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var sessionType = Type.GetTypeFromProgID("Microsoft.Update.Session");
-                if (sessionType is null)
-                    return (list, "系统未提供 Microsoft.Update.Session 接口");
-
-                dynamic session = Activator.CreateInstance(sessionType)!;
-                dynamic searcher = session.CreateUpdateSearcher();
-                dynamic searchResult = searcher.Search("IsInstalled=0 and Type='Driver' and IsHidden=0");
-                dynamic updates = searchResult.Updates;
-                int count = (int)updates.Count;
-
+                if (sessionType is null) return (list, "系统未提供 Microsoft.Update.Session 接口");
+                session = Activator.CreateInstance(sessionType)!;
+                searcher = ((dynamic)session).CreateUpdateSearcher();
+                job = ((dynamic)searcher).BeginSearch("IsInstalled=0 and Type='Driver' and IsHidden=0", callback, null);
+                var clock = Stopwatch.StartNew();
+                while (!(bool)((dynamic)job).IsCompleted)
+                {
+                    if (cancellationToken.IsCancellationRequested || clock.Elapsed > TimeSpan.FromMinutes(2))
+                    {
+                        ((dynamic)job).RequestAbort();
+                        cancellationToken.ThrowIfCancellationRequested();
+                        throw new TimeoutException("驱动更新搜索超过两分钟，已请求取消，请稍后重试。");
+                    }
+                    Thread.Sleep(100);
+                }
+                cancellationToken.ThrowIfCancellationRequested();
+                searchResult = ((dynamic)searcher).EndSearch(job);
+                updates = ((dynamic)searchResult).Updates;
+                int count = (int)((dynamic)updates).Count;
                 for (var i = 0; i < count; i++)
                 {
-                    dynamic u = updates.Item(i);
-                    string title = "";
-                    string desc = "";
-                    string mfg = "";
-                    string model = "";
-                    string cls = "";
-                    string id = "";
-
-                    try { title = (string)u.Title; } catch (Exception) { }
-                    try { desc = (string)u.Description; } catch (Exception) { }
-                    try { mfg = (string)u.DriverManufacturer; } catch (Exception) { }
-                    try { model = (string)u.DriverModel; } catch (Exception) { }
-                    try { cls = (string)u.DriverClass; } catch (Exception) { }
-                    try { id = (string)u.Identity.UpdateID; } catch (Exception) { }
-
-                    list.Add(new WindowsDriverUpdateItem
+                    cancellationToken.ThrowIfCancellationRequested();
+                    object? update = null, identity = null;
+                    try
                     {
-                        UpdateId = id,
-                        Title = string.IsNullOrWhiteSpace(title) ? $"{mfg} {model}".Trim() : title,
-                        Manufacturer = mfg,
-                        Model = model,
-                        DriverClass = cls,
-                        Description = desc,
-                        ComUpdateObject = u
-                    });
+                        update = ((dynamic)updates).Item(i);
+                        dynamic u = update;
+                        string title = (string)u.Title;
+                        string description = (string)u.Description;
+                        string manufacturer = (string)u.DriverManufacturer;
+                        string model = (string)u.DriverModel;
+                        string driverClass = (string)u.DriverClass;
+                        identity = u.Identity;
+                        string id = (string)((dynamic)identity).UpdateID;
+                        list.Add(new WindowsDriverUpdateItem
+                        {
+                            UpdateId = id, Title = string.IsNullOrWhiteSpace(title) ? $"{manufacturer} {model}".Trim() : title,
+                            Manufacturer = manufacturer, Model = model, DriverClass = driverClass,
+                            Description = description, ComUpdateObject = update
+                        });
+                        update = null; // 条目在替换或安装完成时释放其更新对象。
+                    }
+                    finally { ReleaseCom(identity); ReleaseCom(update); }
                 }
-
                 return (list, (string?)null);
+            }
+            catch (OperationCanceledException)
+            {
+                foreach (var item in list) item.Dispose();
+                throw;
             }
             catch (Exception ex)
             {
+                foreach (var item in list) item.Dispose();
+                list.Clear();
                 return (list, $"在线扫描驱动更新失败：{ex.Message}");
             }
-        });
+            finally
+            {
+                if (job is not null)
+                {
+                    try { ((dynamic)job).CleanUp(); } catch (Exception) { }
+                }
+                ReleaseCom(updates); ReleaseCom(searchResult); ReleaseCom(job); ReleaseCom(searcher); ReleaseCom(session);
+                GC.KeepAlive(callback);
+            }
+        }, cancellationToken);
     }
 
     internal Task<WindowsDriverInstallResult> InstallWindowsDriverUpdatesAsync(
@@ -543,6 +587,8 @@ public sealed class DriverManagerService
                 return new(installed, issues, warnings.Count == 0 ? null : string.Join(" ", warnings), rebootRequired);
             }
 
+            dynamic? session = null, toDownload = null, downloader = null, dlResult = null,
+                toInstall = null, installer = null, instResult = null;
             try
             {
                 var sessionType = Type.GetTypeFromProgID("Microsoft.Update.Session");
@@ -550,8 +596,8 @@ public sealed class DriverManagerService
                 if (sessionType is null || collType is null)
                     return Finish("系统 Windows Update 组件不可用。");
 
-                dynamic session = Activator.CreateInstance(sessionType)!;
-                dynamic toDownload = Activator.CreateInstance(collType)!;
+                session = Activator.CreateInstance(sessionType)!;
+                toDownload = Activator.CreateInstance(collType)!;
                 var downloadItems = new List<WindowsDriverUpdateItem>();
                 foreach (var item in items)
                 {
@@ -568,16 +614,16 @@ public sealed class DriverManagerService
                     return Finish("没有可安装的官方驱动更新项。");
 
                 progress?.Invoke($"正在通过 Windows Update 下载 {downloadItems.Count} 个官方驱动包…");
-                dynamic downloader = session.CreateUpdateDownloader();
+                downloader = session.CreateUpdateDownloader();
                 downloader.Updates = toDownload;
-                dynamic dlResult = downloader.Download();
+                dlResult = downloader.Download();
                 int dlCode = (int)dlResult.ResultCode;
                 if (dlCode != succeeded)
                     warnings.Add(dlCode == succeededWithErrors
                         ? "Windows Update 下载时报告错误（状态码 3）。"
                         : $"驱动下载未完成（状态码 {dlCode}）。");
 
-                dynamic toInstall = Activator.CreateInstance(collType)!;
+                toInstall = Activator.CreateInstance(collType)!;
                 var installItems = new List<WindowsDriverUpdateItem>();
                 for (var i = 0; i < downloadItems.Count; i++)
                 {
@@ -586,10 +632,15 @@ public sealed class DriverManagerService
                     if (!(bool)update.IsDownloaded)
                     {
                         dynamic dlItem = dlResult.GetUpdateResult(i);
-                        issues[item] = FormatUpdateIssue("未下载完成", (int)dlItem.ResultCode, (int)dlItem.HResult);
+                        try { issues[item] = FormatUpdateIssue("未下载完成", (int)dlItem.ResultCode, (int)dlItem.HResult); }
+                        finally { ReleaseCom(dlItem); }
                         continue;
                     }
-                    if (dlCode is not (succeeded or succeededWithErrors)) continue;
+                    if (dlCode is not (succeeded or succeededWithErrors))
+                    {
+                        issues[item] = FormatUpdateIssue("下载阶段未成功，未尝试安装", dlCode, (int)dlResult.HResult);
+                        continue;
+                    }
                     toInstall.Add(update);
                     installItems.Add(item);
                 }
@@ -598,9 +649,9 @@ public sealed class DriverManagerService
                     return Finish("本次没有安装驱动更新。");
 
                 progress?.Invoke($"正在安装 {installItems.Count} 个已下载的官方驱动更新…");
-                dynamic installer = session.CreateUpdateInstaller();
+                installer = session.CreateUpdateInstaller();
                 installer.Updates = toInstall;
-                dynamic instResult = installer.Install();
+                instResult = installer.Install();
                 rebootRequired = (bool)instResult.RebootRequired;
                 int instCode = (int)instResult.ResultCode;
                 if (instCode != succeeded)
@@ -612,16 +663,27 @@ public sealed class DriverManagerService
                 {
                     var item = installItems[i];
                     dynamic instItem = instResult.GetUpdateResult(i);
-                    int itemCode = (int)instItem.ResultCode;
-                    if (itemCode == succeeded) installed.Add(item);
-                    else issues[item] = FormatUpdateIssue("未确认安装成功", itemCode, (int)instItem.HResult);
+                    try
+                    {
+                        int itemCode = (int)instItem.ResultCode;
+                        if (itemCode == succeeded) installed.Add(item);
+                        else issues[item] = FormatUpdateIssue("未确认安装成功", itemCode, (int)instItem.HResult);
+                    }
+                    finally { ReleaseCom(instItem); }
                 }
 
                 return Finish();
             }
             catch (Exception ex)
             {
+                foreach (var item in items.Where(item => !installed.Contains(item) && !issues.ContainsKey(item)))
+                    issues[item] = $"驱动更新操作中断：{ex.Message}";
                 return Finish($"Windows Update 驱动更新操作未完成：{ex.Message}");
+            }
+            finally
+            {
+                ReleaseCom(instResult); ReleaseCom(installer); ReleaseCom(toInstall); ReleaseCom(dlResult);
+                ReleaseCom(downloader); ReleaseCom(toDownload); ReleaseCom(session);
             }
         });
     }

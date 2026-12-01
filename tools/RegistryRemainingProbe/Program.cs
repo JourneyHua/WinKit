@@ -187,7 +187,7 @@ static class Program
         var servicesReply = new TaskCompletionSource<(int, string, string?)>(TaskCreationOptions.RunContinuationsAsynchronously);
         var tasksReply = new TaskCompletionSource<(int, string, string?)>(TaskCreationOptions.RunContinuationsAsynchronously);
         var serviceCalls = 0; var taskCalls = 0;
-        AppManagerService.Runner = (exe, _, _) => exe == "sc.exe" ? (++serviceCalls == 1 ? servicesReply.Task : Reply(0, State(4, "RUNNING"))) : (++taskCalls == 1 ? tasksReply.Task : Reply(0, "[]"));
+        AppManagerService.Runner = (exe, _, _) => Path.GetFileName(exe).Equals("sc.exe", StringComparison.OrdinalIgnoreCase) ? (++serviceCalls == 1 ? servicesReply.Task : Reply(0, State(4, "RUNNING"))) : (++taskCalls == 1 ? tasksReply.Task : Reply(0, "[]"));
         var vm = new StartupServiceViewModel(new ChangeJournal(), _ => { });
         vm.SubView = "services";
         vm.SubView = "tasks";

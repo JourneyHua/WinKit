@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Windows;
+using System.Windows.Input;
 using WinKit.Core;
 using WinKit.Services;
 
@@ -22,18 +23,19 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
 
         Installed = new ObservableCollection<WindowsUpdateInfo>();
 
-        RefreshCommand = new RelayCommand(() => _ = RefreshAsync());
-        Pause7Command = new RelayCommand(() => Pause(7));
-        Pause14Command = new RelayCommand(() => Pause(14));
-        Pause35Command = new RelayCommand(() => Pause(35));
-        ResumeCommand = new RelayCommand(Resume);
-        CleanCacheCommand = new RelayCommand(() => _ = CleanCacheAsync());
-        RestartServiceCommand = new RelayCommand(() => _ = RestartServiceAsync());
+        RefreshCommand = new RelayCommand(() => _ = RefreshAsync(), () => !IsBusy);
+        Pause7Command = new RelayCommand(() => Pause(7), () => !IsBusy);
+        Pause14Command = new RelayCommand(() => Pause(14), () => !IsBusy);
+        Pause35Command = new RelayCommand(() => Pause(35), () => !IsBusy);
+        ResumeCommand = new RelayCommand(Resume, () => !IsBusy);
+        CleanCacheCommand = new RelayCommand(() => _ = CleanCacheAsync(), () => !IsBusy);
+        RestartServiceCommand = new RelayCommand(() => _ = RestartServiceAsync(), () => !IsBusy);
         OpenSettingsCommand = new RelayCommand(OpenSettings);
         OpenCacheFolderCommand = new RelayCommand(OpenCacheFolder);
     }
 
     public ObservableCollection<WindowsUpdateInfo> Installed { get; }
+    public bool HasInstalledSizes => Installed.Any(i => !string.IsNullOrWhiteSpace(i.SizeText));
 
     public RelayCommand RefreshCommand { get; }
     public RelayCommand Pause7Command { get; }
@@ -50,7 +52,7 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
         get => _isBusy;
         private set
         {
-            Set(ref _isBusy, value);
+            if (Set(ref _isBusy, value)) CommandManager.InvalidateRequerySuggested();
         }
     }
 
@@ -91,7 +93,7 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
 
     public void Refresh() => _ = RefreshAsync();
 
-    private async Task RefreshAsync()
+    private async Task RefreshAsync(bool preserveResult = false)
     {
         if (IsBusy) return;
         IsBusy = true;
@@ -113,11 +115,13 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
             var note = _service.PolicyNote();
             NoteText = string.Join("；", new[] { note, state.Note }.Where(text => !string.IsNullOrWhiteSpace(text)));
 
-            _status("更新状态已刷新");
+            if (!preserveResult) _status("更新状态已刷新");
 
             var (installed, error) = await _service.LoadInstalledAsync(40);
             Installed.Clear();
             foreach (var item in installed) Installed.Add(item);
+            OnPropertyChanged(nameof(HasInstalledSizes));
+            if (!preserveResult) SetError(error);
 
             if (!string.IsNullOrWhiteSpace(error))
             {
@@ -126,7 +130,8 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
         }
         catch (Exception ex)
         {
-            _status($"读取更新信息失败：{ex.Message}");
+            SetError($"读取更新信息失败：{ex.Message}");
+            _status(ErrorText);
         }
         finally
         {
@@ -143,19 +148,12 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
             return;
         }
 
-        var confirm = MessageBox.Show(
-            $"将暂停 Windows 更新 {days} 天（系统允许的上限是 35 天）。\n\n" +
-            "暂停期间不会下载或安装功能更新，安全补丁也会一并暂停。确定继续吗？",
-            "暂停 Windows 更新", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
-
-        if (confirm != MessageBoxResult.OK) return;
-
         try
         {
             RunGlobalWrite(() => _service.Pause(days));
             SetError("");
             _status($"已暂停 Windows 更新 {days} 天");
-            Refresh();
+            _ = RefreshAsync(preserveResult: true);
         }
         catch (Exception ex)
         {
@@ -177,7 +175,7 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
             RunGlobalWrite(() => _service.Resume());
             SetError("");
             _status("已恢复 Windows 更新");
-            Refresh();
+            _ = RefreshAsync(preserveResult: true);
         }
         catch (Exception ex)
         {
@@ -196,6 +194,7 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
         if (IsBusy) return;
 
         var confirm = MessageBox.Show(
+            Application.Current.MainWindow,
             $"将清空 Windows 更新的下载缓存（{WindowsUpdateService.DownloadFolder}）。\n\n" +
             "若 wuauserv 原本运行，将临时停止并在结束后恢复；原本停止的服务保持停止。\n" +
             "已安装的补丁不受影响，正在下载的更新需要重新下载。确定继续吗？",
@@ -214,15 +213,13 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
                 var outcome = count > 0 ? "更新缓存清理部分完成" : "更新缓存清理未完成";
                 SetError($"{outcome}：{error}");
                 _status($"{outcome}：已删除 {count} 个文件，释放 {freedText}；{error}");
-                MessageBox.Show($"{outcome}。\n已删除 {count} 个文件，释放 {freedText}。\n\n{error}",
-                    "清理未全部完成", MessageBoxButton.OK, MessageBoxImage.Warning);
+
             }
             else
             {
                 SetError("");
                 _status($"更新缓存清理完成：{count} 个文件，释放 {freedText}");
-                MessageBox.Show($"清理完成！\n\n删除文件：{count} 个\n释放空间：{freedText}",
-                    "清理完成", MessageBoxButton.OK, MessageBoxImage.Information);
+
             }
         }
         catch (Exception ex)
@@ -234,7 +231,7 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
             IsBusy = false;
         }
 
-        Refresh();
+        await RefreshAsync(preserveResult: true);
     }
 
     private async Task RestartServiceAsync()
@@ -276,10 +273,8 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
                 }
                 else
                 {
-                    _status($"重启服务失败：{startMsg}");
-                    MessageBox.Show(
-                        $"重启 Windows 更新服务失败：\n\n{startMsg}\n\n停止阶段：成功",
-                        "WinKit", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    SetError($"重启 Windows 更新服务失败：{startMsg}；停止阶段已完成。");
+                    _status(ErrorText);
                 }
             }
         }
@@ -293,7 +288,7 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
             finally { IsBusy = false; }
         }
 
-        Refresh();
+        await RefreshAsync(preserveResult: true);
     }
 
     private void OpenSettings()
@@ -306,11 +301,11 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
     {
         try
         {
-            Native.OpenPath(target);
+            if (!Native.OpenPath(target)) SetError($"无法打开：{target}");
         }
         catch (Exception ex)
         {
-            _status($"打开失败：{ex.Message}");
+            SetError($"打开失败：{ex.Message}");
         }
     }
 

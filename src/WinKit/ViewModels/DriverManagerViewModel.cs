@@ -35,6 +35,8 @@ public sealed class DriverManagerViewModel : ObservableObject, IModule
     private string _summaryText = "";
     private string _operationText = "";
     private bool _isBusy;
+    private CancellationTokenSource? _updateSearch;
+    public bool IsSearchingUpdates => _updateSearch is not null;
 
     public DriverManagerViewModel(Action<string> status, Action<bool>? setBusy = null)
     {
@@ -47,6 +49,7 @@ public sealed class DriverManagerViewModel : ObservableObject, IModule
 
         RefreshCommand = new RelayCommand(Refresh, () => !IsBusy);
         CheckWindowsUpdatesCommand = new RelayCommand(() => Run(CheckWindowsUpdatesAsync), () => !IsBusy);
+        CancelUpdateSearchCommand = new RelayCommand(() => _updateSearch?.Cancel(), () => IsSearchingUpdates);
         InstallWindowsUpdateCommand = new RelayCommand(p => Run(() => InstallWindowsUpdatesAsync([(WindowsDriverUpdateItem)p!])),
             p => !IsBusy && p is WindowsDriverUpdateItem update && WindowsUpdates.Contains(update));
         InstallAllWindowsUpdatesCommand = new RelayCommand(() => Run(() => InstallWindowsUpdatesAsync(WindowsUpdates.ToList())),
@@ -71,6 +74,7 @@ public sealed class DriverManagerViewModel : ObservableObject, IModule
 
     public RelayCommand RefreshCommand { get; }
     public RelayCommand CheckWindowsUpdatesCommand { get; }
+    public RelayCommand CancelUpdateSearchCommand { get; }
     public RelayCommand InstallWindowsUpdateCommand { get; }
     public RelayCommand InstallAllWindowsUpdatesCommand { get; }
     public RelayCommand InstallLocalInfCommand { get; }
@@ -173,6 +177,7 @@ public sealed class DriverManagerViewModel : ObservableObject, IModule
         SetError(null);
         OperationText = "";
         try { await action(); }
+        catch (OperationCanceledException) { Report("已取消驱动更新搜索。"); }
         catch (Exception ex)
         {
             OperationText = "";
@@ -311,6 +316,11 @@ public sealed class DriverManagerViewModel : ObservableObject, IModule
 
         foreach (var item in query) Drivers.Add(item);
 
+        UpdateSummary();
+    }
+
+    private void UpdateSummary()
+    {
         var criticalCount = _all.Count(d => d.IsCritical);
         SummaryText = $"第三方驱动包共 {_all.Count} 个（核心驱动 {criticalCount} 个）· 已备份 {BackupCount} 份 · 当前显示 {Drivers.Count} 个";
     }
@@ -375,32 +385,45 @@ public sealed class DriverManagerViewModel : ObservableObject, IModule
         try
         {
             BackupCount = (await Task.Run(_service.ListBackups)).Count;
-            ApplyFilter();
+            UpdateSummary();
         }
         catch (Exception ex) { SetError($"未能读取驱动备份：{ex.Message}"); }
     }
 
     private async Task CheckWindowsUpdatesAsync()
     {
-        Report("正在检查 Windows Update 提供的驱动更新…");
-        var (updates, error) = await _service.SearchWindowsDriverUpdatesAsync();
-        if (!string.IsNullOrWhiteSpace(error))
+        using var cancellation = new CancellationTokenSource();
+        _updateSearch = cancellation;
+        OnPropertyChanged(nameof(IsSearchingUpdates));
+        CancelUpdateSearchCommand.RaiseCanExecuteChanged();
+        try
         {
-            Report("未能检查驱动更新。");
-            SetError(error);
-            return;
+            Report("正在检查 Windows Update 提供的驱动更新…");
+            var (updates, error) = await _service.SearchWindowsDriverUpdatesAsync(cancellation.Token);
+            if (!string.IsNullOrWhiteSpace(error))
+            {
+                Report("未能检查驱动更新。");
+                SetError(error);
+                return;
+            }
+            SetWindowsUpdates(updates);
+            Report(updates.Count == 0 ? "未找到 Windows Update 提供的驱动更新。"
+                : $"Windows Update 提供 {updates.Count} 个驱动更新。");
         }
-
-        SetWindowsUpdates(updates);
-        Report(updates.Count == 0
-            ? "未找到 Windows Update 提供的驱动更新。"
-            : $"Windows Update 提供 {updates.Count} 个驱动更新。");
+        finally
+        {
+            _updateSearch = null;
+            OnPropertyChanged(nameof(IsSearchingUpdates));
+            CancelUpdateSearchCommand.RaiseCanExecuteChanged();
+        }
     }
 
     private void SetWindowsUpdates(IEnumerable<WindowsDriverUpdateItem> items)
     {
+        var next = items.ToList();
+        foreach (var previous in WindowsUpdates.Except(next)) previous.Dispose();
         WindowsUpdates.Clear();
-        foreach (var item in items) WindowsUpdates.Add(item);
+        foreach (var item in next) WindowsUpdates.Add(item);
         NotifyWindowsUpdatesChanged();
     }
 
@@ -428,7 +451,11 @@ public sealed class DriverManagerViewModel : ObservableObject, IModule
         var installed = result.Installed.ToHashSet();
         foreach (var item in items)
         {
-            if (installed.Contains(item)) WindowsUpdates.Remove(item);
+            if (installed.Contains(item))
+            {
+                WindowsUpdates.Remove(item);
+                item.Dispose();
+            }
             else item.InstallIssue = result.Issues.GetValueOrDefault(item, "本次未确认安装成功。");
         }
         NotifyWindowsUpdatesChanged();
@@ -457,7 +484,7 @@ public sealed class DriverManagerViewModel : ObservableObject, IModule
             Filter = "驱动程序信息文件 (*.inf)|*.inf",
             Multiselect = false
         };
-        if (dialog.ShowDialog() != true || !EnsureCanMutate()) return;
+        if (dialog.ShowDialog(Application.Current.MainWindow) != true || !EnsureCanMutate()) return;
 
         if (MessageBox.Show(
             $"将从此文件安装驱动：\n\n{dialog.FileName}\n\n请确认驱动来自你信任的发布者。安装期间设备可能暂时中断。继续吗？",
@@ -472,7 +499,7 @@ public sealed class DriverManagerViewModel : ObservableObject, IModule
         var backups = await Task.Run(_service.ListBackups);
         if (!EnsureCanMutate()) return;
         BackupCount = backups.Count;
-        ApplyFilter();
+        UpdateSummary();
         if (!HasBackups) { Report("没有可用的驱动备份。"); return; }
 
         var labels = backups.Select((b, i) => $"{i + 1}. {b.TimeText}    {b.Summary}").ToList();
@@ -517,7 +544,7 @@ public sealed class DriverManagerViewModel : ObservableObject, IModule
             Clipboard.SetText(text);
             _status($"已复制驱动信息：{item.DisplayTitle}");
         }
-        catch (Exception) { }
+        catch (Exception ex) { SetError($"复制驱动信息失败：{ex.Message}"); }
     }
 
     private void OpenBackupFolder()
@@ -525,7 +552,7 @@ public sealed class DriverManagerViewModel : ObservableObject, IModule
         try
         {
             Directory.CreateDirectory(DriverManagerService.DriverBackupRoot);
-            Native.OpenPath(DriverManagerService.DriverBackupRoot);
+            if (!Native.OpenPath(DriverManagerService.DriverBackupRoot)) SetError("无法打开驱动备份目录。");
         }
         catch (Exception ex)
         {
@@ -537,8 +564,8 @@ public sealed class DriverManagerViewModel : ObservableObject, IModule
     {
         try
         {
-            Native.OpenPath("devmgmt.msc");
-            _status("已打开系统设备管理器 (devmgmt.msc)");
+            if (Native.OpenPath("devmgmt.msc")) _status("已打开系统设备管理器");
+            else SetError("无法打开系统设备管理器。");
         }
         catch (Exception ex)
         {

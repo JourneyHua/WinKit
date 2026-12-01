@@ -65,9 +65,9 @@ namespace WinKit.Core
     public sealed class ChangeJournal
     {
         public int Writes;
-        public void Record(string title, IEnumerable<(HiveKind,string)> keys, Action action, IEnumerable<string>? files=null, Action? validateBeforeWrite=null)
+        public void Record(string title, IEnumerable<(HiveKind,string)> keys, Action action, IEnumerable<string>? files=null, Action? validateBeforeWrite=null, IEnumerable<SystemSettingSnapshot>? systemSettings=null)
         { validateBeforeWrite?.Invoke(); Writes++; throw new InvalidOperationException("Mutation crossed fixture boundary"); }
-        public Task RecordAsync(string t,IEnumerable<(HiveKind,string)> k,Func<Task> a,IEnumerable<string>? f=null) => throw new InvalidOperationException("Mutation crossed fixture boundary");
+        public Task RecordAsync(string t,IEnumerable<(HiveKind,string)> k,Func<Task> a,IEnumerable<string>? f=null, IEnumerable<SystemSettingSnapshot>? systemSettings=null) => throw new InvalidOperationException("Mutation crossed fixture boundary");
     }
     public sealed class SnapshotKey { public bool Existed {get;set;} public string State {get;set;} = ""; }
     public static class SnapshotEngine
@@ -83,7 +83,7 @@ namespace WinKit.Core
         public static string? LastTarget;
         public static bool OpenPath(string? p,string? a=null,string? w=null) {LastTarget=p;return OpenResult;}
         public static bool OpenInRegedit(string? p) => throw new InvalidOperationException("Unexpected GUI");
-        public static void RevealInExplorer(string? p) => throw new InvalidOperationException("Unexpected GUI");
+        public static bool RevealInExplorer(string? p) => throw new InvalidOperationException("Unexpected GUI");
         public static string? RequireAdmin(string p) => "Fixture refuses elevation";
         public static string ResolveIndirectString(string? p) => p ?? "";
         public static void NotifyAssociationsChanged() => throw new InvalidOperationException("Unexpected shell notification");

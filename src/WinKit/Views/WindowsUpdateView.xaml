@@ -70,7 +70,7 @@
         <Border Grid.Row="1" Style="{StaticResource Card}" Padding="14,10" Margin="0,0,0,10"
                 Background="{DynamicResource Brush.AccentSoft}" BorderBrush="{DynamicResource Brush.AccentSoftBorder}">
             <TextBlock Style="{StaticResource Muted}" Foreground="{DynamicResource Brush.Accent}"
-                       Text="下面列出系统记录的已安装补丁（来自本地更新代理，不联网）。暂停开关写的是 USO 策略键，全部可撤销；企业策略环境下可能被接管。" />
+                       Text="已安装补丁优先读取本地 CBS 和卸载登记，必要时回退到本地 Windows Update 代理，不联网查询。暂停与恢复修改更新 UX 设置并保存撤销记录；企业策略可能覆盖设置。" />
         </Border>
 
         <Border Grid.Row="2" Style="{StaticResource Card}" Padding="0">
@@ -105,7 +105,7 @@
                             </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
-                    <DataGridTemplateColumn Header="大小" Width="90" SortMemberPath="SizeText">
+                    <DataGridTemplateColumn x:Name="SizeColumn" Header="大小" Width="90" SortMemberPath="SizeText" Visibility="Collapsed">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <TextBlock Text="{Binding SizeText}" Style="{StaticResource CellMuted}" />

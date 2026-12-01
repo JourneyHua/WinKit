@@ -12,7 +12,7 @@ public sealed class StartupEntryItem : ObservableObject
 
     public string Id { get; init; } = "";
     public string Name { get; init; } = "";
-    public string Publisher { get; init; } = "";
+    public string Publisher { get; internal set; } = "";
     public string Command { get; init; } = "";
     public string ExecutablePath { get; init; } = "";
     public string LocationTitle { get; init; } = "";
@@ -20,10 +20,12 @@ public sealed class StartupEntryItem : ObservableObject
     public string SubKey { get; init; } = "";
     public string ApprovedSubKey { get; init; } = "";
     public string ValueName { get; init; } = "";
+    public bool IsRunOnce => SubKey.EndsWith(@"\RunOnce", StringComparison.OrdinalIgnoreCase);
+    public bool CanToggle => !IsRunOnce;
     public bool IsStartupFolder { get; init; }
     public string ShortcutPath { get; init; } = "";
     public bool FileExists { get; init; } = true;
-    public bool IsMicrosoft { get; init; }
+    public bool IsMicrosoft { get; internal set; }
 
     public bool IsEnabled
     {
@@ -42,7 +44,7 @@ public sealed class StartupEntryItem : ObservableObject
 
     public string StatusText => !FileExists
         ? "文件不存在（失效）"
-        : IsEnabled ? "已启用" : "已禁用";
+        : IsRunOnce ? "一次性启动（无开关）" : IsEnabled ? "已启用" : "已禁用";
 
     public string CopyablePath => IsStartupFolder ? ShortcutPath : RegPath.Of(Hive, SubKey).FullPath;
 
@@ -63,8 +65,8 @@ public sealed class WinServiceItem : ObservableObject
     public string Description { get; init; } = "";
     public string ImagePath { get; init; } = "";
     public string ExecutablePath { get; init; } = "";
-    public string Publisher { get; init; } = "";
-    public bool IsMicrosoft { get; init; }
+    public string Publisher { get; internal set; } = "";
+    public bool IsMicrosoft { get; internal set; }
     public string SubKey => $@"SYSTEM\CurrentControlSet\Services\{ServiceName}";
     public string RegistryPath => $@"HKEY_LOCAL_MACHINE\{SubKey}";
 
@@ -129,7 +131,7 @@ public sealed class ScheduledTaskItem : ObservableObject
     public string TaskName { get; init; } = "";
     public string Author { get; init; } = "";
     public string Command { get; init; } = "";
-    public bool IsMicrosoft { get; init; }
+    public bool IsMicrosoft { get; internal set; }
 
     public bool IsEnabled
     {
@@ -159,6 +161,7 @@ public sealed class StartupServiceManager
     private readonly Func<string, string, TimeSpan, Task<(int Code, string Output, string? Error)>> _runProcess;
     private readonly Func<TimeSpan, Task> _delay;
     public string ServiceQueryError { get; private set; } = "";
+    public string TaskQueryError { get; private set; } = "";
 
     public StartupServiceManager(ChangeJournal journal)
         : this(journal, (exe, args, timeout) => AppManagerService.RunProcessAsync(exe, args, timeout, AppManagerService.GetOemEncoding()), Task.Delay) { }
@@ -211,7 +214,8 @@ public sealed class StartupServiceManager
                 var exe = ContextMenuService.ExtractExecutable(Environment.ExpandEnvironmentVariables(cmd)) ?? "";
                 var exists = !string.IsNullOrWhiteSpace(exe) && File.Exists(exe);
                 var (publisher, isMs) = InspectBinaryPublisher(exe);
-                var enabled = ReadStartupApprovedState(hive, approvedSubKey, name, errors);
+                var enabled = subKey.EndsWith(@"\RunOnce", StringComparison.OrdinalIgnoreCase)
+                    || ReadStartupApprovedState(hive, approvedSubKey, name, errors);
 
                 list.Add(new StartupEntryItem
                 {
@@ -280,6 +284,14 @@ public sealed class StartupServiceManager
             catch (Exception ex) { errors?.Add($"{title}：{ex.Message}"); }
         }
 
+        var signatures = PublisherSignatureVerifier.VerifyAsync(list.Select(i => i.ExecutablePath)).GetAwaiter().GetResult();
+        foreach (var item in list)
+            if (signatures.TryGetValue(item.ExecutablePath, out var signature))
+            {
+                item.IsMicrosoft = signature.IsMicrosoft;
+                if (signature.Publisher.Length > 0) item.Publisher = signature.Publisher;
+            }
+
         return list
             .OrderByDescending(i => !i.FileExists)
             .ThenByDescending(i => i.IsEnabled)
@@ -346,6 +358,7 @@ public sealed class StartupServiceManager
 
     public void SetStartupEnabled(StartupEntryItem item, bool enabled)
     {
+        if (!item.CanToggle) throw new InvalidOperationException("RunOnce 为一次性启动项，只支持展示与删除。");
         var tracked = new[] { (item.Hive, item.ApprovedSubKey) };
         _journal.Record($"{(enabled ? "启用" : "禁用")}开机启动项：{item.Name}", tracked, () =>
         {
@@ -381,17 +394,18 @@ public sealed class StartupServiceManager
 
         _journal.Record(
             $"删除注册表启动项：{item.Name}",
-            new[] { (item.Hive, item.SubKey), (item.Hive, item.ApprovedSubKey) },
+            item.IsRunOnce ? new[] { (item.Hive, item.SubKey) }
+                : new[] { (item.Hive, item.SubKey), (item.Hive, item.ApprovedSubKey) },
             () =>
             {
                 Reg.DeleteValue(RegPath.Of(item.Hive, item.SubKey), item.ValueName);
-                Reg.DeleteValue(RegPath.Of(item.Hive, item.ApprovedSubKey), item.ValueName);
+                if (!item.IsRunOnce) Reg.DeleteValue(RegPath.Of(item.Hive, item.ApprovedSubKey), item.ValueName);
             });
     }
 
     public async Task<List<WinServiceItem>> LoadServicesAsync()
     {
-        var (code, output, error) = await _runProcess("sc.exe", "query type= service state= all bufsize= 262144", TimeSpan.FromSeconds(10));
+        var (code, output, error) = await _runProcess(Path.Combine(Environment.SystemDirectory, "sc.exe"), "query type= service state= all bufsize= 262144", TimeSpan.FromSeconds(10));
         var states = ParseServiceStates(code, output);
         ServiceQueryError = states is null ? $"服务状态查询失败，运行状态标为未知：{ProcessDetail(code, output, error)}" : "";
         return await Task.Run(() =>
@@ -444,6 +458,14 @@ public sealed class StartupServiceManager
                     State = states?.GetValueOrDefault(svcName) ?? ServiceRunState.Unknown
                 });
             }
+
+            var signatures = PublisherSignatureVerifier.VerifyAsync(list.Where(i => !i.IsMicrosoft).Select(i => i.ExecutablePath)).GetAwaiter().GetResult();
+            foreach (var item in list.Where(i => !i.IsMicrosoft))
+                if (signatures.TryGetValue(item.ExecutablePath, out var signature))
+                {
+                    item.IsMicrosoft = signature.IsMicrosoft;
+                    if (signature.Publisher.Length > 0) item.Publisher = signature.Publisher;
+                }
 
             return list
                 .OrderByDescending(s => s.IsRunning)
@@ -516,7 +538,7 @@ public sealed class StartupServiceManager
     {
         try
         {
-            var (code, output, error) = await _runProcess("sc.exe", $"query \"{name}\"", timeout);
+            var (code, output, error) = await _runProcess(Path.Combine(Environment.SystemDirectory, "sc.exe"), $"query \"{name}\"", timeout);
             var states = ParseServiceStates(code, output);
             return states is not null && states.TryGetValue(name, out var state)
                 ? (state, "") : (ServiceRunState.Unknown, ProcessDetail(code, output, error));
@@ -526,14 +548,12 @@ public sealed class StartupServiceManager
 
     public void SetServiceStartType(WinServiceItem item, int newStartType)
     {
-        var typeLabel = newStartType switch { 2 => "自动", 3 => "手动", 4 => "禁用", _ => newStartType.ToString() };
-        _journal.Record(
-            $"设置服务「{item.DisplayName}」启动类型为：{typeLabel}",
-            new[] { (HiveKind.LocalMachine, item.SubKey) },
-            () =>
-            {
-                Reg.SetDword(RegPath.Hklm(item.SubKey), "Start", newStartType);
-            });
+        var value = newStartType switch { 2 => "auto", 3 => "demand", 4 => "disabled", _ => throw new ArgumentOutOfRangeException(nameof(newStartType)) };
+        var desired = new SystemSettingSnapshot { Kind = "ServiceStartType", Target = item.ServiceName, Value = value };
+        var before = desired.CaptureCurrent();
+        if (before.Value != desired.Value)
+            _journal.Record($"设置服务「{item.DisplayName}」启动类型", Array.Empty<(HiveKind, string)>(),
+                desired.Restore, systemSettings: new[] { before });
         item.StartType = newStartType;
     }
 
@@ -549,7 +569,7 @@ public sealed class StartupServiceManager
         var verb = start ? "start" : "stop";
         try
         {
-            var (code, output, error) = await _runProcess("sc.exe", $"{verb} \"{item.ServiceName}\"", TimeSpan.FromSeconds(25));
+            var (code, output, error) = await _runProcess(Path.Combine(Environment.SystemDirectory, "sc.exe"), $"{verb} \"{item.ServiceName}\"", TimeSpan.FromSeconds(25));
             if (code != 0)
             {
                 item.State = (await QueryServiceStateAsync(item.ServiceName, TimeSpan.FromSeconds(3))).State;
@@ -579,7 +599,9 @@ public sealed class StartupServiceManager
     {
         const string script = """
             [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-            $tasks = Get-ScheduledTask -ErrorAction SilentlyContinue | ForEach-Object {
+            $ErrorActionPreference = 'Stop'
+            $ProgressPreference = 'SilentlyContinue'
+            $tasks = Get-ScheduledTask -ErrorAction Stop | ForEach-Object {
                 $act = ''
                 if ($_.Actions -and $_.Actions.Count -gt 0) {
                     $act = ($_.Actions[0].Execute + ' ' + $_.Actions[0].Arguments).Trim()
@@ -596,21 +618,24 @@ public sealed class StartupServiceManager
             """;
 
         var encoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(script));
-        var (code, stdout, _) = await AppManagerService.RunProcessAsync(
-            "powershell.exe",
+        TaskQueryError = "";
+        var (code, stdout, stderr) = await AppManagerService.RunProcessAsync(
+            Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"),
             $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}",
-            TimeSpan.FromSeconds(25));
+            TimeSpan.FromSeconds(25), System.Text.Encoding.UTF8);
 
         var list = new List<ScheduledTaskItem>();
-        if (code != 0 || string.IsNullOrWhiteSpace(stdout)) return list;
+        if (code != 0 || !string.IsNullOrWhiteSpace(stderr) || string.IsNullOrWhiteSpace(stdout))
+        {
+            TaskQueryError = $"计划任务查询失败：{ProcessDetail(code, stdout, stderr)}";
+            return list;
+        }
 
         try
         {
-            var jsonStart = stdout.IndexOf('[');
-            var jsonEnd = stdout.LastIndexOf(']');
-            if (jsonStart < 0 || jsonEnd <= jsonStart) return list;
-
-            using var doc = JsonDocument.Parse(stdout.Substring(jsonStart, jsonEnd - jsonStart + 1));
+            using var doc = JsonDocument.Parse(stdout.Trim().TrimStart('\uFEFF'));
+            if (doc.RootElement.ValueKind != JsonValueKind.Array)
+                throw new InvalidDataException("计划任务查询没有返回有效列表");
             foreach (var el in doc.RootElement.EnumerateArray())
             {
                 var path = el.TryGetProperty("TaskPath", out var p) ? p.GetString() ?? "" : "";
@@ -638,7 +663,10 @@ public sealed class StartupServiceManager
                 });
             }
         }
-        catch (Exception) { }
+        catch (Exception ex)
+        {
+            TaskQueryError = $"计划任务结果无法解析，覆盖可能不完整：{ex.Message}";
+        }
 
         return list
             .OrderByDescending(t => t.IsEnabled)
@@ -646,52 +674,45 @@ public sealed class StartupServiceManager
             .ToList();
     }
 
-    public Task<(bool Success, string Message)> SetTaskEnabledAsync(ScheduledTaskItem task, bool enable)
+    public async Task<(bool Success, string Message)> SetTaskEnabledAsync(ScheduledTaskItem task, bool enable)
     {
-        var flag = enable ? "/ENABLE" : "/DISABLE";
-        return SetTaskEnabledCoreAsync(task, enable, ResolveTaskDefinitionFile(task.FullPath),
-            () => AppManagerService.RunProcessAsync(
-                "schtasks.exe", $"/Change /TN \"{task.FullPath}\" {flag}", TimeSpan.FromSeconds(15),
-                AppManagerService.GetOemEncoding()));
+        var desired = new SystemSettingSnapshot { Kind = "ScheduledTaskEnabled", Target = task.FullPath, Value = enable ? "true" : "false" };
+        try
+        {
+            var before = await Task.Run(desired.CaptureCurrent);
+            return await SetTaskEnabledCoreAsync(task, enable, before, async () =>
+            {
+                await Task.Run(desired.Restore);
+                return (0, "", (string?)null);
+            });
+        }
+        catch (Exception ex) { return (false, $"更改计划任务失败：{ex.Message}"); }
     }
 
     private async Task<(bool Success, string Message)> SetTaskEnabledCoreAsync(
-        ScheduledTaskItem task, bool enable, string? taskFile,
+        ScheduledTaskItem task, bool enable, SystemSettingSnapshot? before,
         Func<Task<(int Code, string Output, string? Error)>> changeTask)
     {
-        if (taskFile is null)
-            return (false, "已拒绝更改计划任务：无法读取任务定义文件，不能创建可用的撤销备份。请检查权限后刷新；任务未更改。");
-
-        var title = $"{(enable ? "启用" : "禁用")}计划任务：{task.TaskName}";
         var changeStarted = false;
         try
         {
-            // 保持只读句柄直至 RecordAsync 已完成捕获和持久化，防止文件在快照前消失。
-            // 进入写操作回调后再释放句柄，避免挡住 schtasks 本身的写入。
-            using var definition = new FileStream(taskFile, FileMode.Open, FileAccess.Read, FileShare.Read);
-            using (var reader = System.Xml.XmlReader.Create(definition, new System.Xml.XmlReaderSettings
+            if (before is null || before.Kind != "ScheduledTaskEnabled" || before.Target != task.FullPath)
+                throw new InvalidOperationException("无法读取任务原始状态，不能创建可用的撤销备份。");
+            before.Validate();
+            if ((before.Value == "true") == enable)
             {
-                DtdProcessing = System.Xml.DtdProcessing.Prohibit,
-                XmlResolver = null,
-                CloseInput = false
-            }))
-            {
-                var document = System.Xml.Linq.XDocument.Load(reader);
-                if (document.Root?.Name.LocalName != "Task")
-                    throw new InvalidDataException("任务定义内容无效，不能作为撤销备份");
+                task.IsEnabled = enable;
+                task.StateText = enable ? "已启用" : "已禁用";
+                return (true, $"已确认任务{(enable ? "启用" : "禁用")}：{task.TaskName}");
             }
-
-            await _journal.RecordAsync(title, Array.Empty<(HiveKind, string)>(), async () =>
-            {
-                definition.Dispose();
-                changeStarted = true;
-                var (code, output, err) = await changeTask();
-                if (code != 0)
-                    throw new InvalidOperationException(string.IsNullOrWhiteSpace(err)
-                        ? (string.IsNullOrWhiteSpace(output) ? $"schtasks.exe 退出码 {code}" : output.Trim())
-                        : err.Trim());
-            }, new[] { taskFile });
-
+            await _journal.RecordAsync($"{(enable ? "启用" : "禁用")}计划任务：{task.TaskName}",
+                Array.Empty<(HiveKind, string)>(), async () =>
+                {
+                    changeStarted = true;
+                    var (code, output, error) = await changeTask();
+                    if (code != 0)
+                        throw new InvalidOperationException(string.IsNullOrWhiteSpace(error) ? output.Trim() : error.Trim());
+                }, systemSettings: new[] { before });
             task.IsEnabled = enable;
             task.StateText = enable ? "已启用" : "已禁用";
             return (true, $"已{(enable ? "启用" : "禁用")}计划任务：{task.TaskName}（已保存撤销备份）");
@@ -703,27 +724,10 @@ public sealed class StartupServiceManager
         }
     }
 
-    /// <summary>把任务路径映射到 System32\Tasks 下的定义文件；拿不到时返回 null。</summary>
-    private static string? ResolveTaskDefinitionFile(string fullPath)
-    {
-        if (string.IsNullOrWhiteSpace(fullPath)) return null;
-
-        try
-        {
-            var winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
-            var file = Path.Combine(winDir, "System32", "Tasks", fullPath.TrimStart('\\'));
-            return File.Exists(file) ? file : null;
-        }
-        catch (Exception)
-        {
-            return null;
-        }
-    }
-
     public async Task<(bool Success, string Message)> RunTaskNowAsync(ScheduledTaskItem task)
     {
         var (code, output, err) = await AppManagerService.RunProcessAsync(
-            "schtasks.exe", $"/Run /TN \"{task.FullPath}\"", TimeSpan.FromSeconds(15),
+            Path.Combine(Environment.SystemDirectory, "schtasks.exe"), $"/Run /TN \"{task.FullPath}\"", TimeSpan.FromSeconds(15),
             AppManagerService.GetOemEncoding());
 
         return code == 0
@@ -744,14 +748,12 @@ public sealed class StartupServiceManager
             {
                 // 写明了别家公司的文件，放在 Windows 目录里也不是微软组件：
                 // DriverStore 和 System32 里常有 Intel、Realtek 等厂商的服务程序。
-                return (company, company.Contains("Microsoft", StringComparison.OrdinalIgnoreCase));
+                return (company, false);
             }
 
-            // 没有公司名时才参考位置；DriverStore 存放的是各厂商驱动包，不按位置算作微软。
+            // 公司名只是展示信息；微软身份由批量 Windows 签名校验确认。
             var name = Path.GetFileNameWithoutExtension(exePath);
-            var isMs = name.Contains("Microsoft", StringComparison.OrdinalIgnoreCase)
-                       || IsUnderWindowsOutsideDriverStore(exePath);
-            return (name, isMs);
+            return (name, false);
         }
         catch (Exception)
         {
@@ -770,8 +772,9 @@ public sealed class StartupServiceManager
         // 否则“仅显示第三方”过滤会把它藏起来，正好帮了恶意软件的忙。
         if (!string.IsNullOrWhiteSpace(exePath))
         {
-            var inSystemDir = exePath.StartsWith(system32 + "\\", StringComparison.OrdinalIgnoreCase)
-                              || exePath.StartsWith(sysWow64 + "\\", StringComparison.OrdinalIgnoreCase);
+            var directory = Path.GetDirectoryName(exePath);
+            var inSystemDir = string.Equals(directory, system32, StringComparison.OrdinalIgnoreCase)
+                              || string.Equals(directory, sysWow64, StringComparison.OrdinalIgnoreCase);
 
             if (inSystemDir && Path.GetFileName(exePath).Equals("svchost.exe", StringComparison.OrdinalIgnoreCase))
                 return ("Microsoft Windows", true);
@@ -782,23 +785,8 @@ public sealed class StartupServiceManager
             return inSystemDir && isMs ? ("Microsoft Windows", true) : (publisher, isMs);
         }
 
-        // 解析不出 exe 路径时（ImagePath 用变量/引号异常），退回原始 ImagePath 判定
-        if (expandedImg.Contains(@"\System32\", StringComparison.OrdinalIgnoreCase)
-            && expandedImg.Contains("svchost.exe", StringComparison.OrdinalIgnoreCase))
-        {
-            return ("Microsoft Windows", true);
-        }
-
         return ("未知", false);
     }
 
-    private static bool IsUnderWindowsOutsideDriverStore(string path)
-    {
-        var winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
-        if (string.IsNullOrWhiteSpace(winDir)) return false;
 
-        var driverStore = Path.Combine(winDir, "System32", "DriverStore") + "\\";
-        return path.StartsWith(winDir.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)
-               && !path.StartsWith(driverStore, StringComparison.OrdinalIgnoreCase);
-    }
 }

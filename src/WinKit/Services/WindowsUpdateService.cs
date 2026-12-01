@@ -11,7 +11,6 @@ public sealed class WindowsUpdateInfo
     public string Title { get; init; } = "";
     public string Kb { get; init; } = "";
     public string SizeText { get; init; } = "";
-    public string SeverityText { get; init; } = "";
     public string CategoryText { get; init; } = "";
     public bool IsInstalled { get; init; }
     public DateTime? InstalledOn { get; init; }
@@ -134,9 +133,6 @@ public sealed class WindowsUpdateService
     /// 列出已安装的补丁。优先读本地卸载登记项（快、不需要提权），
     /// 读不到时再退回 Microsoft.Update.Session（慢，且非管理员会拒绝访问）。
     /// </summary>
-    public (List<WindowsUpdateInfo> Installed, string? Error) LoadInstalled(int take = 40)
-        => LoadInstalledAsync(take).GetAwaiter().GetResult();
-
     public async Task<(List<WindowsUpdateInfo> Installed, string? Error)> LoadInstalledAsync(int take = 40,
         CancellationToken cancellationToken = default)
     {
@@ -168,13 +164,14 @@ public sealed class WindowsUpdateService
         const string cbs = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\Packages";
         foreach (var sub in Reg.SubKeyNames(RegPath.Hklm(cbs)))
         {
-            var match = System.Text.RegularExpressions.Regex.Match(sub, @"KB\d{6,8}");
-            if (!match.Success) continue;
             var path = RegPath.Hklm($@"{cbs}\{sub}");
             var state = Reg.GetInt(path, "CurrentState") ?? 0;
-
-            // 0x70 = 已安装；其它状态（已取代/暂存）不列
-            if ((state & 0x70) != 0x70) continue;
+            // 只读取当前已安装包，不从已取代/暂存包的位置带回旧 KB。
+            if (state != 0x70) continue;
+            var match = System.Text.RegularExpressions.Regex.Match(sub, @"KB\d{6,8}", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (!match.Success && sub.StartsWith("Package_for_RollupFix~", StringComparison.OrdinalIgnoreCase))
+                match = System.Text.RegularExpressions.Regex.Match(Reg.GetString(path, "InstallLocation") ?? "", @"KB\d{6,8}", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (!match.Success) continue;
             if (!seen.Add(match.Value)) continue;
 
             DateTime? installed = null;
@@ -409,8 +406,14 @@ public sealed class WindowsUpdateService
     /// <summary>清理下载缓存；Error 非空表示未完成或部分完成，包含恢复服务失败。</summary>
     public (long Freed, int Count, string? Error) CleanCache(Action<string>? progress = null)
     {
-        if (!Directory.Exists(DownloadFolder))
-            return (0, 0, "无法访问更新下载缓存目录，未执行清理");
+        try
+        {
+            using var entries = Directory.EnumerateFileSystemEntries(DownloadFolder).GetEnumerator();
+            _ = entries.MoveNext();
+        }
+        catch (DirectoryNotFoundException) { return (0, 0, null); }
+        catch (FileNotFoundException) { return (0, 0, null); }
+        catch (Exception ex) { return (0, 0, $"无法访问更新下载缓存目录，未执行清理：{ex.Message}"); }
 
         return CleanCacheCore(() => QueryServiceStatus("wuauserv"),
             verb => RunService("wuauserv", verb), CleanDownloadFiles, progress);
@@ -513,21 +516,16 @@ public sealed class WindowsUpdateService
         try
         {
             var (code, output, _) = AppManagerService
-                .RunProcessAsync("sc.exe", $"query \"{name}\"", TimeSpan.FromSeconds(2), AppManagerService.GetOemEncoding())
+                .RunProcessAsync(Path.Combine(Environment.SystemDirectory, "sc.exe"), $"query \"{name}\"", TimeSpan.FromSeconds(2), AppManagerService.GetOemEncoding())
                 .GetAwaiter()
                 .GetResult();
-            if (code != 0) return "";
-            foreach (var line in output.Split('\n'))
+            var states = StartupServiceManager.ParseServiceStates(code, output);
+            return states?.GetValueOrDefault(name) switch
             {
-                var trimmed = line.Trim();
-                if (!trimmed.StartsWith("STATE", StringComparison.OrdinalIgnoreCase)) continue;
-
-                var idx = trimmed.IndexOf(':');
-                if (idx < 0) continue;
-
-                var parts = trimmed[(idx + 1)..].Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                if (parts.Length >= 2) return parts[1].ToUpperInvariant();
-            }
+                ServiceRunState.Running => "RUNNING",
+                ServiceRunState.Stopped => "STOPPED",
+                _ => ""
+            };
         }
         catch (Exception)
         {
@@ -540,17 +538,19 @@ public sealed class WindowsUpdateService
     public (bool Ok, string Message) RunService(string name, string verb)
     {
         if (verb is not ("stop" or "start")) return (false, "不支持的服务操作");
+        if (string.IsNullOrWhiteSpace(name) || name.Any(c => c == '"' || char.IsControl(c))) return (false, "服务名称无效");
         var targetState = verb == "stop" ? "STOPPED" : "RUNNING";
-        if (QueryServiceStatus(name) == targetState) return (true, $"{name} 已处于 {targetState}");
+        var targetText = verb == "stop" ? "已停止" : "运行中";
+        if (QueryServiceStatus(name) == targetState) return (true, $"{name} 当前{targetText}");
 
         var (code, output, err) = AppManagerService
-            .RunProcessAsync("sc.exe", $"{verb} \"{name}\"", TimeSpan.FromSeconds(15), AppManagerService.GetOemEncoding())
+            .RunProcessAsync(Path.Combine(Environment.SystemDirectory, "sc.exe"), $"{verb} \"{name}\"", TimeSpan.FromSeconds(15), AppManagerService.GetOemEncoding())
             .GetAwaiter()
             .GetResult();
 
         if (code != 0)
         {
-            if (QueryServiceStatus(name) == targetState) return (true, $"{name} 已处于 {targetState}");
+            if (QueryServiceStatus(name) == targetState) return (true, $"{name} 当前{targetText}");
             var message = string.IsNullOrWhiteSpace(output) ? err : output;
             return (false, string.IsNullOrWhiteSpace(message) ? $"sc.exe 退出码 {code}" : message.Trim());
         }
@@ -563,7 +563,7 @@ public sealed class WindowsUpdateService
                 return (true, $"已{(verb == "stop" ? "停止" : "启动")} {name}");
             Thread.Sleep(250);
         } while (clock.Elapsed < TimeSpan.FromSeconds(15));
-        return (false, $"{name} 操作已请求，但在超时前未确认达到 {targetState}");
+        return (false, $"{name} 操作已请求，但在超时前未确认达到“{targetText}”状态");
     }
 
     /// <summary>是否存在被策略托管的更新配置（企业环境会覆盖暂停开关）。</summary>

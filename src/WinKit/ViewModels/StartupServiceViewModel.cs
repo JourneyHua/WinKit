@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Windows;
+using System.Windows.Input;
 using WinKit.Core;
 using WinKit.Services;
 using WinKit.Views;
@@ -39,19 +40,19 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
         ShowStartupViewCommand = new RelayCommand(() => SubView = "startup");
         ShowServicesViewCommand = new RelayCommand(() => SubView = "services");
         ShowTasksViewCommand = new RelayCommand(() => SubView = "tasks");
-        RefreshCommand = new RelayCommand(RefreshCurrent);
+        RefreshCommand = new RelayCommand(RefreshCurrent, () => !IsBusy);
 
         OpenStartupFileCommand = new RelayCommand(p => OpenStartupFile(p as StartupEntryItem));
         OpenStartupRegeditCommand = new RelayCommand(p => OpenStartupRegedit(p as StartupEntryItem));
-        DeleteStartupCommand = new RelayCommand(p => DeleteStartup(p as StartupEntryItem));
+        DeleteStartupCommand = new RelayCommand(p => DeleteStartup(p as StartupEntryItem), p => !IsBusy && p is StartupEntryItem);
 
-        ToggleServiceRunCommand = new RelayCommand(p => _ = ToggleServiceRunAsync(p as WinServiceItem));
-        ChangeServiceStartTypeCommand = new RelayCommand(p => ChangeServiceStartType(p as WinServiceItem));
+        ToggleServiceRunCommand = new RelayCommand(p => _ = ToggleServiceRunAsync(p as WinServiceItem), p => !IsBusy && p is WinServiceItem { CanToggle: true });
+        ChangeServiceStartTypeCommand = new RelayCommand(p => _ = ChangeServiceStartTypeAsync(p as WinServiceItem), p => !IsBusy && p is WinServiceItem);
         OpenServiceRegeditCommand = new RelayCommand(p => OpenServiceRegedit(p as WinServiceItem));
         OpenServicesMscCommand = new RelayCommand(OpenServicesMsc);
 
-        ToggleTaskCommand = new RelayCommand(p => _ = ToggleTaskAsync(p as ScheduledTaskItem));
-        RunTaskNowCommand = new RelayCommand(p => _ = RunTaskNowAsync(p as ScheduledTaskItem));
+        ToggleTaskCommand = new RelayCommand(p => _ = ToggleTaskAsync(p as ScheduledTaskItem), p => !IsBusy && p is ScheduledTaskItem);
+        RunTaskNowCommand = new RelayCommand(p => _ = RunTaskNowAsync(p as ScheduledTaskItem), p => !IsBusy && p is ScheduledTaskItem);
         OpenTaskSchedulerCommand = new RelayCommand(OpenTaskScheduler);
     }
 
@@ -128,7 +129,9 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
         get => _isBusy;
         private set
         {
-            if (Set(ref _isBusy, value) && !value) DrainPendingLoads();
+            if (!Set(ref _isBusy, value)) return;
+            CommandManager.InvalidateRequerySuggested();
+            if (!value) DrainPendingLoads();
         }
     }
 
@@ -139,7 +142,7 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
         _pendingLoads.Remove(next);
         if (next == "services") _ = LoadServicesAsync();
         else if (next == "tasks") _ = LoadTasksAsync();
-        else LoadStartups();
+        else _ = LoadStartupsAsync();
     }
 
     private void RunGlobalWrite(Action action)
@@ -164,17 +167,17 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
 
     public void Refresh()
     {
-        LoadStartups();
+        _ = LoadStartupsAsync();
     }
 
     private void RefreshCurrent()
     {
         if (ShowServices) _ = LoadServicesAsync();
         else if (ShowTasks) _ = LoadTasksAsync();
-        else LoadStartups();
+        else _ = LoadStartupsAsync();
     }
 
-    private void LoadStartups()
+    private async Task LoadStartupsAsync()
     {
         if (IsBusy) { _pendingLoads.Add("startup"); return; }
         _pendingLoads.Remove("startup");
@@ -182,17 +185,24 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
 
         try
         {
-            _allStartups = _service.LoadStartupEntries();
+            var (items, errors) = await Task.Run(() =>
+            {
+                var loaded = _service.LoadStartupEntries(out var issues);
+                return (loaded, issues);
+            });
+            _allStartups = items;
+            SetError(string.Join("；", errors));
             foreach (var item in _allStartups)
             {
                 item.ToggleRequested = OnStartupToggled;
             }
             ApplyFilter();
-            _status($"已加载 {_allStartups.Count} 个开机启动项");
+            _status(HasError ? $"已加载 {_allStartups.Count} 个开机启动项，部分来源未能读取" : $"已加载 {_allStartups.Count} 个开机启动项");
         }
         catch (Exception ex)
         {
-            _status($"加载开机启动项失败：{ex.Message}");
+            SetError($"加载开机启动项失败：{ex.Message}");
+            _status(ErrorText);
         }
         finally
         {
@@ -236,13 +246,15 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
         {
             _status("正在枚举系统计划任务…");
             _allTasks = await _service.LoadScheduledTasksAsync();
-            _tasksLoaded = true;
+            _tasksLoaded = string.IsNullOrWhiteSpace(_service.TaskQueryError);
+            SetError(_service.TaskQueryError);
             ApplyFilter();
-            _status($"已加载 {_allTasks.Count} 个计划任务");
+            _status(HasError ? ErrorText : $"已加载 {_allTasks.Count} 个计划任务");
         }
         catch (Exception ex)
         {
-            _status($"加载计划任务失败：{ex.Message}");
+            SetError($"加载计划任务失败：{ex.Message}");
+            _status(ErrorText);
         }
         finally
         {
@@ -290,6 +302,13 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
         }
     }
 
+    private bool CanStartWrite()
+    {
+        if (!IsBusy && MutationGuard.CanWrite(this)) return true;
+        SetError("正在处理其他操作，请完成后重试。");
+        return false;
+    }
+
     private static bool RequiresStartupElevation(StartupEntryItem item) => item.Hive != HiveKind.CurrentUser;
 
     private void OnStartupToggled(StartupEntryItem item, bool enabled)
@@ -299,6 +318,7 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
             item.ToggleRequested = null;
             item.IsEnabled = !enabled;
             item.ToggleRequested = OnStartupToggled;
+            SetError("正在处理其他操作，启动项未更改，请稍后重试。");
             return;
         }
         if (RequiresStartupElevation(item) && Native.RequireAdmin("修改系统开机启动项") is { } adminNeeded)
@@ -332,14 +352,12 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
         var dir = Path.GetDirectoryName(item.ExecutablePath);
         if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
         {
-            MessageBox.Show("目标文件所在目录不存在。", "WinKit", MessageBoxButton.OK, MessageBoxImage.Information);
+            SetError("目标文件所在目录不存在。");
             return;
         }
 
-        if (File.Exists(item.ExecutablePath))
-            Native.RevealInExplorer(item.ExecutablePath);
-        else
-            Native.OpenPath(dir);
+        var opened = File.Exists(item.ExecutablePath) ? Native.RevealInExplorer(item.ExecutablePath) : Native.OpenPath(dir);
+        if (!opened) SetError($"无法打开：{item.ExecutablePath}");
     }
 
     private void OpenStartupRegedit(StartupEntryItem? item)
@@ -354,22 +372,17 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
         var path = RegPath.Of(item.Hive, item.SubKey).FullPath;
         if (Native.OpenInRegedit(path))
             _status($"已在注册表编辑器中定位：{item.Name}");
+        else SetError($"无法在注册表编辑器中打开：{path}");
     }
 
     private void DeleteStartup(StartupEntryItem? item)
     {
-        if (item is null || IsBusy || !MutationGuard.CanWrite(this)) return;
+        if (item is null || !CanStartWrite()) return;
         if (RequiresStartupElevation(item) && Native.RequireAdmin("删除系统开机启动项") is { } adminNeeded)
         {
             SetError(adminNeeded);
             return;
         }
-
-        var confirm = MessageBox.Show(
-            $"确定删除启动项「{item.Name}」吗？\n\n位置：{item.LocationTitle}\n命令：{item.Command}\n\n删除前会自动保存快照，随时可通过顶部「撤销上一步」恢复。",
-            "删除启动项", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
-
-        if (confirm != MessageBoxResult.OK || IsBusy || !MutationGuard.CanWrite(this)) return;
 
         try
         {
@@ -388,7 +401,7 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
 
     private async Task ToggleServiceRunAsync(WinServiceItem? item)
     {
-        if (item is null || !item.CanToggle || IsBusy || !MutationGuard.CanWrite(this)) return;
+        if (item is null || !item.CanToggle || !CanStartWrite()) return;
         if (Native.RequireAdmin("启动或停止服务") is { } adminNeeded)
         {
             SetError(adminNeeded);
@@ -399,32 +412,35 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
         if (!targetRun && item.IsMicrosoft)
         {
             var confirm = MessageBox.Show(
+                Application.Current.MainWindow,
                 $"「{item.DisplayName}」是微软系统组件服务，停止它可能影响相关系统功能。确定继续吗？",
                 "停止系统服务", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
             if (confirm != MessageBoxResult.OK) return;
         }
 
-        if (!MutationGuard.CanWrite(this)) return;
+        if (!CanStartWrite()) return;
         IsBusy = true;
         try
         {
             _status($"正在{(targetRun ? "启动" : "停止")}服务：{item.DisplayName}…");
             var (ok, msg) = await RunGlobalWriteAsync(() => _service.StartOrStopServiceAsync(item, targetRun));
             _status(msg);
+            if (ok) SetError("");
             if (!ok)
             {
-                MessageBox.Show(msg, "服务操作未完成", MessageBoxButton.OK, MessageBoxImage.Warning);
+                SetError(msg);
             }
         }
+        catch (Exception ex) { SetError($"服务操作未完成：{ex.Message}"); }
         finally
         {
             IsBusy = false;
         }
     }
 
-    private void ChangeServiceStartType(WinServiceItem? item)
+    private async Task ChangeServiceStartTypeAsync(WinServiceItem? item)
     {
-        if (item is null || IsBusy || !MutationGuard.CanWrite(this)) return;
+        if (item is null || !CanStartWrite()) return;
         if (Native.RequireAdmin("修改服务启动类型") is { } adminNeeded)
         {
             SetError(adminNeeded);
@@ -433,25 +449,30 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
 
         var options = new[]
         {
-            "自动 (Auto - 随开机自动启动)",
-            "手动 (Demand - 按需由程序拉起)",
-            "禁用 (Disabled - 禁止启动)"
+            "自动（随开机自动启动）",
+            "手动（按需由程序拉起）",
+            "禁用（禁止启动）"
         };
 
         var picked = ChoiceDialog.Pick(
             Application.Current.MainWindow,
             "修改服务自启类型",
-            $"服务名称：{item.DisplayName} ({item.ServiceName})\n当前类型：{item.StartTypeText}\n\n修改前将自动保存注册表快照，可随时撤销：",
+            $"服务名称：{item.DisplayName} ({item.ServiceName})\n当前类型：{item.StartTypeText}\n\n修改前将保存当前系统设置，可随时撤销：",
             options);
 
         if (picked is null) return;
 
         var newType = picked.StartsWith("自动", StringComparison.Ordinal) ? 2 : picked.StartsWith("手动", StringComparison.Ordinal) ? 3 : 4;
-        if (newType == item.StartType || IsBusy || !MutationGuard.CanWrite(this)) return;
+        if (newType == item.StartType || !CanStartWrite()) return;
 
         try
         {
-            RunGlobalWrite(() => _service.SetServiceStartType(item, newType));
+            IsBusy = true;
+            await RunGlobalWriteAsync(async () =>
+            {
+                await Task.Run(() => _service.SetServiceStartType(item, newType));
+                return true;
+            });
             SetError("");
             _status($"已将「{item.DisplayName}」设为：{item.StartTypeText}");
         }
@@ -459,6 +480,7 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
         {
             SetError($"修改服务启动类型失败：{ex.Message}");
         }
+        finally { IsBusy = false; }
     }
 
     private void OpenServiceRegedit(WinServiceItem? item)
@@ -466,13 +488,17 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
         if (item is null) return;
         if (Native.OpenInRegedit(item.RegistryPath))
             _status($"已在注册表编辑器中定位：{item.ServiceName}");
+        else SetError($"无法在注册表编辑器中打开：{item.RegistryPath}");
     }
 
-    private void OpenServicesMsc() => Native.OpenPath("services.msc");
+    private void OpenServicesMsc()
+    {
+        if (!Native.OpenPath("services.msc")) SetError("无法打开系统服务管理器。");
+    }
 
     private async Task ToggleTaskAsync(ScheduledTaskItem? item)
     {
-        if (item is null || IsBusy || !MutationGuard.CanWrite(this)) return;
+        if (item is null || !CanStartWrite()) return;
         if (Native.RequireAdmin("启用或禁用计划任务") is { } adminNeeded)
         {
             SetError(adminNeeded);
@@ -485,9 +511,11 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
             var target = !item.IsEnabled;
             var (ok, msg) = await RunGlobalWriteAsync(() => _service.SetTaskEnabledAsync(item, target));
             _status(msg);
+            if (ok) SetError("");
             if (!ok)
-                MessageBox.Show(msg, "计划任务", MessageBoxButton.OK, MessageBoxImage.Warning);
+                SetError(msg);
         }
+        catch (Exception ex) { SetError($"计划任务操作未完成：{ex.Message}"); }
         finally
         {
             IsBusy = false;
@@ -496,23 +524,28 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
 
     private async Task RunTaskNowAsync(ScheduledTaskItem? item)
     {
-        if (item is null || IsBusy || !MutationGuard.CanWrite(this)) return;
+        if (item is null || !CanStartWrite()) return;
         IsBusy = true;
 
         try
         {
             var (ok, msg) = await RunGlobalWriteAsync(() => _service.RunTaskNowAsync(item));
             _status(msg);
+            if (ok) SetError("");
             if (!ok)
-                MessageBox.Show(msg, "运行计划任务", MessageBoxButton.OK, MessageBoxImage.Warning);
+                SetError(msg);
         }
+        catch (Exception ex) { SetError($"计划任务操作未完成：{ex.Message}"); }
         finally
         {
             IsBusy = false;
         }
     }
 
-    private void OpenTaskScheduler() => Native.OpenPath("taskschd.msc");
+    private void OpenTaskScheduler()
+    {
+        if (!Native.OpenPath("taskschd.msc")) SetError("无法打开系统任务计划程序。");
+    }
 
     private string _errorText = "";
 

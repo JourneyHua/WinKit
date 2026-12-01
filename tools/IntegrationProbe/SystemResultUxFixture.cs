@@ -97,50 +97,44 @@ internal static class SystemResultUxFixture
         Task<(int, string, string?)> Change() { changed++; return Task.FromResult((0, "", (string?)null)); }
         var result = ChangeTask(manager, task, false, null, Change);
         check(!result.Success && result.Message.Contains("撤销备份") && changed == 0 && task.IsEnabled,
-            "Missing task definition refuses the change before invoking schtasks");
+            "Missing original task state refuses the change before invoking schtasks");
 
-        result = ChangeTask(manager, task, false, Path.Combine(root, "missing-task.xml"), Change);
-        check(!result.Success && result.Message.Contains("任务未更改") && changed == 0 && task.IsEnabled,
-            "An unreadable task definition cannot result in an unbacked task change");
-
-        var definition = Path.Combine(root, "task.xml");
-        File.WriteAllText(definition, "<NotATask />");
-        result = ChangeTask(manager, task, false, definition, Change);
-        check(!result.Success && changed == 0 && !journal.CanUndo, "An invalid task definition is rejected before backup and mutation");
-
-        const string xml = """<Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><Settings><Enabled>true</Enabled></Settings></Task>""";
-        File.WriteAllText(definition, xml);
-        using (var locked = new FileStream(definition, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
-            result = ChangeTask(manager, task, false, definition, Change);
-        check(!result.Success && changed == 0 && task.IsEnabled, "A locked task definition refuses the task change");
+        var before = new SystemSettingSnapshot { Kind = "ScheduledTaskEnabled", Target = task.FullPath, Value = "true" };
+        result = ChangeTask(manager, task, false,
+            new SystemSettingSnapshot { Kind = before.Kind, Target = @"\Fixture\OtherTask", Value = "true" }, Change);
+        check(!result.Success && changed == 0 && task.IsEnabled, "A backup for another task cannot authorize a task change");
+        result = ChangeTask(manager, task, false,
+            new SystemSettingSnapshot { Kind = before.Kind, Target = before.Target, Value = "invalid" }, Change);
+        check(!result.Success && changed == 0 && !journal.CanUndo, "An invalid task-state backup is rejected before mutation");
+        result = ChangeTask(manager, task, true, before, Change);
+        check(result.Success && changed == 0 && !journal.CanUndo, "An already satisfied task state does not invoke a system command or create undo noise");
 
         var blockedBackup = Path.Combine(root, "backup-blocked-by-file");
         File.WriteAllText(blockedBackup, "fixture");
-        result = ChangeTask(new StartupServiceManager(new ChangeJournal(blockedBackup)), task, false, definition, Change);
+        result = ChangeTask(new StartupServiceManager(new ChangeJournal(blockedBackup)), task, false, before, Change);
         check(!result.Success && result.Message.Contains("安全保存可用备份") && changed == 0 && task.IsEnabled,
             "Failure to persist a task backup refuses the command and retains the task's state");
 
         var persistedBeforeChange = false;
-        result = ChangeTask(manager, task, false, definition, () =>
+        result = ChangeTask(manager, task, false, before, () =>
         {
             changed++;
             var snapshot = JsonSerializer.Deserialize<OperationSnapshot>(File.ReadAllText(Directory.GetFiles(journal.StorageDirectory, "*.json").Single()))!;
-            var saved = snapshot.Files.Single();
-            persistedBeforeChange = saved.Existed && saved.Path == definition
-                && System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(saved.Base64Data!)) == xml;
-            File.WriteAllText(definition, "<Task />"); // Only the fixture file; also verifies the capture handle was released.
+            var saved = snapshot.SystemSettings.Single();
+            persistedBeforeChange = saved.Kind == before.Kind && saved.Target == before.Target && saved.Value == "true"
+                && snapshot.Files.Count == 0 && snapshot.Keys.Count == 0;
             return Task.FromResult((0, "", (string?)null));
         });
         check(result.Success && persistedBeforeChange && changed == 1 && !task.IsEnabled && journal.CanUndo
-            && result.Message.Contains("已保存撤销备份"), "A usable exact task backup is durably present before the injected mutation runs");
+            && result.Message.Contains("已保存撤销备份"), "A typed inverse task setting is durably present before the injected mutation; task XML is never overwritten");
     }
 
     private static (bool Success, string Message) ChangeTask(StartupServiceManager manager, ScheduledTaskItem task,
-        bool enabled, string? file, Func<Task<(int Code, string Output, string? Error)>> change)
+        bool enabled, SystemSettingSnapshot? before, Func<Task<(int Code, string Output, string? Error)>> change)
     {
         var operation = (Task<(bool Success, string Message)>)typeof(StartupServiceManager)
             .GetMethod("SetTaskEnabledCoreAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(manager, [task, enabled, file, change])!;
+            .Invoke(manager, [task, enabled, before, change])!;
         Wait(operation);
         return operation.GetAwaiter().GetResult();
     }
