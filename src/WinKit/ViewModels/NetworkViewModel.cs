@@ -12,8 +12,8 @@ public sealed class NetworkViewModel : ObservableObject, IModule
     private readonly Action<bool>? _setBusy;
     private readonly Func<bool> _canMutate;
     private bool _isBusy;
-    private string _summary = "";
-    private WifiInfo _wifi = new();
+    private string _summary = "点击「刷新」检测网络";
+    private WifiInfo _wifi = new() { State = "尚未检测" };
     private ProxyInfo _proxy = new();
 
     public NetworkViewModel(Action<string> status, Action<bool>? setBusy = null, Func<bool>? canMutate = null)
@@ -32,8 +32,10 @@ public sealed class NetworkViewModel : ObservableObject, IModule
         ResetWinsockCommand = new RelayCommand(ResetWinsock, () => CanRepair);
         ResetTcpCommand = new RelayCommand(ResetTcp, () => CanRepair);
         OpenNetworkSettingsCommand = new RelayCommand(() => Open("ms-settings:network"));
+        OpenLocationSettingsCommand = new RelayCommand(() => Open("ms-settings:privacy-location"));
         OpenHostsCommand = new RelayCommand(OpenHosts);
-        CopyDnsCommand = new RelayCommand(CopyDns);
+        CopyDnsCommand = new RelayCommand(CopyDns, () => Adapters.Any(HasDns));
+        Adapters.CollectionChanged += (_, _) => CopyDnsCommand.RaiseCanExecuteChanged();
     }
 
     public ObservableCollection<NetworkAdapterInfo> Adapters { get; }
@@ -46,6 +48,7 @@ public sealed class NetworkViewModel : ObservableObject, IModule
     public RelayCommand ResetWinsockCommand { get; }
     public RelayCommand ResetTcpCommand { get; }
     public RelayCommand OpenNetworkSettingsCommand { get; }
+    public RelayCommand OpenLocationSettingsCommand { get; }
     public RelayCommand OpenHostsCommand { get; }
     public RelayCommand CopyDnsCommand { get; }
 
@@ -59,8 +62,11 @@ public sealed class NetworkViewModel : ObservableObject, IModule
             FlushDnsCommand.RaiseCanExecuteChanged();
             ResetWinsockCommand.RaiseCanExecuteChanged();
             ResetTcpCommand.RaiseCanExecuteChanged();
+            OnPropertyChanged(nameof(EmptyStateText));
         }
     }
+
+    public string EmptyStateText => IsBusy ? "正在检测…" : "暂无数据，请点击「刷新」检测";
 
     public string SummaryText
     {
@@ -89,14 +95,19 @@ public sealed class NetworkViewModel : ObservableObject, IModule
 
         try
         {
-            _status("正在检测网络…");
-
-            var adapters = await Task.Run(() => _service.LoadAdapters());
+            SetError(null);
+            SummaryText = "正在检测网络…";
+            _status(SummaryText);
             Adapters.Clear();
-            foreach (var adapter in adapters) Adapters.Add(adapter);
+            Pings.Clear();
+            TcpResults.Clear();
+            DnsResults.Clear();
 
-            Wifi = await Task.Run(() => _service.LoadWifi());
-            Proxy = _service.LoadProxy();
+            // 本地 Wi-Fi/代理读取与主动检测独立；每组目标由服务并行执行。
+            var wifiTask = Task.Run(() => _service.LoadWifi());
+            var proxyTask = Task.Run(() => _service.LoadProxy());
+            var adapters = await Task.Run(() => _service.LoadAdapters());
+            foreach (var adapter in adapters) Adapters.Add(adapter);
 
             var gateway = adapters
                 .Where(a => a.IsUp)
@@ -109,23 +120,26 @@ public sealed class NetworkViewModel : ObservableObject, IModule
             targets.Add(("阿里 DNS", "223.5.5.5"));
             targets.Add(("Google DNS", "8.8.8.8"));
 
-            var pings = await _service.PingAsync(targets);
-            Pings.Clear();
-            foreach (var ping in pings) Pings.Add(ping);
+            var pingTask = _service.PingAsync(targets);
+            // DNS 先于使用同域名的 TCP 检测，避免本轮 TCP 预热 DNS 缓存；系统已有缓存仍然有效。
+            var dnsTask = _service.DnsBenchmarkAsync(new[] { "www.baidu.com", "www.microsoft.com", "github.com" });
+            var dns = await dnsTask;
+            foreach (var item in dns) DnsResults.Add(item);
 
-            // ICMP 常被防火墙/代理拦掉，补一组 TCP 443 连接测试，结论更可靠
-            var tcp = await _service.TcpCheckAsync(new[]
+            // ICMP 与 DNS/TCP 链并发；TCP 自身仍保留各目标 3 秒预算。
+            var tcpTask = _service.TcpCheckAsync(new[]
             {
                 ("百度 443", "www.baidu.com", 443),
                 ("微软 443", "www.microsoft.com", 443),
                 ("GitHub 443", "github.com", 443)
             });
-            TcpResults.Clear();
+            await Task.WhenAll(pingTask, tcpTask, wifiTask, proxyTask);
+            var pings = await pingTask;
+            var tcp = await tcpTask;
+            Wifi = await wifiTask;
+            Proxy = await proxyTask;
+            foreach (var ping in pings) Pings.Add(ping);
             foreach (var item in tcp) TcpResults.Add(item);
-
-            var dns = await _service.DnsBenchmarkAsync(new[] { "www.baidu.com", "www.microsoft.com", "github.com" });
-            DnsResults.Clear();
-            foreach (var item in dns) DnsResults.Add(item);
 
             var upCount = adapters.Count(a => a.IsUp);
             var badPing = pings.Count(p => p.Received == 0);
@@ -141,7 +155,9 @@ public sealed class NetworkViewModel : ObservableObject, IModule
         }
         catch (Exception ex)
         {
-            _status($"网络诊断失败：{ex.Message}");
+            SummaryText = "网络诊断未完成，请重试";
+            SetError($"网络诊断失败：{ex.Message}");
+            _status(ErrorText);
         }
         finally
         {
@@ -160,9 +176,9 @@ public sealed class NetworkViewModel : ObservableObject, IModule
         {
             _setBusy?.Invoke(true);
             SetError(null);
-            _status($"正在执行：{title}…");
+            _status($"正在执行：{title}…（最多 30 秒）");
             var (ok, message) = await _service.RunAsync(fileName, args);
-            _status(ok ? $"{title} 完成" : $"{title} 失败：{message}");
+            _status(message);
             if (!ok) SetError(message);
         }
         catch (Exception ex)
@@ -180,10 +196,10 @@ public sealed class NetworkViewModel : ObservableObject, IModule
     private void ResetWinsock()
     {
         if (!CanRepair) return;
-        var confirm = MessageBox.Show(
+        var confirm = ConfirmRepair(
             "将执行 netsh winsock reset 重置 Winsock 目录。\n\n" +
             "这会移除第三方 LSP（部分 VPN/杀毒的网络组件），需要重启电脑才完全生效。确定继续吗？",
-            "重置 Winsock", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
+            "重置 Winsock");
 
         if (confirm != MessageBoxResult.OK) return;
 
@@ -193,26 +209,42 @@ public sealed class NetworkViewModel : ObservableObject, IModule
     private void ResetTcp()
     {
         if (!CanRepair) return;
-        var confirm = MessageBox.Show(
+        var confirm = ConfirmRepair(
             "将执行 netsh int ip reset 重置 TCP/IP 协议栈。\n\n" +
             "需要重启电脑才完全生效。确定继续吗？",
-            "重置 TCP/IP", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
+            "重置 TCP/IP");
 
         if (confirm != MessageBoxResult.OK) return;
 
         _ = RunRepairAsync("重置 TCP/IP", "netsh.exe", "int", "ip", "reset");
     }
 
+    private static MessageBoxResult ConfirmRepair(string message, string title)
+        => Application.Current?.MainWindow is { } owner
+            ? MessageBox.Show(owner, message, title, MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel)
+            : MessageBox.Show(message, title, MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
+
     private void OpenHosts()
     {
-        if (!Native.OpenPath(System.IO.Path.Combine(Environment.SystemDirectory, "drivers", "etc", "hosts")))
-            _status("无法打开 hosts 文件");
+        var hostsPath = System.IO.Path.Combine(Environment.SystemDirectory, "drivers", "etc", "hosts");
+        var notepadPath = System.IO.Path.Combine(Environment.SystemDirectory, "notepad.exe");
+        if (!Native.OpenPath(notepadPath, $"\"{hostsPath}\""))
+        {
+            SetError("无法用记事本打开 hosts 文件。");
+            _status(ErrorText);
+            return;
+        }
+        SetError("");
+        _status("已请求用记事本打开 hosts 文件");
     }
+
+    private static bool HasDns(NetworkAdapterInfo adapter)
+        => adapter.IsUp && !string.IsNullOrWhiteSpace(adapter.DnsText) && adapter.DnsText != "—";
 
     private void CopyDns()
     {
         var text = string.Join("\n", Adapters
-            .Where(a => a.IsUp)
+            .Where(HasDns)
             .Select(a => $"{a.Name}：{a.DnsText}"));
 
         if (string.IsNullOrWhiteSpace(text)) return;
@@ -220,6 +252,7 @@ public sealed class NetworkViewModel : ObservableObject, IModule
         try
         {
             Clipboard.SetText(text);
+            SetError("");
             _status("已复制 DNS 服务器列表");
         }
         catch (Exception ex)
@@ -230,7 +263,14 @@ public sealed class NetworkViewModel : ObservableObject, IModule
 
     private void Open(string target)
     {
-        if (!Native.OpenPath(target)) _status($"无法打开：{target}");
+        if (!Native.OpenPath(target))
+        {
+            SetError($"无法打开：{target}");
+            _status(ErrorText);
+            return;
+        }
+        SetError("");
+        _status(target == "ms-settings:privacy-location" ? "已打开位置设置" : "已打开网络设置");
     }
 
     private string _errorText = "";

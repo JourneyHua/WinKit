@@ -72,6 +72,9 @@
             <WrapPanel Grid.Row="1" Grid.ColumnSpan="2" Margin="0,10,0,0" VerticalAlignment="Center">
                 <Button Content="{Binding GenerateText}" Style="{StaticResource BtnPrimary}" Margin="0,0,8,0"
                         Command="{Binding GenerateCommand}" />
+                <Button Content="取消体检" Style="{StaticResource BtnBase}" Margin="0,0,8,0"
+                        Command="{Binding CancelGenerateCommand}"
+                        Visibility="{Binding IsGenerating, Converter={StaticResource BoolToVis}}" />
                 <Button Content="保存 Markdown" Style="{StaticResource BtnBase}" Margin="0,0,8,0"
                         Visibility="{Binding HasReport, Converter={StaticResource BoolToVis}}"
                         Command="{Binding ExportMarkdownCommand}" />

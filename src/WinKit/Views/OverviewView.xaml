@@ -13,6 +13,14 @@
             <Setter Property="Padding" Value="14,12" />
             <Setter Property="Margin" Value="0,0,10,0" />
         </Style>
+        <Style x:Key="OverviewValue" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Text}" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Level}" Value="ok"><Setter Property="Foreground" Value="{DynamicResource Brush.Success}" /></DataTrigger>
+                <DataTrigger Binding="{Binding Level}" Value="warn"><Setter Property="Foreground" Value="{DynamicResource Brush.Warn}" /></DataTrigger>
+                <DataTrigger Binding="{Binding Level}" Value="bad"><Setter Property="Foreground" Value="{DynamicResource Brush.Danger}" /></DataTrigger>
+            </Style.Triggers>
+        </Style>
         <Style x:Key="IssueSeverity" TargetType="TextBlock">
             <Setter Property="Foreground" Value="{DynamicResource Brush.Warn}" />
             <Style.Triggers>
@@ -156,7 +164,7 @@
                                                         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                                         <TextBlock Grid.Column="0" Text="{Binding Label}" MinWidth="82" Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
                                                         <StackPanel Grid.Column="1" Margin="8,0">
-                                                            <TextBlock Text="{Binding Value}" Foreground="{DynamicResource Brush.Text}" TextWrapping="Wrap" />
+                                                            <TextBlock Text="{Binding Value}" Style="{StaticResource OverviewValue}" TextWrapping="Wrap" />
                                                             <TextBlock Text="{Binding Detail}" Style="{StaticResource CellSub}" TextWrapping="Wrap" Margin="0,2,0,0" />
                                                         </StackPanel>
                                                         <Button Grid.Column="2" Content="复制" Style="{StaticResource BtnSmall}"

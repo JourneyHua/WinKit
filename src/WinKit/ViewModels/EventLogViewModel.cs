@@ -19,7 +19,6 @@ public sealed class EventLogViewModel : ObservableObject, IModule
     public EventLogViewModel(Action<string> status)
     {
         _status = status;
-        Groups = new ObservableCollection<EventLogGroup>();
         Filtered = new ObservableCollection<EventLogGroup>();
 
         RefreshCommand = new RelayCommand(Refresh, () => !IsBusy);
@@ -28,7 +27,6 @@ public sealed class EventLogViewModel : ObservableObject, IModule
         OpenEventViewerCommand = new RelayCommand(OpenEventViewer);
     }
 
-    public ObservableCollection<EventLogGroup> Groups { get; }
     public ObservableCollection<EventLogGroup> Filtered { get; }
 
     public RelayCommand RefreshCommand { get; }
@@ -107,7 +105,7 @@ public sealed class EventLogViewModel : ObservableObject, IModule
                 LoadingText = $"正在读取近 {days} 天的事件…";
                 try
                 {
-                    var result = await Task.Run(() => _service.Read(days));
+                    var result = await _service.ReadAsync(days);
                     // 不将旧查询的结果贴上新范围标签；合并快速切换，仅读取最后选中的范围。
                     if (days != _days) continue;
                     ShowResult(days, result);
@@ -136,11 +134,9 @@ public sealed class EventLogViewModel : ObservableObject, IModule
         }
 
         SelectedGroup = null;
-        Groups.Clear();
         Filtered.Clear();
         foreach (var group in result.Groups)
         {
-            Groups.Add(group);
             Filtered.Add(group);
         }
 

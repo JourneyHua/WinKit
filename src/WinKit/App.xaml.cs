@@ -471,7 +471,7 @@ public partial class App : Application
                     window.UpdateLayout();
                     Pump();
                     Capture(window, outputDir, "events-loaded", log);
-                    log.AppendLine($"  events: groups={logVm.Groups.Count} summary=\"{OneLine(logVm.SummaryText)}\" error=\"{OneLine(logVm.ErrorText)}\"");
+                    log.AppendLine($"  events: groups={logVm.Filtered.Count} summary=\"{OneLine(logVm.SummaryText)}\" error=\"{OneLine(logVm.ErrorText)}\"");
                 }
 
                 if (vm.CurrentViewModel is WindowsUpdateViewModel updateVm)

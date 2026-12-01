@@ -4,6 +4,22 @@
              FontFamily="Microsoft YaHei UI, Segoe UI">
 
     <UserControl.Resources>
+        <Style x:Key="NetworkLevelText" TargetType="TextBlock" BasedOn="{StaticResource CellMuted}">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Level}" Value="ok"><Setter Property="Foreground" Value="{DynamicResource Brush.Success}" /></DataTrigger>
+                <DataTrigger Binding="{Binding Level}" Value="warn"><Setter Property="Foreground" Value="{DynamicResource Brush.Warn}" /></DataTrigger>
+                <DataTrigger Binding="{Binding Level}" Value="bad"><Setter Property="Foreground" Value="{DynamicResource Brush.Danger}" /></DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="NetworkEmptyHint" TargetType="TextBlock" BasedOn="{StaticResource Muted}">
+            <Setter Property="Visibility" Value="Collapsed" />
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+            <Setter Property="TextAlignment" Value="Center" />
+            <Setter Property="Margin" Value="14,30,14,8" />
+            <Setter Property="IsHitTestVisible" Value="False" />
+        </Style>
 
         <Style x:Key="KeyText" TargetType="TextBlock">
             <Setter Property="Foreground" Value="{DynamicResource Brush.TextMuted}" />
@@ -34,26 +50,30 @@
         </Grid.RowDefinitions>
 
         <Grid Grid.Row="0" Margin="0,0,0,10">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
 
-            <TextBlock Grid.Column="0" Text="{Binding SummaryText}" Style="{StaticResource Muted}"
-                       VerticalAlignment="Center" />
+            <TextBlock Grid.Row="0" Text="{Binding SummaryText}" Style="{StaticResource Muted}"
+                       TextWrapping="Wrap" />
 
-            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                <Button Content="刷新 DNS" Style="{StaticResource BtnBase}" Margin="0,0,8,0"
+            <WrapPanel Grid.Row="1" Margin="0,8,0,0">
+                <Button Content="刷新 DNS" Style="{StaticResource BtnBase}" Margin="0,0,8,6"
                         Command="{Binding FlushDnsCommand}" />
-                <Button Content="重置 Winsock" Style="{StaticResource BtnBase}" Margin="0,0,8,0"
+                <Button Content="重置 Winsock" Style="{StaticResource BtnBase}" Margin="0,0,8,6"
                         Command="{Binding ResetWinsockCommand}" />
-                <Button Content="重置 TCP/IP" Style="{StaticResource BtnBase}" Margin="0,0,8,0"
+                <Button Content="重置 TCP/IP" Style="{StaticResource BtnBase}" Margin="0,0,8,6"
                         Command="{Binding ResetTcpCommand}" />
-                <Button Content="网络设置" Style="{StaticResource BtnBase}" Margin="0,0,8,0"
+                <Button Content="网络设置" Style="{StaticResource BtnBase}" Margin="0,0,8,6"
                         Command="{Binding OpenNetworkSettingsCommand}" />
-                <Button Content="刷新" Style="{StaticResource BtnPrimary}"
+                <Button Content="打开 hosts" Style="{StaticResource BtnBase}" Margin="0,0,8,6"
+                        Command="{Binding OpenHostsCommand}" />
+                <Button Content="复制 DNS" Style="{StaticResource BtnBase}" Margin="0,0,8,6"
+                        Command="{Binding CopyDnsCommand}" />
+                <Button Content="刷新" Style="{StaticResource BtnPrimary}" Margin="0,0,0,6"
                         Command="{Binding RefreshCommand}" />
-            </StackPanel>
+            </WrapPanel>
         </Grid>
 
         <Grid Grid.Row="1" Margin="0,0,0,10">
@@ -65,21 +85,23 @@
             <Border Grid.Column="0" Style="{StaticResource Card}" Padding="14,10" Margin="0,0,8,0">
                 <StackPanel>
                     <TextBlock Text="Wi-Fi" Style="{StaticResource H2}" Margin="0,0,0,6" />
-                    <Grid>
+                    <TextBlock Text="{Binding Wifi.State}" Style="{StaticResource CellMuted}" TextWrapping="Wrap" />
+                    <Button Content="打开位置设置" Command="{Binding OpenLocationSettingsCommand}"
+                            Style="{StaticResource BtnBase}" HorizontalAlignment="Left" Margin="0,6,0,0"
+                            Visibility="{Binding Wifi.LocationPermissionRequired, Converter={StaticResource BoolToVis}}" />
+                    <Grid Visibility="{Binding Wifi.Connected, Converter={StaticResource BoolToVis}}">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0">
                             <TextBlock Text="SSID" Style="{StaticResource KeyText}" />
-                            <TextBlock Text="状态" Style="{StaticResource KeyText}" />
                             <TextBlock Text="信号" Style="{StaticResource KeyText}" />
                             <TextBlock Text="协议 / 信道" Style="{StaticResource KeyText}" />
                             <TextBlock Text="速率" Style="{StaticResource KeyText}" />
                         </StackPanel>
                         <StackPanel Grid.Column="1">
                             <TextBlock Text="{Binding Wifi.Ssid}" Style="{StaticResource CellText}" />
-                            <TextBlock Text="{Binding Wifi.State}" Style="{StaticResource CellMuted}" />
                             <TextBlock Text="{Binding Wifi.Signal}" Style="{StaticResource CellMuted}" />
                             <TextBlock Style="{StaticResource CellMuted}">
                                 <Run Text="{Binding Wifi.RadioType, Mode=OneWay}" />
@@ -135,6 +157,17 @@
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
                     <TextBlock Grid.Row="0" Text="网卡与 DNS" Style="{StaticResource H2}" Margin="14,12,14,6" />
+                    <TextBlock Grid.Row="1" Text="{Binding EmptyStateText}" Panel.ZIndex="1">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource NetworkEmptyHint}">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Adapters.Count}" Value="0">
+                                        <Setter Property="Visibility" Value="Visible" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
                     <DataGrid Grid.Row="1" ItemsSource="{Binding Adapters}" Style="{StaticResource Grid}">
                         <DataGrid.Columns>
                             <DataGridTemplateColumn Header="网卡" Width="1.4*" MinWidth="140" SortMemberPath="Name">
@@ -199,6 +232,17 @@
                             <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
                         <TextBlock Grid.Row="0" Text="延迟与丢包（ICMP）" Style="{StaticResource H2}" Margin="14,12,14,6" />
+                        <TextBlock Grid.Row="1" Text="{Binding EmptyStateText}" Panel.ZIndex="1">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource NetworkEmptyHint}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Pings.Count}" Value="0">
+                                            <Setter Property="Visibility" Value="Visible" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
                         <DataGrid Grid.Row="1" ItemsSource="{Binding Pings}" Style="{StaticResource Grid}">
                             <DataGrid.Columns>
                                 <DataGridTemplateColumn Header="目标" Width="*" MinWidth="170" SortMemberPath="Label">
@@ -211,14 +255,14 @@
                                 <DataGridTemplateColumn Header="延迟" Width="1.4*" MinWidth="80" SortMemberPath="AvgMs">
                                     <DataGridTemplateColumn.CellTemplate>
                                         <DataTemplate>
-                                            <TextBlock Text="{Binding LatencyText}" Style="{StaticResource CellMuted}" />
+                                            <TextBlock Text="{Binding LatencyText}" Style="{StaticResource NetworkLevelText}" />
                                         </DataTemplate>
                                     </DataGridTemplateColumn.CellTemplate>
                                 </DataGridTemplateColumn>
                                 <DataGridTemplateColumn Header="丢包" Width="90" SortMemberPath="LossText">
                                     <DataGridTemplateColumn.CellTemplate>
                                         <DataTemplate>
-                                            <TextBlock Text="{Binding LossText}" Style="{StaticResource CellMuted}" />
+                                            <TextBlock Text="{Binding LossText}" Style="{StaticResource NetworkLevelText}" />
                                         </DataTemplate>
                                     </DataGridTemplateColumn.CellTemplate>
                                 </DataGridTemplateColumn>
@@ -234,6 +278,17 @@
                             <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
                         <TextBlock Grid.Row="0" Text="外网连通（TCP 443）" Style="{StaticResource H2}" Margin="14,12,14,6" />
+                        <TextBlock Grid.Row="1" Text="{Binding EmptyStateText}" Panel.ZIndex="1">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource NetworkEmptyHint}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding TcpResults.Count}" Value="0">
+                                            <Setter Property="Visibility" Value="Visible" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
                         <DataGrid Grid.Row="1" ItemsSource="{Binding TcpResults}" Style="{StaticResource Grid}">
                             <DataGrid.Columns>
                                 <DataGridTemplateColumn Header="站点" Width="*" MinWidth="170" SortMemberPath="Label">
@@ -246,7 +301,7 @@
                                 <DataGridTemplateColumn Header="耗时" Width="1.2*" MinWidth="80" SortMemberPath="ElapsedMs">
                                     <DataGridTemplateColumn.CellTemplate>
                                         <DataTemplate>
-                                            <TextBlock Text="{Binding ResultText}" Style="{StaticResource CellMuted}" />
+                                            <TextBlock Text="{Binding ResultText}" Style="{StaticResource NetworkLevelText}" />
                                         </DataTemplate>
                                     </DataGridTemplateColumn.CellTemplate>
                                 </DataGridTemplateColumn>
@@ -261,7 +316,19 @@
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
-                        <TextBlock Grid.Row="0" Text="DNS 解析耗时" Style="{StaticResource H2}" Margin="14,12,14,6" />
+                        <TextBlock Grid.Row="0" Text="DNS 耗时（含系统缓存）" Style="{StaticResource H2}" Margin="14,12,14,6"
+                                   ToolTip="先测 DNS，再测 TCP；结果可能命中系统已有缓存。" />
+                        <TextBlock Grid.Row="1" Text="{Binding EmptyStateText}" Panel.ZIndex="1">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource NetworkEmptyHint}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding DnsResults.Count}" Value="0">
+                                            <Setter Property="Visibility" Value="Visible" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
                         <DataGrid Grid.Row="1" ItemsSource="{Binding DnsResults}" Style="{StaticResource Grid}">
                             <DataGrid.Columns>
                                 <DataGridTemplateColumn Header="域名" Width="*" MinWidth="170" SortMemberPath="Domain">
@@ -274,7 +341,7 @@
                                 <DataGridTemplateColumn Header="耗时" Width="90" SortMemberPath="ElapsedMs">
                                     <DataGridTemplateColumn.CellTemplate>
                                         <DataTemplate>
-                                            <TextBlock Text="{Binding ResultText}" Style="{StaticResource CellMuted}" />
+                                            <TextBlock Text="{Binding ResultText}" Style="{StaticResource NetworkLevelText}" />
                                         </DataTemplate>
                                     </DataGridTemplateColumn.CellTemplate>
                                 </DataGridTemplateColumn>

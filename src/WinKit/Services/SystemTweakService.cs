@@ -433,16 +433,8 @@ public sealed class SystemTweakService
             .ToList();
     }
 
-    public async Task<(bool Success, string Message)> RunNetworkRepairCommandAsync(string title, string fileName, string args)
-    {
-        var (code, output, err) = await AppManagerService.RunProcessAsync(
-            fileName, args, TimeSpan.FromSeconds(20), AppManagerService.GetOemEncoding());
-        if (code == 0)
-            return (true, $"{title} 执行成功");
-
-        var msg = string.IsNullOrWhiteSpace(err) ? output.Trim() : err.Trim();
-        return (false, $"{title} 未完成：{msg}");
-    }
+    public Task<(bool Success, string Message)> RunNetworkRepairCommandAsync(string title, string fileName, string args)
+        => new NetworkDiagnosticService().RunCommandAsync(fileName, args);
 
     public List<AdminPanelShortcut> GetAdminShortcuts() =>
         new()

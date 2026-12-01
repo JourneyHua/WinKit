@@ -12,7 +12,7 @@ public sealed class ReportItem
     public string Value { get; init; } = "";
     public string Detail { get; init; } = "";
     public string Level { get; init; } = "";
-    public string StatusText => Level switch { "bad" => "异常", "warn" => "注意", "ok" => "正常", "unknown" => "未能确认", _ => "" };
+    public string StatusText => Level switch { "bad" => "异常", "warn" => "注意", "ok" => "正常", "unknown" => Value.Contains("未能确认", StringComparison.Ordinal) ? "" : "未能确认", _ => "" };
 }
 
 public sealed class ReportSection
@@ -80,27 +80,33 @@ public sealed class HealthReportService
     internal static async Task<HealthReport> BuildAsync(Action<string>? progress, CancellationToken token,
         Func<string, TimeSpan, CancellationToken, Task<ReportSection>> collect)
     {
-        var sections = new List<ReportSection>();
-        foreach (var (source, title, module) in new[]
+        token.ThrowIfCancellationRequested();
+        var sources = new[]
         {
             ("report-overview", "系统概览", "overview"),
             ("report-disks", "磁盘健康", "diskhealth"),
             ("report-events", "事件日志（近 7 天）", "events"),
             ("report-updates", "Windows 更新", "wupdate"),
             ("report-startup", "启动项", "startup")
-        })
+        };
+        var completed = 0;
+        progress?.Invoke("正在并行采集 5 个体检分区…");
+        var tasks = sources.Select(async entry =>
         {
+            var (source, title, module) = entry;
             token.ThrowIfCancellationRequested();
-            progress?.Invoke($"检查{title}…");
             try
             {
-                sections.Add(await collect(source, TimeSpan.FromSeconds(8), token).ConfigureAwait(false));
+                return await collect(source, TimeSpan.FromSeconds(8), token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-            catch (Exception ex) { sections.Add(UnavailableSection(title, module, ex.Message)); }
-        }
+            catch (Exception ex) { return UnavailableSection(title, module, ex.Message); }
+            finally { progress?.Invoke($"已完成 {Interlocked.Increment(ref completed)}/{sources.Length} 个体检分区"); }
+        }).ToArray();
+        // WhenAll 保持输入顺序，并在取消时等待所有 worker 完成退出清理。
+        var sections = await Task.WhenAll(tasks).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
-        return AssembleReport(sections);
+        return AssembleReport(sections.ToList());
     }
 
     internal static HealthReport AssembleReport(List<ReportSection> sections)
@@ -120,20 +126,22 @@ public sealed class HealthReportService
     internal static async Task<ReportSection> ReadWorkerSectionAsync(string source) => source switch
     {
         "report-overview" => BuildOverview(), "report-disks" => await BuildDisksAsync().ConfigureAwait(false),
-        "report-events" => BuildEvents(), "report-updates" => BuildUpdates(),
+        "report-events" => await BuildEventsAsync().ConfigureAwait(false), "report-updates" => BuildUpdates(),
         "report-startup" => BuildStartup(),
         _ => throw new ArgumentException("不支持的报告采集来源", nameof(source))
     };
 
     private static ReportSection BuildOverview()
     {
-        var cards = new SystemOverviewService().Load();
+        // 卷占用由磁盘分区、待重启由更新分区统一评估，概览不重复列出。
+        var cards = new SystemOverviewService().Load().Where(card => card.Title != "存储").ToList();
         var items = new List<ReportItem>();
 
         foreach (var card in cards)
         {
             foreach (var item in card.Items)
             {
+                if (item.Label == "待重启") continue;
                 items.Add(new ReportItem
                 {
                     Label = $"{card.Title} · {item.Label}",
@@ -217,9 +225,9 @@ public sealed class HealthReportService
         };
     }
 
-    private static ReportSection BuildEvents()
+    private static async Task<ReportSection> BuildEventsAsync()
     {
-        return BuildEventSection(new EventLogService().Read(days: 7, maxPerLog: 300));
+        return BuildEventSection(await new EventLogService().ReadAsync(days: 7).ConfigureAwait(false));
     }
 
     internal static ReportSection BuildEventSection(EventLogReadResult result)
@@ -400,14 +408,14 @@ public sealed class HealthReportService
             var badge = section.Level switch { "bad" => "❌", "warn" => "⚠️", "ok" => "✅", "unknown" => "❔", _ => "ℹ️" };
             sb.AppendLine($"## {badge} {section.Title}");
             sb.AppendLine();
-            sb.AppendLine($"> {section.Summary}");
+            sb.AppendLine($"> {section.Summary.Replace("\r\n", "\n").Replace("\r", "\n").Replace("\n", "\n> ")}");
             sb.AppendLine();
             sb.AppendLine("| 检查项 | 结果 | 说明 |");
             sb.AppendLine("|---|---|---|");
 
             foreach (var item in section.Items)
             {
-                var level = item.Level switch { "bad" => "❌", "warn" => "⚠️", "ok" => "✅", "unknown" => "❔ 未能确认", _ => "" };
+                var level = item.Level switch { "bad" => "❌", "warn" => "⚠️", "ok" => "✅", "unknown" => item.Value.Contains("未能确认", StringComparison.Ordinal) ? "❔" : "❔ 未能确认", _ => "" };
                 var label = EscapeMarkdownCell(item.Label);
                 var value = EscapeMarkdownCell(item.Value);
                 var detail = EscapeMarkdownCell(item.Detail);
@@ -482,8 +490,10 @@ internal static class ReportCollectionWorker
         };
         if (string.Equals(Path.GetFileNameWithoutExtension(executable), "dotnet", StringComparison.OrdinalIgnoreCase))
         {
-            var assembly = typeof(HealthReportService).Assembly.Location;
-            if (string.IsNullOrWhiteSpace(assembly)) throw new InvalidOperationException("无法定位采集程序集");
+            var name = System.Reflection.Assembly.GetEntryAssembly()?.GetName().Name;
+            if (string.IsNullOrWhiteSpace(name)) throw new InvalidOperationException("无法定位采集程序集名称");
+            var assembly = Path.Combine(AppContext.BaseDirectory, name + ".dll");
+            if (!File.Exists(assembly)) throw new InvalidOperationException("无法定位采集程序集");
             start.ArgumentList.Add(assembly);
         }
         start.ArgumentList.Add(Switch);

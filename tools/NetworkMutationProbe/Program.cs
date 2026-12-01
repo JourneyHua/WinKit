@@ -42,9 +42,34 @@ internal static class Program
         await Invoke(vm, "RunRepairAsync", "fixture", "forbidden.exe", Array.Empty<string>());
         Check(MessageBox.Calls == 0 && NetworkDiagnosticService.RepairCalls == 0 && busy.Count == 0,
             "Direct handlers and commands reject busy repairs before confirmation or service entry");
-        Check(vm.RefreshCommand.CanExecute(null) && vm.CopyDnsCommand.CanExecute(null)
-            && vm.OpenHostsCommand.CanExecute(null) && vm.OpenNetworkSettingsCommand.CanExecute(null),
-            "Read refresh, copy and open actions remain eligible during global write busy");
+        Check(vm.RefreshCommand.CanExecute(null) && !vm.CopyDnsCommand.CanExecute(null)
+            && vm.OpenHostsCommand.CanExecute(null) && vm.OpenNetworkSettingsCommand.CanExecute(null)
+            && vm.OpenLocationSettingsCommand.CanExecute(null),
+            "Read and open actions remain eligible during global write busy; empty DNS cannot be copied");
+        var dnsNotifications = 0;
+        vm.CopyDnsCommand.CanExecuteChanged += (_, _) => dnsNotifications++;
+        vm.Adapters.Add(new() { IsUp = false, DnsText = "1.1.1.1" });
+        vm.Adapters.Add(new() { IsUp = true, DnsText = "—" });
+        Check(!vm.CopyDnsCommand.CanExecute(null), "Offline and placeholder DNS do not enable copy");
+        vm.Adapters.Add(new() { IsUp = true, Name = "connected", DnsText = "9.9.9.9" });
+        Check(vm.CopyDnsCommand.CanExecute(null) && dnsNotifications == 3, "Usable DNS enables copy and collection changes notify command eligibility");
+        vm.SetError("earlier failure");
+        vm.CopyDnsCommand.Execute(null);
+        Check(!vm.HasError, "Successful DNS copy clears the previous action error");
+        Check(Clipboard.Text == "connected：9.9.9.9" && busy.Count == 0, "Copy includes connected DNS only and never enters mutation busy");
+        vm.Adapters.Clear();
+        vm.SetError("earlier failure");
+        vm.OpenHostsCommand.Execute(null);
+        Check(!vm.HasError && statuses.Last().Contains("hosts"), "Accepted hosts launch clears stale errors and reports feedback");
+        Check(WinKit.Core.Native.Opened.Last() == Path.Combine(Environment.SystemDirectory, "notepad.exe")
+            && WinKit.Core.Native.LastArguments == $"\"{Path.Combine(Environment.SystemDirectory, "drivers", "etc", "hosts")}\"",
+            "Hosts opens the fixed system editor with one quoted hosts argument");
+        WinKit.Core.Native.OpenResult = false;
+        vm.OpenLocationSettingsCommand.Execute(null);
+        Check(vm.HasError && statuses.Last() == vm.ErrorText, "Refused location settings launch reaches both ErrorBar and status");
+        WinKit.Core.Native.OpenResult = true;
+        vm.OpenLocationSettingsCommand.Execute(null);
+        Check(!vm.HasError && statuses.Last().Contains("位置设置"), "Accepted settings launch clears stale errors and reports feedback");
 
         // MessageBox runs a nested message loop in production: authorization may change while it is open.
         allowed = true;

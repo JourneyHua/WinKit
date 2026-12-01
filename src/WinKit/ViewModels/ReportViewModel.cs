@@ -11,12 +11,13 @@ public sealed class ReportViewModel : ObservableObject, IModule
 {
     private readonly HealthReportService _service = new();
     private readonly MaintenanceService _maintenance = new();
-    private readonly Func<Action<string>, Task<HealthReport>> _buildReport;
+    private readonly Func<Action<string>, CancellationToken, Task<HealthReport>> _buildReport;
     private readonly Func<MaintenanceStatus> _loadMaintenanceStatus;
     private readonly Action<string> _status;
     private readonly Action<bool>? _setBusy;
     private readonly Action<string>? _navigate;
     private HealthReport? _report;
+    private CancellationTokenSource? _reportCancellation;
     private MaintenanceStatus? _maintenanceStatus;
     private bool _generating;
     private bool _saving;
@@ -45,10 +46,11 @@ public sealed class ReportViewModel : ObservableObject, IModule
             if (p is ReportSection section) _navigate?.Invoke(section.ModuleKey);
         }, p => _navigate is not null && p is ReportSection { ModuleKey.Length: > 0 });
         _buildReport = buildReport is null
-            ? progress => _service.BuildAsync(progress)
-            : progress => Task.Run(() => buildReport(progress));
+            ? (progress, token) => _service.BuildAsync(progress, token)
+            : (progress, token) => Task.Run(() => buildReport(progress), token);
         _loadMaintenanceStatus = loadMaintenanceStatus ?? _maintenance.LoadStatus;
         GenerateCommand = new RelayCommand(Regenerate, () => !_generating && !_saving);
+        CancelGenerateCommand = new RelayCommand(CancelGeneration, () => _generating && _reportCancellation is { IsCancellationRequested: false });
         ExportMarkdownCommand = new RelayCommand(() => _ = ExportAsync(true), CanSave);
         ExportJsonCommand = new RelayCommand(() => _ = ExportAsync(false), CanSave);
         OpenReportFolderCommand = new RelayCommand(OpenReportFolder, () => HasReportFolder);
@@ -60,6 +62,7 @@ public sealed class ReportViewModel : ObservableObject, IModule
 
     public ObservableCollection<ReportSection> Sections { get; } = new();
     public RelayCommand GenerateCommand { get; }
+    public RelayCommand CancelGenerateCommand { get; }
     public RelayCommand ExportMarkdownCommand { get; }
     public RelayCommand ExportJsonCommand { get; }
     public RelayCommand OpenReportFolderCommand { get; }
@@ -70,6 +73,7 @@ public sealed class ReportViewModel : ObservableObject, IModule
     public RelayCommand OpenSectionCommand { get; }
 
     public bool IsBusy => _generating || _saving || _readingTask || _changingTask;
+    public bool IsGenerating => _generating;
     private bool TaskBusy => _readingTask || _changingTask || _waitingForRun;
     public bool HasReport => _report is not null;
     public bool HasReportFolder
@@ -150,23 +154,43 @@ public sealed class ReportViewModel : ObservableObject, IModule
         _ = RefreshMaintenanceAsync();
     }
 
+    private void CancelGeneration()
+    {
+        if (_reportCancellation is not { IsCancellationRequested: false } cancellation) return;
+        cancellation.Cancel();
+        ProgressText = "正在取消体检…";
+        CancelGenerateCommand.RaiseCanExecuteChanged();
+    }
+
     private async Task GenerateAsync()
     {
         if (_generating || _saving) return;
         _generating = true;
+        using var cancellation = new CancellationTokenSource();
+        _reportCancellation = cancellation;
         ErrorText = "";
+        FeedbackText = "";
         ProgressText = "正在体检…";
         NotifyCommands();
-        var progress = new Progress<string>(text => { if (_generating) ProgressText = text; });
+        var progress = new Progress<string>(text =>
+        {
+            if (ReferenceEquals(_reportCancellation, cancellation) && !cancellation.IsCancellationRequested) ProgressText = text;
+        });
 
         try
         {
-            var report = await _buildReport(((IProgress<string>)progress).Report);
+            var report = await _buildReport(((IProgress<string>)progress).Report, cancellation.Token);
+            cancellation.Token.ThrowIfCancellationRequested();
             _report = report;
             Sections.Clear();
             foreach (var section in report.Sections) Sections.Add(section);
             foreach (var property in new[] { nameof(HasReport), nameof(GenerateText), nameof(ScoreText), nameof(ScoreCaption), nameof(GradeText), nameof(SummaryText), nameof(GeneratedText) })
                 OnPropertyChanged(property);
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+            FeedbackText = HasReport ? "已取消本次体检，保留上次报告。" : "已取消体检。";
+            _status(FeedbackText);
         }
         catch (Exception ex)
         {
@@ -174,6 +198,7 @@ public sealed class ReportViewModel : ObservableObject, IModule
         }
         finally
         {
+            _reportCancellation = null;
             _generating = false;
             ProgressText = "";
             NotifyCommands();
@@ -354,7 +379,9 @@ public sealed class ReportViewModel : ObservableObject, IModule
     private void NotifyCommands()
     {
         OnPropertyChanged(nameof(IsBusy));
+        OnPropertyChanged(nameof(IsGenerating));
         GenerateCommand.RaiseCanExecuteChanged();
+        CancelGenerateCommand.RaiseCanExecuteChanged();
         ExportMarkdownCommand.RaiseCanExecuteChanged();
         ExportJsonCommand.RaiseCanExecuteChanged();
         OpenReportFolderCommand.RaiseCanExecuteChanged();

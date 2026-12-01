@@ -64,7 +64,7 @@ internal static class CollectorChecks
             mode = 2; statuses.Clear(); command.Execute(hosts ? null : shortcut);
             Check(vm.ErrorText.Contains("fixture denied") && !statuses.Any(s => s.StartsWith("已")), "thrown launcher failure remains explicit");
         }
-        Check(launches[0].File == "notepad.exe" && launches[0].Args.Contains("drivers") && launches[0].Args.EndsWith("hosts\""), "hosts arguments identify system file");
+        Check(launches[0].File == Path.Combine(Environment.SystemDirectory, "notepad.exe") && launches[0].Args.Contains("drivers") && launches[0].Args.EndsWith("hosts\""), "hosts arguments identify system file");
         Check(launches[3] == ("fixture.exe", "/fixture"), "shortcut passes exact file and arguments");
         return Task.FromResult<object>(new { assertions = checks, processActions = 0, actualLaunches = 0 });
     }
@@ -76,17 +76,17 @@ internal static class CollectorChecks
         var groups = Enumerable.Range(0, 10).Select(i => new EventLogGroup { Category = "其它", Provider = "fixture" + i, Count = 100 - i }).ToList();
         groups.Add(new EventLogGroup { Category = "蓝屏 / 意外关机", Provider = "bugcheck", Count = 1 });
         groups.Add(new EventLogGroup { Category = "更新失败", Provider = "windowsupdate", Count = 1 });
-        var section = HealthReportService.BuildEventSection(new(groups, null, 2, 0, 300));
+        var section = HealthReportService.BuildEventSection(new(groups, null, 2, 0, EventLogService.DefaultMaxPerLog));
         var scored = HealthReportService.AssembleReport([section]);
         Check(section.Items.Count == 11 && !section.Items.Any(i => i.Value.Contains("bugcheck")), "display is bounded separately from all assessed groups");
         Check(section.Level == "bad" && scored.BadCount == 1 && scored.WarnCount == 1, "11th/12th groups affect severity and counts");
         Check(scored.Score == 89 && scored.Grade == "B", "all groups contribute exact deductions");
         Check(section.Items.Last().Detail.Contains("1 项异常、1 项注意"), "hidden risk totals remain visible");
-        var capped = HealthReportService.AssembleReport([HealthReportService.BuildEventSection(new(groups, null, 2, 1, 300))]);
+        var capped = HealthReportService.AssembleReport([HealthReportService.BuildEventSection(new(groups, null, 2, 1, EventLogService.DefaultMaxPerLog))]);
         Check(capped.Score == 86 && capped.WarnCount == 2, "read-limit warning is counted exactly once");
-        var empty = HealthReportService.AssembleReport([HealthReportService.BuildEventSection(new([], null, 2, 0, 300))]);
+        var empty = HealthReportService.AssembleReport([HealthReportService.BuildEventSection(new([], null, 2, 0, EventLogService.DefaultMaxPerLog))]);
         Check(empty.IsComplete && empty.Score == 100, "successful empty logs are assessed, not missing data");
-        var unread = HealthReportService.AssembleReport([HealthReportService.BuildEventSection(new([], null, 0, 0, 300))]);
+        var unread = HealthReportService.AssembleReport([HealthReportService.BuildEventSection(new([], null, 0, 0, EventLogService.DefaultMaxPerLog))]);
         Check(!unread.IsComplete && unread.Score is null, "unread logs cannot score 100");
         var missing = new HealthReport { Sections = [new ReportSection()] };
         Check(!missing.IsComplete && missing.UnknownCount == 1 && missing.Score is null, "empty section cannot claim complete coverage");
@@ -103,15 +103,27 @@ internal static class CollectorChecks
         Check(HealthReportService.ToMarkdown(partial).Contains("暂不评分"), "partial Markdown is honest");
         using (var json = JsonDocument.Parse(HealthReportService.ToJson(partial)))
             Check(!json.RootElement.TryGetProperty("Score", out var value) || value.ValueKind == JsonValueKind.Null, "partial JSON cannot export full score");
+        var pending = new List<(string Source, TaskCompletionSource<ReportSection> Completion)>();
+        var parallel = HealthReportService.BuildAsync(null, default, (source, _, _) =>
+        {
+            var completion = new TaskCompletionSource<ReportSection>(TaskCreationOptions.RunContinuationsAsynchronously);
+            pending.Add((source, completion));
+            return completion.Task;
+        });
+        Check(pending.Count == 5 && !parallel.IsCompleted, "all five sources start before any finishes");
+        foreach (var (source, completion) in pending.AsEnumerable().Reverse())
+            completion.SetResult(new ReportSection { ModuleKey = source, Items = [new ReportItem { Level = "ok" }] });
+        var ordered = await parallel;
+        Check(ordered.Sections.Select(s => s.ModuleKey).SequenceEqual(pending.Select(p => p.Source)), "completion order cannot reorder report sections");
         using var cancel = new CancellationTokenSource();
         var sourceEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var cancelledCalls = 0;
+        var cancelledCompletions = 0;
         var cancelledBuild = HealthReportService.BuildAsync(null, cancel.Token, async (_, _, token) =>
         {
-            cancelledCalls++;
-            sourceEntered.TrySetResult();
-            await Task.Delay(Timeout.Infinite, token);
-            return new ReportSection();
+            if (Interlocked.Increment(ref cancelledCalls) == 5) sourceEntered.TrySetResult();
+            try { await Task.Delay(Timeout.Infinite, token); return new ReportSection(); }
+            finally { Interlocked.Increment(ref cancelledCompletions); }
         });
         await sourceEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
         cancel.Cancel();
@@ -120,7 +132,7 @@ internal static class CollectorChecks
             await cancelledBuild.WaitAsync(TimeSpan.FromSeconds(10));
             throw new InvalidOperationException("cancellation not propagated");
         }
-        catch (OperationCanceledException) { Check(cancelledCalls == 1, "cancel reaches active source and prevents later sources"); }
+        catch (OperationCanceledException) { Check(cancelledCalls == 5 && cancelledCompletions == 5, "cancel reaches all parallel sources and waits for completion"); }
         return new { assertions = checks, sources = calls, partial.UnknownCount, score = partial.Score, realCollectors = 0 };
     }
 

@@ -127,7 +127,7 @@ public sealed class SystemOverviewService
             {
                 new() { Label = "操作系统", Value = $"{product} {display}".Trim(), Detail = $"内部版本 {buildText} · {edition}" },
                 new() { Label = "计算机名", Value = Environment.MachineName, Detail = Environment.UserDomainName },
-                new() { Label = "当前用户", Value = Environment.UserName, Detail = Native.IsElevated() ? "已提权（管理员）" : "未提权（普通用户）", Level = Native.IsElevated() ? "ok" : "warn" },
+                new() { Label = "当前用户", Value = Environment.UserName, Detail = Native.IsElevated() ? "已提权（管理员）" : "未提权（普通用户）" },
                 new() { Label = "系统安装于", Value = string.IsNullOrWhiteSpace(installText) ? "未知" : installText, Detail = "" },
                 new()
                 {
@@ -176,7 +176,7 @@ public sealed class SystemOverviewService
                     Label = "内存",
                     Value = memOk ? $"{ThisPcService.FormatSize((long)totalRam)}（已用 {usedPercent}%）" : "未读取",
                     Detail = memOk ? $"可用 {ThisPcService.FormatSize((long)freeRam)}" : "系统未返回有效的内存状态",
-                    Level = !memOk ? "unknown" : usedPercent >= 90 ? "warn" : "ok"
+                    Level = !memOk ? "unknown" : ""
                 },
                 new()
                 {
@@ -268,14 +268,15 @@ public sealed class SystemOverviewService
             Level = firewallStart is null ? "unknown" : firewallStart == 4 ? "warn" : ""
         });
 
-        // 安全启动
+        // 只有固件 API 明确返回传统 BIOS 才判为不适用；读取失败不能当作不支持。
+        var legacyBoot = GetFirmwareType(out var firmwareType) && firmwareType == 1;
         var secureBoot = Reg.GetInt(RegPath.Hklm(@"SYSTEM\CurrentControlSet\Control\SecureBoot\State"), "UEFISecureBootEnabled");
         items.Add(new OverviewItem
         {
             Label = "安全启动",
-            Value = secureBoot == 1 ? "已开启" : secureBoot == 0 ? "未开启" : "不支持/未知",
-            Detail = secureBoot is null ? "非 UEFI 启动或系统未提供该状态" : "",
-            Level = secureBoot == 1 ? "ok" : secureBoot == 0 ? "warn" : "unknown"
+            Value = legacyBoot ? "不适用（传统 BIOS 启动）" : secureBoot == 1 ? "已开启" : secureBoot == 0 ? "未开启" : "未能确认",
+            Detail = legacyBoot ? "当前通过传统 BIOS 启动，安全启动仅适用于 UEFI。" : secureBoot is null ? "系统未提供可确认的安全启动状态" : "",
+            Level = legacyBoot ? "" : secureBoot == 1 ? "ok" : secureBoot == 0 ? "warn" : "unknown"
         });
 
         return new OverviewCard { Title = "健康与安全", Subtitle = "重启、防护与启动安全", Items = items };
@@ -294,6 +295,10 @@ public sealed class SystemOverviewService
         public ulong ullAvailVirtual;
         public ulong ullAvailExtendedVirtual;
     }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFirmwareType(out uint firmwareType);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

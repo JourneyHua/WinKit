@@ -66,7 +66,13 @@ internal static class BusyUxFixture
                 check(vm.SelectedNav.Key == key && vm.IsMainContentEnabled, key + " page remains interactive during another module write");
             }
             var network = (NetworkViewModel)vm.NavItems.Single(item => item.Key == "network").ViewModel;
-            check(network.RefreshCommand.CanExecute(null) && network.CopyDnsCommand.CanExecute(null), "Network read refresh and copy commands remain usable during another module write");
+            var networkAdapters = network.Adapters.ToArray();
+            network.Adapters.Clear();
+            check(network.RefreshCommand.CanExecute(null) && !network.CopyDnsCommand.CanExecute(null), "Network read refresh remains usable while empty DNS cannot be copied during another module write");
+            network.Adapters.Add(new() { IsUp = true, DnsText = "192.0.2.53" });
+            check(network.CopyDnsCommand.CanExecute(null), "Usable DNS remains copyable during another module write");
+            network.Adapters.Clear();
+            foreach (var adapter in networkAdapters) network.Adapters.Add(adapter);
             var menu = (ContextMenuViewModel)vm.NavItems.Single(item => item.Key == "menu").ViewModel;
             check(menu.RefreshCommand.CanExecute(null), "Menu read refresh remains usable during another module write");
             var environment = (EnvironmentViewModel)vm.NavItems.Single(item => item.Key == "env").ViewModel;

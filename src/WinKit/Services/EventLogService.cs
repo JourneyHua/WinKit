@@ -28,19 +28,23 @@ public sealed record EventLogReadResult(
 /// </summary>
 public sealed class EventLogService
 {
+    public const int DefaultMaxPerLog = 400;
     private static readonly string[] Logs = { "System", "Application" };
 
-    public EventLogReadResult Read(int days = 7, int maxPerLog = 400)
+    public async Task<EventLogReadResult> ReadAsync(int days = 7, int maxPerLog = DefaultMaxPerLog)
     {
         if (maxPerLog is < 1 or int.MaxValue) throw new ArgumentOutOfRangeException(nameof(maxPerLog));
         var all = new List<EventLogGroup>();
         var errors = new List<string>();
         var limitedLogs = 0;
 
-        foreach (var log in Logs)
+        // 两个日志独立查询并发完成；结果按 Logs 的固定顺序汇总。
+        // 多读一条以区分准确命中限额和仍有未读取的事件。
+        var results = await Task.WhenAll(Logs.Select(log => QueryAsync(log, days, maxPerLog + 1))).ConfigureAwait(false);
+        for (var index = 0; index < Logs.Length; index++)
         {
-            // 多读一条以区分准确命中限额和仍有未读取的事件。
-            var (entries, error) = Query(log, days, maxPerLog + 1);
+            var log = Logs[index];
+            var (entries, error) = results[index];
             if (error is not null)
             {
                 errors.Add($"{log}：{error}");
@@ -115,7 +119,7 @@ public sealed class EventLogService
         return "其它";
     }
 
-    private static (List<RawEvent> Entries, string? Error) Query(string logName, int days, int max)
+    private static async Task<(List<RawEvent> Entries, string? Error)> QueryAsync(string logName, int days, int max)
     {
         var entries = new List<RawEvent>();
         var windowMs = (long)TimeSpan.FromDays(Math.Max(1, days)).TotalMilliseconds;
@@ -127,10 +131,8 @@ public sealed class EventLogService
 
         try
         {
-            var (code, output, error) = AppManagerService
-                .RunProcessAsync("wevtutil.exe", arguments, TimeSpan.FromSeconds(30))
-                .GetAwaiter()
-                .GetResult();
+            var (code, output, error) = await AppManagerService
+                .RunProcessAsync("wevtutil.exe", arguments, TimeSpan.FromSeconds(30)).ConfigureAwait(false);
 
             if (code != 0)
                 return (entries, !string.IsNullOrWhiteSpace(error) ? error.Trim()

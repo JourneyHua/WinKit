@@ -11,7 +11,6 @@ public sealed class NetworkAdapterInfo
     public string Name { get; init; } = "";
     public string TypeText { get; init; } = "";
     public string StatusText { get; init; } = "";
-    public string SpeedText { get; init; } = "";
     public string Ipv4Text { get; init; } = "";
     public string GatewayText { get; init; } = "";
     public string DnsText { get; init; } = "";
@@ -63,6 +62,7 @@ public sealed class WifiInfo
     public string ReceiveRate { get; init; } = "";
     public string TransmitRate { get; init; } = "";
     public bool Connected { get; init; }
+    public bool LocationPermissionRequired { get; init; }
 }
 
 public sealed class ProxyInfo
@@ -119,8 +119,6 @@ public sealed class NetworkDiagnosticService
             // 既没有 IPv4 也没有网关的条目对诊断没有意义
             if (ipv4.Count == 0 && gateways.Count == 0) continue;
 
-            var speed = nic.Speed > 0 ? $"{nic.Speed / 1_000_000} Mbps" : "";
-
             list.Add(new NetworkAdapterInfo
             {
                 Name = nic.Name,
@@ -138,7 +136,6 @@ public sealed class NetworkDiagnosticService
                     OperationalStatus.Down => "未连接",
                     _ => nic.OperationalStatus.ToString()
                 },
-                SpeedText = speed,
                 Ipv4Text = ipv4.Count == 0 ? "—" : string.Join(", ", ipv4),
                 GatewayText = gateways.Count == 0 ? "—" : string.Join(", ", gateways),
                 DnsText = dns.Count == 0 ? "—" : string.Join(", ", dns),
@@ -154,10 +151,9 @@ public sealed class NetworkDiagnosticService
 
     public async Task<List<PingResult>> PingAsync(IReadOnlyList<(string Label, string Host)> targets, int count = 4)
     {
-        var results = new List<PingResult>();
-
-        foreach (var (label, host) in targets)
+        var tasks = targets.Select(async target =>
         {
+            var (label, host) = target;
             var times = new List<long>();
             var received = 0;
 
@@ -168,7 +164,7 @@ public sealed class NetworkDiagnosticService
                 {
                     try
                     {
-                        var reply = await ping.SendPingAsync(host, 1500);
+                        var reply = await ping.SendPingAsync(host, 1500).ConfigureAwait(false);
                         if (reply.Status == IPStatus.Success)
                         {
                             received++;
@@ -186,7 +182,7 @@ public sealed class NetworkDiagnosticService
                 // 目标不可达
             }
 
-            results.Add(new PingResult
+            return new PingResult
             {
                 Target = host,
                 Label = label,
@@ -195,18 +191,17 @@ public sealed class NetworkDiagnosticService
                 MinMs = times.Count == 0 ? 0 : times.Min(),
                 MaxMs = times.Count == 0 ? 0 : times.Max(),
                 AvgMs = times.Count == 0 ? 0 : (long)times.Average()
-            });
-        }
+            };
+        });
 
-        return results;
+        return (await Task.WhenAll(tasks).ConfigureAwait(false)).ToList();
     }
 
     public async Task<List<TcpResult>> TcpCheckAsync(IReadOnlyList<(string Label, string Host, int Port)> targets, int timeoutMs = 3000)
     {
-        var results = new List<TcpResult>();
-
-        foreach (var (label, host, port) in targets)
+        var tasks = targets.Select(async target =>
         {
+            var (label, host, port) = target;
             var watch = Stopwatch.StartNew();
             var ok = false;
 
@@ -214,7 +209,7 @@ public sealed class NetworkDiagnosticService
             {
                 using var client = new System.Net.Sockets.TcpClient();
                 using var cts = new CancellationTokenSource(timeoutMs);
-                await client.ConnectAsync(host, port, cts.Token);
+                await client.ConnectAsync(host, port, cts.Token).ConfigureAwait(false);
                 ok = client.Connected;
             }
             catch (Exception)
@@ -223,30 +218,28 @@ public sealed class NetworkDiagnosticService
             }
 
             watch.Stop();
-            results.Add(new TcpResult
+            return new TcpResult
             {
                 Label = label,
                 Target = host,
                 Port = port,
                 Ok = ok,
                 ElapsedMs = watch.ElapsedMilliseconds
-            });
-        }
+            };
+        });
 
-        return results;
+        return (await Task.WhenAll(tasks).ConfigureAwait(false)).ToList();
     }
 
     public async Task<List<DnsResult>> DnsBenchmarkAsync(IReadOnlyList<string> domains)
     {
-        var results = new List<DnsResult>();
-
-        foreach (var domain in domains)
+        var tasks = domains.Select(async domain =>
         {
             var watch = Stopwatch.StartNew();
             try
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                var addresses = await Dns.GetHostAddressesAsync(domain, timeout.Token);
+                var addresses = await Dns.GetHostAddressesAsync(domain, timeout.Token).ConfigureAwait(false);
                 watch.Stop();
 
                 var text = string.Join(", ", addresses
@@ -254,22 +247,22 @@ public sealed class NetworkDiagnosticService
                     .Select(a => a.ToString())
                     .Take(3));
 
-                results.Add(new DnsResult
+                return new DnsResult
                 {
                     Domain = domain,
                     Addresses = string.IsNullOrWhiteSpace(text) ? "无 IPv4 记录" : text,
                     ElapsedMs = watch.ElapsedMilliseconds,
                     Ok = true
-                });
+                };
             }
             catch (Exception)
             {
                 watch.Stop();
-                results.Add(new DnsResult { Domain = domain, ElapsedMs = watch.ElapsedMilliseconds, Ok = false });
+                return new DnsResult { Domain = domain, ElapsedMs = watch.ElapsedMilliseconds, Ok = false };
             }
-        }
+        });
 
-        return results;
+        return (await Task.WhenAll(tasks).ConfigureAwait(false)).ToList();
     }
 
     public WifiInfo LoadWifi()
@@ -280,8 +273,10 @@ public sealed class NetworkDiagnosticService
 
         if (code != 0)
         {
-            var detail = string.Join(" · ", new[] { output, error }.Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
-            return new WifiInfo { State = string.IsNullOrWhiteSpace(detail) ? $"Wi-Fi 详情读取失败（错误码 {code}）" : detail };
+            var parsed = ParseWifiOutput($"{output}\n{error}");
+            if (parsed.LocationPermissionRequired) return parsed;
+            // 控制台多行帮助和错误原文不作为卡片状态，避免撑坏页面。
+            return new WifiInfo { State = $"Wi-Fi 详情读取失败（错误码 {code}），请稍后重试。" };
         }
 
         return ParseWifiOutput(output);
@@ -293,18 +288,33 @@ public sealed class NetworkDiagnosticService
 
         try
         {
-            if (string.IsNullOrWhiteSpace(output) ||
-                output.Contains("error 5", StringComparison.OrdinalIgnoreCase) ||
-                output.Contains("requires elevation", StringComparison.OrdinalIgnoreCase))
+            var locationDenied = output.Contains("位置权限", StringComparison.OrdinalIgnoreCase)
+                || output.Contains("位置服务", StringComparison.OrdinalIgnoreCase)
+                || output.Contains("位置访问", StringComparison.OrdinalIgnoreCase)
+                || output.Contains("位置信息", StringComparison.OrdinalIgnoreCase)
+                || output.Contains("location permission", StringComparison.OrdinalIgnoreCase)
+                || output.Contains("location service", StringComparison.OrdinalIgnoreCase);
+            var accessDenied = output.Contains("error 5", StringComparison.OrdinalIgnoreCase)
+                || output.Contains("错误 5", StringComparison.OrdinalIgnoreCase)
+                || output.Contains("错误5", StringComparison.OrdinalIgnoreCase)
+                || output.Contains("access is denied", StringComparison.OrdinalIgnoreCase)
+                || output.Contains("access denied", StringComparison.OrdinalIgnoreCase)
+                || output.Contains("拒绝访问", StringComparison.OrdinalIgnoreCase)
+                || output.Contains("requires elevation", StringComparison.OrdinalIgnoreCase);
+            if (locationDenied || accessDenied)
             {
-                // netsh wlan 需要管理员权限；未提权时明确告诉用户，而不是显示一片空白
                 return new WifiInfo
                 {
-                    State = output.Contains("requires elevation", StringComparison.OrdinalIgnoreCase)
-                            || output.Contains("error 5", StringComparison.OrdinalIgnoreCase)
-                        ? "需要管理员权限才能读取 Wi-Fi 详情"
-                        : "未检测到无线网卡"
+                    State = locationDenied
+                        ? "需要位置权限才能读取 Wi-Fi 详情，请检查位置设置。"
+                        : "Wi-Fi 详情访问被拒，请先检查位置权限。",
+                    LocationPermissionRequired = true
                 };
+            }
+
+            if (string.IsNullOrWhiteSpace(output))
+            {
+                return new WifiInfo { State = "未检测到无线网卡" };
             }
 
             string? Read(string key)
@@ -330,17 +340,20 @@ public sealed class NetworkDiagnosticService
             var receive = WithMbps(Read("接收速率(Mbps)") ?? Read("接收速率 (Mbps)") ?? Read("Receive rate (Mbps)"));
             var transmit = WithMbps(Read("传输速率 (Mbps)") ?? Read("传输速率(Mbps)") ?? Read("Transmit rate (Mbps)"));
 
+            var connected = state.Equals("已连接", StringComparison.OrdinalIgnoreCase)
+                || state.Equals("connected", StringComparison.OrdinalIgnoreCase);
             return new WifiInfo
             {
-                Ssid = ssid,
-                State = state,
-                Signal = signal,
-                RadioType = radio,
-                Channel = channel,
-                ReceiveRate = receive,
-                TransmitRate = transmit,
-                Connected = state.Equals("已连接", StringComparison.OrdinalIgnoreCase)
-                            || state.Equals("connected", StringComparison.OrdinalIgnoreCase)
+                Ssid = connected ? ssid : "",
+                State = connected ? "已连接"
+                    : state.Equals("disconnected", StringComparison.OrdinalIgnoreCase) ? "未连接"
+                    : string.IsNullOrWhiteSpace(state) ? "未检测到无线网卡或无线服务未运行" : state,
+                Signal = connected ? signal : "",
+                RadioType = connected ? radio : "",
+                Channel = connected ? channel : "",
+                ReceiveRate = connected ? receive : "",
+                TransmitRate = connected ? transmit : "",
+                Connected = connected
             };
         }
         catch (Exception)
@@ -364,20 +377,38 @@ public sealed class NetworkDiagnosticService
     }
 
     /// <summary>
-    /// 执行网络修复命令。复用 AppManagerService.RunProcessAsync：
-    /// 它并发读两个流并在超时后杀进程，避免 UI 线程被 netsh/ipconfig 长时间占住。
+    /// 执行网络修复命令。两页网络入口共用此 30 秒执行预算和结果格式。
+    /// RunProcessAsync 并发读两个流并在超时后杀进程，避免 UI 线程被 netsh/ipconfig 长时间占住。
     /// </summary>
-    public async Task<(bool Ok, string Message)> RunAsync(string fileName, params string[] args)
+    public Task<(bool Ok, string Message)> RunAsync(string fileName, params string[] args)
     {
         var arguments = string.Join(" ", args.Select(a => a.Contains(' ') ? $"\"{a}\"" : a));
+        return RunCommandAsync(fileName, arguments);
+    }
 
-        var (code, output, err) = await AppManagerService
-            .RunProcessAsync(fileName, arguments, TimeSpan.FromSeconds(30), AppManagerService.GetOemEncoding());
+    public async Task<(bool Ok, string Message)> RunCommandAsync(string fileName, string arguments)
+    {
+        // 仅允许这三项修复；权限、系统工具路径、执行预算与结果口径都集中在这里。
+        var command = string.Join(" ", arguments.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToLowerInvariant();
+        var (title, requiresAdmin) = (fileName.ToLowerInvariant(), command) switch
+        {
+            ("ipconfig.exe", "/flushdns") => ("刷新 DNS 缓存", false),
+            ("netsh.exe", "winsock reset") => ("重置 Winsock", true),
+            ("netsh.exe", "int ip reset") => ("重置 TCP/IP", true),
+            _ => ("", false)
+        };
+        if (title.Length == 0) return (false, "不支持的网络修复命令。");
+        if (requiresAdmin && Native.RequireAdmin(title) is { } adminNeeded)
+            return (false, adminNeeded);
+
+        var toolPath = System.IO.Path.Combine(Environment.SystemDirectory, fileName);
+        var (code, output, err) = await AppManagerService.RunProcessAsync(
+            toolPath, command, TimeSpan.FromSeconds(30), AppManagerService.GetOemEncoding()).ConfigureAwait(false);
+        if (code == 0)
+            return (true, requiresAdmin ? $"{title} 完成，需要重启电脑才完全生效。" : $"{title} 完成。");
 
         var text = string.Join("\n", new[] { output, err }.Where(t => !string.IsNullOrWhiteSpace(t))).Trim();
-
-        return code == 0
-            ? (true, string.IsNullOrWhiteSpace(text) ? "完成" : text)
-            : (false, string.IsNullOrWhiteSpace(text) ? $"{fileName} 返回失败（错误码 {code}）" : text);
+        if (text.Length > 2000) text = text[..2000] + "\n（输出已截断）";
+        return (false, $"{title} 未完成（错误码 {code}）" + (text.Length == 0 ? "。" : $"：\n{text}"));
     }
 }

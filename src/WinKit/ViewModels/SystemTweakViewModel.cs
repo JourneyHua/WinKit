@@ -50,15 +50,15 @@ public sealed class SystemTweakViewModel : ObservableObject, IModule
         OpenPortProcessFolderCommand = new RelayCommand(p => OpenPortProcessFolder(p as PortProcessItem));
         CopyPortInfoCommand = new RelayCommand(p => CopyPortInfo(p as PortProcessItem));
 
-        FlushDnsCommand = new RelayCommand(() => _ = RunNetRepairAsync("刷新 DNS 缓存", "ipconfig.exe", "/flushdns"));
+        FlushDnsCommand = new RelayCommand(() => _ = RunNetRepairAsync("刷新 DNS 缓存", "ipconfig.exe", "/flushdns"), CanRepairNetwork);
         ResetWinsockCommand = new RelayCommand(() => _ = RunNetRepairAsync(
-            "重置 Winsock 目录", "netsh.exe", "winsock reset",
+            "重置 Winsock", "netsh.exe", "winsock reset",
             "将执行 netsh winsock reset 重置 Winsock 目录。\n\n" +
-            "这会移除第三方 LSP（部分 VPN/杀毒的网络组件），需要重启电脑才完全生效。确定继续吗？"));
+            "这会移除第三方 LSP（部分 VPN/杀毒的网络组件），需要重启电脑才完全生效。确定继续吗？"), CanRepairNetwork);
         ResetTcpIpCommand = new RelayCommand(() => _ = RunNetRepairAsync(
-            "重置 TCP/IP 协议栈", "netsh.exe", "int ip reset",
+            "重置 TCP/IP", "netsh.exe", "int ip reset",
             "将执行 netsh int ip reset 重置 TCP/IP 协议栈。\n\n" +
-            "需要重启电脑才完全生效。确定继续吗？"));
+            "需要重启电脑才完全生效。确定继续吗？"), CanRepairNetwork);
         EditHostsCommand = new RelayCommand(EditHosts);
 
         OpenShortcutCommand = new RelayCommand(p => OpenShortcut(p as AdminPanelShortcut));
@@ -131,7 +131,10 @@ public sealed class SystemTweakViewModel : ObservableObject, IModule
         get => _isBusy;
         private set
         {
-            Set(ref _isBusy, value);
+            if (!Set(ref _isBusy, value)) return;
+            FlushDnsCommand.RaiseCanExecuteChanged();
+            ResetWinsockCommand.RaiseCanExecuteChanged();
+            ResetTcpIpCommand.RaiseCanExecuteChanged();
         }
     }
 
@@ -325,19 +328,18 @@ public sealed class SystemTweakViewModel : ObservableObject, IModule
         }
     }
 
+    private bool CanRepairNetwork() => !IsBusy && MutationGuard.CanWrite(this);
+
     private async Task RunNetRepairAsync(string title, string fileName, string args, string? confirmation = null)
     {
-        if (IsBusy) return;
-        if (Native.RequireAdmin(title) is { } adminNeeded)
+        if (!CanRepairNetwork()) return;
+        if (confirmation is not null)
         {
-            SetError(adminNeeded);
-            _status(adminNeeded);
-            return;
+            var answer = Application.Current?.MainWindow is { } owner
+                ? MessageBox.Show(owner, confirmation, title, MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel)
+                : MessageBox.Show(confirmation, title, MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
+            if (answer != MessageBoxResult.OK) return;
         }
-
-        if (confirmation is not null && MessageBox.Show(confirmation, title,
-                MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel) != MessageBoxResult.OK)
-            return;
 
         // 确认框期间可能已开始其他写入，真正执行前复查。
         if (IsBusy || !MutationGuard.CanWrite(this)) return;
@@ -346,12 +348,10 @@ public sealed class SystemTweakViewModel : ObservableObject, IModule
         SetError("");
         try
         {
-            _status($"正在执行：{title}…");
+            _status($"正在执行：{title}…（最多 30 秒）");
             var (ok, msg) = await RunGlobalWriteAsync(() => _service.RunNetworkRepairCommandAsync(title, fileName, args));
             _status(msg);
             if (!ok) SetError(msg);
-            MessageBox.Show(msg, title, MessageBoxButton.OK,
-                ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
         }
         catch (Exception ex)
         {
@@ -372,7 +372,7 @@ public sealed class SystemTweakViewModel : ObservableObject, IModule
 
         try
         {
-            if (!_openPath("notepad.exe", $"\"{hostsPath}\""))
+            if (!_openPath(Path.Combine(Environment.SystemDirectory, "notepad.exe"), $"\"{hostsPath}\""))
             {
                 SetError("打开 hosts 文件失败：系统未接受启动请求。");
                 _status(ErrorText);

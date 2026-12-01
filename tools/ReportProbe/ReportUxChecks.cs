@@ -14,13 +14,17 @@ internal static class ReportUxChecks
     {
         var section = new ReportSection
         {
-            Title = "fixture", ModuleKey = "diskhealth", Level = "unknown",
-            Items = [new ReportItem { Label = "SMART", Value = "unavailable", Level = "unknown" }]
+            Title = "fixture", ModuleKey = "diskhealth", Level = "unknown", Summary = "line 1\r\nline 2\rline 3\nline 4",
+            Items = [new ReportItem { Label = "SMART", Value = "未能确认", Level = "unknown" }]
         };
         var report = new HealthReport { Sections = [section] };
         Require(report.Score is null && !report.IsComplete && report.Grade == "未完成", "unknown evidence cannot become 100/A");
         Require(report.UnknownCount == 1 && report.SummaryText == "检查不完整 · 1 项未能确认", "unknown evidence must remain visible");
-        Require(HealthReportService.ToMarkdown(report).Contains("暂不评分") && section.Items[0].StatusText == "未能确认", "exports and UI need explicit unknown status");
+        Require(HealthReportService.ToMarkdown(report).Contains("暂不评分") && section.Items[0].StatusText == "", "a value that already states unknown must not duplicate the UI status");
+        Require(new ReportItem { Value = "unavailable", Level = "unknown" }.StatusText == "未能确认", "other unknown values still need an explicit UI status");
+        var markdown = HealthReportService.ToMarkdown(report).Replace("\r\n", "\n");
+        Require(markdown.Contains("| SMART | ❔ 未能确认 |") && !markdown.Contains("未能确认 未能确认"), "unknown export wording appears only once");
+        Require(markdown.Contains("> line 1\n> line 2\n> line 3\n> line 4"), "all summary lines remain inside the Markdown quote");
         using var json = JsonDocument.Parse(HealthReportService.ToJson(report));
         Require(!json.RootElement.TryGetProperty("Score", out var score) || score.ValueKind == JsonValueKind.Null, "JSON must not export a numeric score for unknown evidence");
         string? destination = null;
@@ -34,7 +38,7 @@ internal static class ReportUxChecks
         Require(!vm.OpenSectionCommand.CanExecute(new ReportSection()), "empty destination must not show as an action");
         var empty = new HealthReport();
         Require(empty.Score is null && !empty.IsComplete, "empty report is not a clean bill of health");
-        return new { assertions = 9, unknownScore = vm.ScoreText, caption = vm.ScoreCaption, destination };
+        return new { assertions = 12, unknownScore = vm.ScoreText, caption = vm.ScoreCaption, destination };
     }
 
     internal static Task<object> DiskRiskCoverageAsync()
