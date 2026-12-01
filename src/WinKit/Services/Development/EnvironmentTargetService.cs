@@ -127,10 +127,12 @@ public sealed class EnvironmentTargetService
             var match = Regex.Match(line, "^\"(?<name>.*)\" \\{(?<id>[a-fA-F0-9-]+)\\}$");
             if (match.Success) result.Add(new("vbox:" + match.Groups["id"].Value, match.Groups["name"].Value, EnvironmentTargetKind.VirtualBox, EnvironmentChannel.None, EnvironmentPlatform.Posix, State: EnvironmentState.NotConfigured, Message: "已登记 VM；需配置客体 SSH/WinRM，未启动 VM。"));
         }
+        else result.Add(new("vbox-channel", "VirtualBox", EnvironmentTargetKind.VirtualBox, EnvironmentChannel.None, EnvironmentPlatform.Posix, State: EnvironmentTransport.ClassifyFailure(vbox), Message: "VBoxManage 清单不可用；不能据此断言未安装虚拟机。"));
         var vmware = await Host("vmrun.exe", ["list"], ct).ConfigureAwait(false);
         if (vmware.Success)
         foreach (var path in CleanLines(vmware.StandardOutput).Where(x => x.EndsWith(".vmx", StringComparison.OrdinalIgnoreCase)))
             result.Add(new("vmware:" + path, Path.GetFileNameWithoutExtension(path), EnvironmentTargetKind.Vmware, EnvironmentChannel.None, EnvironmentPlatform.Posix, State: EnvironmentState.NotConfigured, Message: "vmrun 仅列出运行 VM；需登记客体通道，无法断言全部虚拟机。"));
+        else result.Add(new("vmware-channel", "VMware", EnvironmentTargetKind.Vmware, EnvironmentChannel.None, EnvironmentPlatform.Posix, State: EnvironmentTransport.ClassifyFailure(vmware), Message: "vmrun 清单不可用；不能据此断言未安装虚拟机。"));
         return result;
     }
     public async Task<EnvironmentTarget> CheckConnectionAsync(EnvironmentTarget target, CancellationToken ct = default)

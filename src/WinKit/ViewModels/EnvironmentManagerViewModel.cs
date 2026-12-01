@@ -69,6 +69,10 @@ public sealed class EnvironmentManagerViewModel : ObservableObject, IModule, IMo
     public IReadOnlyList<EnvironmentChannel> RegistrationChannels { get; } = [EnvironmentChannel.Wsl, EnvironmentChannel.Container, EnvironmentChannel.Ssh, EnvironmentChannel.WinRm];
     public IReadOnlyList<EnvironmentPlatform> Platforms { get; } = [EnvironmentPlatform.Windows, EnvironmentPlatform.Posix];
     public IReadOnlyList<ToolScope> Scopes { get; } = [ToolScope.User, ToolScope.Machine];
+    public IReadOnlyList<KeyValuePair<EnvironmentTargetKind, string>> RegistrationKindChoices => EnvironmentDisplay.Choices(RegistrationKinds);
+    public IReadOnlyList<KeyValuePair<EnvironmentChannel, string>> RegistrationChannelChoices => EnvironmentDisplay.Choices(RegistrationChannels);
+    public IReadOnlyList<KeyValuePair<EnvironmentPlatform, string>> PlatformChoices => EnvironmentDisplay.Choices(Platforms);
+    public IReadOnlyList<KeyValuePair<ToolScope, string>> ScopeChoices => EnvironmentDisplay.Choices(Scopes);
     public EnvironmentTarget? SelectedTarget { get => _selectedTarget; set { if (Set(ref _selectedTarget, value)) { InvalidateInventory(); Configs.Clear(); SelectedConfig = null; OnPropertyChanged(nameof(TargetMessage)); Notify(); } } }
     public DetectedTool? SelectedTool { get => _selectedTool; set { if (Set(ref _selectedTool, value)) { ClearPlan(); VersionsText = ""; Notify(); } } }
     public AgentConfigItem? SelectedConfig { get => _selectedConfig; set { if (Set(ref _selectedConfig, value)) Notify(); } }
@@ -113,9 +117,16 @@ public sealed class EnvironmentManagerViewModel : ObservableObject, IModule, IMo
     public void OnDeactivated() => _operation?.Cancel();
     private async Task InitializeAsync() => await RunAsync(async ct =>
     {
-        var registered = await Task.Run(_registry.Load, ct);
-        foreach (var target in registered) Targets.Add(target);
+        string? registrationError = null;
+        try
+        {
+            var registered = await Task.Run(_registry.Load, ct);
+            foreach (var target in registered) Targets.Add(target);
+        }
+        catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException or UnauthorizedAccessException or ArgumentException or InvalidDataException)
+        { registrationError = "目标登记无效或不可读；已继续本机检测，原文件未覆盖。"; }
         await CollectAsync(EnvironmentTarget.Local, false, ct);
+        if (registrationError is not null) ErrorText = registrationError;
     });
     private async Task DiscoverAsync() => await RunAsync(async ct =>
     {
@@ -182,8 +193,20 @@ public sealed class EnvironmentManagerViewModel : ObservableObject, IModule, IMo
     }, writing: true);
     private async Task RemoveTargetAsync()
     {
-        if (SelectedTarget is not { } target) return;
-        await RunAsync(async ct => { await Task.Run(() => _registry.Save(_registry.Load().Where(t => t.Id != target.Id)), ct); Targets.Remove(target); SelectedTarget = Targets.FirstOrDefault(); SummaryText = "已移除本机登记元数据；未删除客体或软件。"; }, writing: true);
+        if (SelectedTarget is not { } target || !target.Id.StartsWith("registered:", StringComparison.Ordinal)) return;
+        if (!Confirm($"移除「{target.Name}」及该目标的工具路径登记？\n\n此登记删除无法撤销，客体与软件不受影响。", "移除目标登记")) return;
+        await RunAsync(async ct =>
+        {
+            await Task.Run(() =>
+            {
+                var targets = _registry.Load(); var paths = _paths.Load();
+                ct.ThrowIfCancellationRequested();
+                _paths.Save(paths.Where(p => p.TargetId != target.Id));
+                try { _registry.Save(targets.Where(t => t.Id != target.Id)); }
+                catch { _paths.Save(paths); throw; }
+            }, ct);
+            Targets.Remove(target); SelectedTarget = Targets.FirstOrDefault(); SummaryText = "已移除目标和工具路径登记；未删除客体或软件。";
+        }, writing: true);
     }
     private async Task RegisterPathAsync()
     {
@@ -222,7 +245,7 @@ public sealed class EnvironmentManagerViewModel : ObservableObject, IModule, IMo
         await RunAsync(async ct => SummaryText = await _configs.RestoreAsync(dialog.FileName, true, ct), writing: true);
     }
     private static bool IsJsonConfig(AgentConfigItem row) => !AgentConfigService.Specs.Any(s => s.Id == row.AgentId && s.Credential) && (row.Path.EndsWith(".json", StringComparison.OrdinalIgnoreCase) || row.Path.EndsWith(".jsonc", StringComparison.OrdinalIgnoreCase));
-    private static bool Confirm(string message, string title) => MessageBox.Show(message, title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
+    private static bool Confirm(string message, string title) => MessageBox.Show(Application.Current.MainWindow, message, title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
     private async Task RunAsync(Func<CancellationToken, Task> action, bool writing = false)
     {
         if (!CanEdit || (writing && !MutationGuard.CanWrite(this))) return;

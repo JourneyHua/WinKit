@@ -68,8 +68,8 @@ public static class AppxManifest
     }
     private static readonly string[] CandidateRoots =
     {
-        @"C:\ProgramData\Microsoft\Windows\AppRepository\Packages",
-        @"C:\Program Files\WindowsApps"
+        System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Microsoft", "Windows", "AppRepository", "Packages"),
+        System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WindowsApps")
     };
 
     public static ManifestScopeInfo Read(string package, string? packageRootFolder)

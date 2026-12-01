@@ -21,24 +21,28 @@ public sealed class ToolManagementService
         _paths = paths ?? new();
     }
     public IReadOnlyList<ManagedToolDefinition> Catalog => _catalog;
-    public async Task<ToolInventory> DetectAsync(EnvironmentTarget target, CancellationToken ct = default, bool deep = false)
+    public Task<ToolInventory> DetectAsync(EnvironmentTarget target, CancellationToken ct = default, bool deep = false)
+        => DetectCoreAsync(target, ct, deep);
+
+    private async Task<ToolInventory> DetectCoreAsync(EnvironmentTarget target, CancellationToken ct, bool deep, ManagedToolDefinition? onlyTool = null, string? onlyManager = null)
     {
+        IReadOnlyList<ManagedToolDefinition> catalog = onlyTool is null ? _catalog : [onlyTool];
         target = await _targets.CheckConnectionAsync(target, ct).ConfigureAwait(false);
         if (target.State != EnvironmentState.Ready)
-            return new(target, _catalog.Select(d => new DetectedTool(d, ToolPresence.Unknown, "", "", "", target.Message)).ToArray(), new ReadOnlyDictionary<string, string>(new Dictionary<string, string>()), DateTimeOffset.Now, target.Message);
+            return new(target, catalog.Select(d => new DetectedTool(d, ToolPresence.Unknown, "", "", "", target.Message)).ToArray(), new ReadOnlyDictionary<string, string>(new Dictionary<string, string>()), DateTimeOffset.Now, target.Message);
         IReadOnlyList<RegisteredToolPath> registered;
         try { registered = await Task.Run(() => _paths.Load().Where(p => p.TargetId == target.Id).ToArray(), ct).ConfigureAwait(false); }
         catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException or ArgumentException or InvalidDataException)
-        { return new(target, _catalog.Select(d => new DetectedTool(d, ToolPresence.Unknown, "", "", "", "路径登记不可读；为避免误报已中止检测")).ToArray(), new Dictionary<string, string>(), DateTimeOffset.Now, "路径登记不可读；未覆盖原文件。"); }
-        var probe = await _runner.RunAsync(EnvironmentTransport.Script(target, BuildPathProbe(target.Platform, registered), TimeSpan.FromSeconds(12)), ct).ConfigureAwait(false);
+        { return new(target, catalog.Select(d => new DetectedTool(d, ToolPresence.Unknown, "", "", "", "路径登记不可读；为避免误报已中止检测")).ToArray(), new Dictionary<string, string>(), DateTimeOffset.Now, "路径登记不可读；未覆盖原文件。"); }
+        var probe = await _runner.RunAsync(EnvironmentTransport.Script(target, BuildPathProbe(target.Platform, registered, onlyTool is null ? _catalog : catalog.Concat(_catalog.Where(d => d.Id == onlyManager)).DistinctBy(d => d.Id).ToArray()), TimeSpan.FromSeconds(12)), ct).ConfigureAwait(false);
         var complete = probe.Success && IsCompletePathProbe(probe.StandardOutput, target.Platform);
         var paths = ParsePathProbe(probe.StandardOutput, target.Platform);
         var messages = new List<string>();
         if (!complete) messages.Add("路径探针失败或格式不完整；未发现项保持未知。");
         var managers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var id in new[] { "npm", "uv", "winget", "code", "pipx", "scoop", "choco", "rustup", "conda" })
-            if (paths.TryGetValue(id, out var path)) managers[id] = path;
-        var tools = _catalog.Select(d => new DetectedTool(d,
+            if ((onlyManager is null || id == onlyManager) && paths.TryGetValue(id, out var path)) managers[id] = path;
+        var tools = catalog.Select(d => new DetectedTool(d,
             paths.ContainsKey(d.Id) ? ToolPresence.Installed : complete && d.Commands.Length > 0 ? ToolPresence.NotFound : ToolPresence.Unknown,
             paths.ContainsKey(d.Id) ? "未查询版本" : "", paths.GetValueOrDefault(d.Id) ?? "", "", d.Notes.Length > 0 ? d.Notes : "PATH 与有限已知路径；不代表全部安装")).ToList();
         if (deep)
@@ -62,15 +66,15 @@ public sealed class ToolManagementService
         else messages.Add("初检只读路径；点“深度检测”查询版本、包来源与 VS Code 扩展。未扫描任意项目或磁盘目录。");
         return new(target, tools.AsReadOnly(), new ReadOnlyDictionary<string, string>(managers), DateTimeOffset.Now, string.Join("；", messages));
     }
-    private string BuildPathProbe(EnvironmentPlatform platform, IReadOnlyList<RegisteredToolPath> registered)
+    private static string BuildPathProbe(EnvironmentPlatform platform, IReadOnlyList<RegisteredToolPath> registered, IReadOnlyList<ManagedToolDefinition> catalog)
     {
         if (platform == EnvironmentPlatform.Windows)
         {
-            var data = Convert.ToBase64String(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(_catalog.Select(d => new { d.Id, d.Commands, Known = registered.Where(r => r.ToolId == d.Id).SelectMany(r => d.Id == "venv" ? VenvConfigs(r.Path) : new[] { r.Path }).Concat(d.KnownPaths ?? []).ToArray() }))));
+            var data = Convert.ToBase64String(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(catalog.Select(d => new { d.Id, d.Commands, Known = registered.Where(r => r.ToolId == d.Id).SelectMany(r => d.Id == "venv" ? VenvConfigs(r.Path) : new[] { r.Path }).Concat(d.KnownPaths ?? []).ToArray() }))));
             return "$ErrorActionPreference='Stop';[Console]::OutputEncoding=[Text.Encoding]::UTF8;$items=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + data + "'))|ConvertFrom-Json;$r=@();foreach($d in $items){$p=$null;foreach($c in $d.Commands){$all=@(Get-Command -Name $c -CommandType Application,ExternalScript -ErrorAction SilentlyContinue);$cmd=@($all|Where-Object{$_.CommandType -eq 'Application' -and $_.Extension})+@($all|Where-Object{$_.CommandType -ne 'Application' -or !$_.Extension})|Select-Object -First 1;if($cmd -and $cmd.Source -notlike '*WindowsApps*'){$p=$cmd.Source;break}};if(!$p){foreach($k in $d.Known){$k=[Environment]::ExpandEnvironmentVariables($k);if([IO.File]::Exists($k)){$p=$k;break}}};if($p){$r+=@{Id=$d.Id;Path=$p}}};ConvertTo-Json -InputObject @($r) -Compress";
         }
         var script = new StringBuilder("set +e; ");
-        foreach (var d in _catalog)
+        foreach (var d in catalog)
         {
             script.Append("p=''; ");
             foreach (var command in d.Commands)
@@ -243,7 +247,7 @@ public sealed class ToolManagementService
                 if (action == ToolAction.Uninstall && version.Length > 0) throw new InvalidOperationException("WinGet 此入口不支持可靠的按版本卸载；请清空版本并确认具体产品。");
                 args.AddRange([action == ToolAction.Install ? "install" : action == ToolAction.Update ? "upgrade" : "uninstall", "--id", definition.WingetId, "--exact", "--disable-interactivity"]);
                 if (action != ToolAction.Uninstall)
-                { args.AddRange(["--scope", scope == ToolScope.User ? "user" : "machine"]); if (version.Length > 0) args.AddRange(["--version", version]); }
+                { args.AddRange(["--source", "winget", "--scope", scope == ToolScope.User ? "user" : "machine"]); if (version.Length > 0) args.AddRange(["--version", version]); }
                 break;
             default: throw new InvalidOperationException("此来源/产品组合未实现可靠的管理动作；没有运行占位命令。");
         }
@@ -262,7 +266,7 @@ public sealed class ToolManagementService
         if (!confirmed) return new(false, "未确认，未执行任何命令。");
         if (!_plans.TryGetValue(plan.Id, out var issued) || !ReferenceEquals(issued, plan) || DateTimeOffset.UtcNow - plan.CreatedAt > TimeSpan.FromMinutes(10)) return new(false, "计划无效或已过期，请重新预览。");
         if (!_plans.TryRemove(plan.Id, out _)) return new(false, "该计划已使用。");
-        var current = await DetectAsync(plan.Target, ct, deep: true).ConfigureAwait(false);
+        var current = await DetectCoreAsync(plan.Target, ct, deep: true, plan.Tool.Definition, plan.Manager).ConfigureAwait(false);
         var tool = current.Tools.First(x => x.Definition.Id == plan.Tool.Definition.Id);
         if (!current.CanManage || tool.Presence != plan.Tool.Presence || tool.SourceManager != plan.Tool.SourceManager || tool.SourcePackage != plan.Tool.SourcePackage || tool.Executable != plan.Tool.Executable ||
             plan.Action != ToolAction.Install && tool.Version != plan.Tool.Version ||
@@ -281,7 +285,7 @@ public sealed class ToolManagementService
         if (!inventory.CanManage || !inventory.Tools.Contains(tool)) return "请先成功检测目标。";
         string manager; string[] args;
         if (tool.Definition.NpmPackage.Length > 0 && inventory.Managers.ContainsKey("npm")) { manager = "npm"; args = ["view", tool.Definition.NpmPackage, "versions", "--json"]; }
-        else if (tool.Definition.WingetId.Length > 0 && inventory.Managers.ContainsKey("winget")) { manager = "winget"; args = ["show", "--id", tool.Definition.WingetId, "--exact", "--versions", "--disable-interactivity"]; }
+        else if (tool.Definition.WingetId.Length > 0 && inventory.Managers.ContainsKey("winget")) { manager = "winget"; args = ["show", "--id", tool.Definition.WingetId, "--exact", "--source", "winget", "--versions", "--disable-interactivity"]; }
         else return "此来源没有统一版本目录接口；可输入官方明确版本。不会自动切换全局版本管理器。";
         if (!DevelopmentPackageEvidence.Supports(tool.Definition, manager, inventory.Target.Platform)) return "包标识/平台支持未核验，未查询远程版本。";
         var result = await _runner.RunAsync(EnvironmentTransport.Command(inventory.Target, inventory.Managers[manager], args, TimeSpan.FromSeconds(15)), ct).ConfigureAwait(false);

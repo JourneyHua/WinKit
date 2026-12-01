@@ -178,6 +178,13 @@ internal static class Program
         Check(!(await service.ExecuteAsync(plan, false)).Success && r.Calls.Count == calls, "unconfirmed plan runs nothing");
         Check(!(await service.ExecuteAsync(plan with { Summary = "forged" }, true)).Success && r.Calls.Count == calls, "cloned forged plan runs nothing");
         Check((await service.ExecuteAsync(plan, true)).Success && r.Mutations == 1, "issued confirmed plan revalidates then fake executes");
+        var recheck = r.Calls.Skip(calls).Select(c => FakeRunner.Script(c)).Single(s => s.Contains("$items="));
+        const string dataMarker = "FromBase64String('";
+        var dataStart = recheck.IndexOf(dataMarker, StringComparison.Ordinal) + dataMarker.Length;
+        var dataEnd = recheck.IndexOf("'", dataStart, StringComparison.Ordinal);
+        using (var definitions = JsonDocument.Parse(Encoding.UTF8.GetString(Convert.FromBase64String(recheck[dataStart..dataEnd]))))
+            Check(definitions.RootElement.EnumerateArray().Select(d => d.GetProperty("Id").GetString()).OrderBy(id => id).SequenceEqual(new[] { "codex", "npm" }), "single plan rechecks only its tool and original manager");
+        Check(plan.Preview.Contains("更新") && plan.Preview.Contains("当前用户") && !plan.Preview.Contains(" · Update"), "plan action and scope use Chinese display labels");
         calls = r.Calls.Count;
         Check(!(await service.ExecuteAsync(plan, true)).Success && r.Calls.Count == calls && r.Mutations == 1, "plan single use");
         var stale = service.CreatePlan(inventory, codex, ToolAction.Update);

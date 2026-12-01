@@ -47,7 +47,7 @@ public sealed class AppManagerViewModel : ObservableObject, IModule, IModuleActi
     private bool _checkingResidual;
     private int _residualRequestVersion;
     private DateTime _untrackedUninstallUntil;
-    private string _hintText = "汇总本机已安装的传统桌面软件与 Microsoft Store / MSIX 打包应用。点「检查更新」将通过系统内置 winget 对比最新版本；卸载后自动扫描注册表残留（支持一键快照清理）与残留目录。";
+    private string _hintText = "汇总本机已安装的传统桌面软件与 Microsoft Store / MSIX 打包应用。点「检查更新」将通过 winget 与 Scoop 本地清单对比可用版本；卸载后自动扫描注册表残留（支持一键快照清理）与残留目录。";
 
     private DispatcherTimer? _uninstallTimer;
     private DateTime _uninstallDeadline;
@@ -80,7 +80,7 @@ public sealed class AppManagerViewModel : ObservableObject, IModule, IModuleActi
         CopyPathCommand = new RelayCommand(p => CopyPath(p as InstalledAppItem));
         OpenRegeditCommand = new RelayCommand(p => OpenRegedit(p as InstalledAppItem));
         RecheckResidualCommand = new RelayCommand(RecheckResidual, () => CanRecheckResidual && CanChangeSoftware);
-        CleanResidualRegistryCommand = new RelayCommand(CleanResidualRegistry, () => HasRegistryResiduals && CanChangeSoftware);
+        CleanResidualRegistryCommand = new RelayCommand(() => _ = CleanResidualRegistryAsync(), () => HasRegistryResiduals && CanChangeSoftware);
         OpenResidualFolderCommand = new RelayCommand(OpenResidualFolder, () => HasResidualFolder && CanChangeSoftware);
         ScanResidualCommand = new RelayCommand(p => ScanItemResidual(p as InstalledAppItem), p => p is InstalledAppItem && CanChangeSoftware);
 
@@ -562,13 +562,13 @@ public sealed class AppManagerViewModel : ObservableObject, IModule, IModuleActi
 
         try
         {
-            _status("正在通过 winget 检查已安装软件的可用更新…");
+            _status("正在检查 winget 与 Scoop 应用的可用更新…");
             var (matched, raw, error) = await _service.CheckUpdatesAsync(_all);
 
             if (!string.IsNullOrWhiteSpace(error))
             {
                 _status($"检查更新失败：{error}");
-                SetError($"调用 winget 检查更新失败：{error}");
+                SetError($"检查更新失败：{error}");
                 return;
             }
 
@@ -595,11 +595,12 @@ public sealed class AppManagerViewModel : ObservableObject, IModule, IModuleActi
     {
         if (app is null || !CanChangeSoftware) return;
 
-        var confirm = MessageBox.Show(
-            $"将通过 winget 更新「{app.Name}」：\n\n" +
+        var source = app.Kind == AppSourceKind.Scoop ? "Scoop" : "winget";
+        var confirm = MessageBox.Show(Application.Current.MainWindow,
+            $"将通过 {source} 更新「{app.Name}」：\n\n" +
             $"当前版本：{(string.IsNullOrWhiteSpace(app.Version) ? "未知" : app.Version)}\n" +
             $"目标版本：{app.LatestVersion}\n\n" +
-            "优先以静默模式后台升级；若安装器要求交互，会自动弹出安装向导。确定继续吗？",
+            "将在后台执行更新，完成后重新检测实际版本。确定继续吗？",
             "更新应用", MessageBoxButton.OKCancel, MessageBoxImage.Information, MessageBoxResult.Cancel);
 
         if (confirm != MessageBoxResult.OK || !MutationGuard.CanWrite(this)) return;
@@ -633,15 +634,14 @@ public sealed class AppManagerViewModel : ObservableObject, IModule, IModuleActi
 
     private async Task UpgradeAllAsync()
     {
-        var targets = Apps.Where(a => a.HasUpdate).ToList();
-        if (targets.Count == 0) targets = _all.Where(a => a.HasUpdate).ToList();
+        var targets = _all.Where(a => a.HasUpdate).ToList();
         if (targets.Count == 0 || !CanChangeSoftware) return;
 
-        var names = string.Join("\n• ", targets.Take(10).Select(t => $"{t.Name} ({t.VersionText})"));
+        var names = string.Join("\n• ", targets.Take(10).Select(t => $"{t.Name} ({t.VersionText} · {(t.Kind == AppSourceKind.Scoop ? "Scoop" : "winget")})"));
         if (targets.Count > 10) names += $"\n…等共 {targets.Count} 个应用";
 
-        var confirm = MessageBox.Show(
-            $"将依次通过 winget 更新以下 {targets.Count} 个应用：\n\n• {names}\n\n确定开始批量更新吗？",
+        var confirm = MessageBox.Show(Application.Current.MainWindow,
+            $"将按各自来源更新全部 {targets.Count} 个应用（含筛选隐藏项）：\n\n• {names}\n\n确定开始批量更新吗？",
             "一键更新全部", MessageBoxButton.OKCancel, MessageBoxImage.Information, MessageBoxResult.Cancel);
 
         if (confirm != MessageBoxResult.OK || !MutationGuard.CanWrite(this)) return;
@@ -917,7 +917,6 @@ public sealed class AppManagerViewModel : ObservableObject, IModule, IModuleActi
             _status(report.HasAny
                 ? $"「{app.Name}」复查完成，发现 {report.RegistryResiduals.Count + (report.FolderStillExists ? 1 : 0)} 处残留"
                 : $"「{app.Name}」未发现明显残留");
-            Refresh();
         }
         catch (Exception ex)
         {
@@ -944,7 +943,7 @@ public sealed class AppManagerViewModel : ObservableObject, IModule, IModuleActi
             lines.AddRange(report.RegistryResiduals.Take(8).Select(r => $"• {r.Description}"));
             if (report.RegistryResiduals.Count > 8)
                 lines.Add($"…另有 {report.RegistryResiduals.Count - 8} 处");
-            lines.Add("清理只会在你确认后执行，并会先创建可撤销快照。");
+            lines.Add("点击清理后会先创建快照，可通过「撤销上一步」恢复。");
         }
 
         if (report.FolderStillExists)
@@ -956,16 +955,19 @@ public sealed class AppManagerViewModel : ObservableObject, IModule, IModuleActi
         return string.Join(Environment.NewLine, lines);
     }
 
-    private void CleanResidualRegistry()
+    private async Task CleanResidualRegistryAsync()
     {
-        if (IsBusy || _lastUninstalled is not { } app
-                   || _residualReport is not { RegistryResiduals.Count: > 0 } report) return;
+        if (!CanChangeSoftware || _lastUninstalled is not { } app
+            || _residualReport is not { RegistryResiduals.Count: > 0 } || !MutationGuard.CanWrite(this)) return;
 
         _residualRequestVersion++;
         _pendingResidual = null;
+        IsBusy = true;
+        var changed = false;
         try
         {
-            report = _service.ScanResiduals(app);
+            _status($"正在复查「{app.Name}」的注册表残留…");
+            var report = await Task.Run(() => _service.ScanResiduals(app));
             SetResidualResult(app, BuildResidualDetails(report), report);
             if (report.RegistryResiduals.Count == 0)
             {
@@ -973,41 +975,21 @@ public sealed class AppManagerViewModel : ObservableObject, IModule, IModuleActi
                 _status($"「{app.Name}」已无可清理的注册表残留");
                 return;
             }
-        }
-        catch (Exception ex)
-        {
-            SetResidualResult(app, $"清理前复查失败：{ex.Message}");
-            SetError($"清理前无法确认「{app.Name}」的残留状态：{ex.Message}");
-            return;
-        }
-
-        var preview = string.Join("\n• ", report.RegistryResiduals.Take(8).Select(r => r.Description));
-        if (report.RegistryResiduals.Count > 8)
-            preview += $"\n…另有 {report.RegistryResiduals.Count - 8} 处";
-
-        var confirm = MessageBox.Show(Application.Current.MainWindow,
-            $"将清理「{app.Name}」的 {report.RegistryResiduals.Count} 处注册表残留：\n\n• {preview}\n\n" +
-            "操作前会创建可撤销快照。继续清理吗？",
-            "清理卸载注册表残留", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
-        if (confirm != MessageBoxResult.OK || !MutationGuard.CanWrite(this)) return;
-
-        if (RequiresResidualElevation(report) && Native.RequireAdmin("清理系统级注册表残留") is { } adminNeeded)
-        {
-            SetError(adminNeeded);
-            return;
-        }
-
-        if (!MutationGuard.CanWrite(this)) return;
-        IsBusy = true;
-        try
-        {
-            var cleaned = _service.CleanRegistryResiduals(report);
-            var refreshedReport = _service.ScanResiduals(app);
+            if (RequiresResidualElevation(report) && Native.RequireAdmin("清理系统级注册表残留") is { } adminNeeded)
+            {
+                SetError(adminNeeded);
+                return;
+            }
+            if (!MutationGuard.CanWrite(this)) return;
+            _status($"正在清理「{app.Name}」的注册表残留…");
+            var cleaned = await Task.Run(() => _service.CleanRegistryResiduals(report));
+            changed = cleaned > 0;
+            var refreshedReport = await Task.Run(() => _service.ScanResiduals(app));
             SetResidualResult(app,
-                $"已清理 {cleaned} 处注册表残留，操作前已创建可撤销快照。\n\n{BuildResidualDetails(refreshedReport)}",
+                $"已清理 {cleaned} 处注册表残留，可通过「撤销上一步」恢复。\n\n{BuildResidualDetails(refreshedReport)}",
                 refreshedReport);
             SetError(null);
-            _status($"已清理「{app.Name}」的 {cleaned} 处注册表残留");
+            _status($"已清理「{app.Name}」的 {cleaned} 处注册表残留，可撤销");
         }
         catch (Exception ex)
         {
@@ -1017,9 +999,8 @@ public sealed class AppManagerViewModel : ObservableObject, IModule, IModuleActi
         finally
         {
             IsBusy = false;
+            if (changed) Refresh();
         }
-
-        Refresh();
     }
 
     private void OpenResidualFolder()

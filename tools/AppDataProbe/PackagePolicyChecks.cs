@@ -58,9 +58,31 @@ internal static partial class Program
         Check("unknown zero-exit format preserves stale records", check.Error is not null && stale[0].LatestVersion == "2.10");
         output = "Name Id Version Available Source\n-------------------------------------------\nbroken"; check = await apps.CheckUpdatesAsync(stale);
         Check("malformed table preserves stale records", check.Error is not null && stale[0].LatestVersion == "2.10");
-        output = "Name Id Version Available Source\n-------------------------------------------\nGit Git.Git 2.9 2.10 winget\nGit Git.Store 2.9 2.10 msstore";
+        output = "Name Id        Version Available Source\n----------------------------------------\nGit  Git.Git   2.9     2.10      winget\nGit  Git.Store 2.9     2.10      msstore";
         var inventory = native.ToList(); check = await apps.CheckUpdatesAsync(inventory);
         Check("unverified apps stay separate from one winget-source result", check.Error is null && inventory.Count == native.Count + 1 && native.All(x => x.WingetId == "") && inventory.Last().WingetId == "Git.Git");
+        output = "Name Id        Version Available Source\n----------------------------------------\nGit  Git.Git   2.9     2.10      winget\n2 upgrades available.\nGit  Git.Store 2.9     2.10      winget";
+        check = await apps.CheckUpdatesAsync(stale);
+        Check("package row after table notice is malformed and preserves stale records", check.Error is not null && stale.Count == 1 && stale[0].LatestVersion == "2.10");
+        var localized = AppManagerService.ParseWingetUpgradeTable(string.Join("\r\n",
+            "名称                    ID                        版本               可用",
+            "-----------------------------------------------------------------------------",
+            "微信                    Tencent.WeChat.Universal  4.0.6.33           4.1.0.34",
+            "foobar2000 汉化版 (x64) PeterPawlowski.foobar2000 v2.24.5 x64 汉化版 2.26.3",
+            "Git                     Git.Git                   < 2.47.0           2.47.1",
+            "Tool                    Vendor.Tool               Unknown            1.0",
+            "4 升级可用。",
+            "",
+            "以下程序包有可用的升级，但需要显式目标才能进行升级：",
+            "名称    ID              版本     可用",
+            "-----------------------------------------",
+            "Discord Discord.Discord 1.0.9001 1.0.9002",
+            "1 程序包拥有阻止升级的包钉。使用 'winget pin' 命令查看和编辑包钉。使用 --include-pinned 参数可能显示更多结果。"));
+        Check("winget tables split by display-width columns; headers, notices and secondary headers are not packages",
+            localized.Select(x => x.Id).SequenceEqual(["Tencent.WeChat.Universal", "PeterPawlowski.foobar2000", "Git.Git", "Vendor.Tool", "Discord.Discord"])
+            && localized[0].Name == "微信" && localized[0].AvailableVersion == "4.1.0.34"
+            && localized[1].Name == "foobar2000 汉化版 (x64)" && localized[1].CurrentVersion == "v2.24.5 x64 汉化版" && localized[1].AvailableVersion == "2.26.3"
+            && localized[2].CurrentVersion == "< 2.47.0" && localized[3].CurrentVersion == "Unknown");
         Check("upgrade query pins the winget source", calls.Last().Args.Contains("--source") && calls.Last().Args[Array.IndexOf(calls.Last().Args, "--source") + 1] == "winget");
         exit = unchecked((int)0x8A15002B); output = "localized empty"; check = await apps.CheckUpdatesAsync(stale);
         Check("documented empty-upgrade status clears stale results", check.Error is null && stale.Count == 0);
@@ -82,6 +104,8 @@ internal static partial class Program
         var item = new SystemToolItem { Name = "fixture", WingetId = malicious, IsInstalled = true, ExecutablePath = "fixture.exe" };
         action = await tool.InstallOrUpdateToolAsync(item);
         Check("tool nonzero success-text remains failure without install fallback", !action.Success && calls.Count == 1 && calls[0].Args[0] == "upgrade" && calls[0].Args.Contains("--source"));
+        calls.Clear(); exit = unchecked((int)0x8A15002B); action = await tool.InstallOrUpdateToolAsync(item);
+        Check("installed tool has update label and no-upgrade is normal without reinstall", item.ActionButtonText == "更新" && action.Success && calls.Count == 1 && calls[0].Args[0] == "upgrade" && !calls[0].Args.Contains("--force"));
         Check("launcher false is surfaced", !tool.LaunchTool(item).Success);
         Check("launcher success is preserved", new SystemToolCatalogService(EmptySnapshot(), runner, _ => true).LaunchTool(item).Success);
         Check("launcher exception is surfaced", !new SystemToolCatalogService(EmptySnapshot(), runner, _ => throw new IOException("fixture")).LaunchTool(item).Success);
@@ -102,6 +126,10 @@ internal static partial class Program
         calls.Clear(); exit = 0; var result = await scoop.RunPackageAsync(global, "same", true, "uninstall");
         var script = Encoding.Unicode.GetString(Convert.FromBase64String(calls.Single().Args.Last()));
         Check("Scoop executes PowerShell encoded script without cmd or policy bypass", result.Ok && calls[0].Executable == "powershell.exe" && calls[0].Args.Contains("-EncodedCommand") && !calls[0].Args.Contains("-ExecutionPolicy"));
+        Check("Scoop redirects both output encodings to UTF-8", script.Contains("[Console]::OutputEncoding=[Text.Encoding]::UTF8") && script.Contains("$OutputEncoding=[Console]::OutputEncoding"));
+        Check("Scoop CLIXML shows decoded error text only", ScoopService.CleanPowerShellOutput("#< CLIXML\r\n<Objs xmlns=\"http://schemas.microsoft.com/powershell/2004/04\"><S S=\"Error\">中文错误_x000D__x000A_检查策略</S></Objs>") == "中文错误\r\n检查策略");
+        Check("winget aliases never use current directory or PATH", AppManagerService.ResolveSystemTool("winget") == Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", "winget.exe"));
+        Check("winget-only rows keep explanatory text out of paths", new InstalledAppItem { Id = "winget:Fixture", WingetId = "Fixture" }.InstallLocation == "" && !new InstalledAppItem { Id = "winget:Fixture", WingetId = "Fixture" }.HasLocation);
         Check("global Scoop command binds both roots and global scope", script.Contains("$env:SCOOP_GLOBAL='" + global.Replace("'", "''") + "'") && script.Contains("'--global'") && script.Contains(user.Replace("'", "''")));
         calls.Clear(); result = await scoop.RunPackageAsync(user, "same", false, "update"); script = Encoding.Unicode.GetString(Convert.FromBase64String(calls.Single().Args.Last()));
         Check("user Scoop command targets its own root without global switch", result.Ok && !script.Contains("'--global'") && script.Contains("$env:SCOOP='" + user.Replace("'", "''") + "'"));

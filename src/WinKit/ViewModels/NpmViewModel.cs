@@ -26,7 +26,6 @@ public sealed class NpmViewModel : ObservableObject, IModule
     {
         _status = status;
         _setMutationBusy = setMutationBusy;
-        Packages = new ObservableCollection<NpmPackageRow>();
         VisiblePackages = new ObservableCollection<NpmPackageRow>();
 
         RefreshCommand = new RelayCommand(Refresh, () => !IsLoading && !IsMutating);
@@ -38,7 +37,6 @@ public sealed class NpmViewModel : ObservableObject, IModule
             p => p is NpmPackageRow && !IsLoading && !IsMutating);
     }
 
-    public ObservableCollection<NpmPackageRow> Packages { get; }
     public ObservableCollection<NpmPackageRow> VisiblePackages { get; }
 
     public RelayCommand RefreshCommand { get; }
@@ -166,7 +164,7 @@ public sealed class NpmViewModel : ObservableObject, IModule
     }
 
     private bool CanCheckUpdates()
-        => IsEnvironmentAvailable && IsLoaded && Packages.Count > 0 && !IsLoading && !IsMutating;
+        => IsEnvironmentAvailable && IsLoaded && _allPackages.Count > 0 && !IsLoading && !IsMutating;
 
     private async Task LoadAsync(bool refreshEnvironment)
     {
@@ -182,7 +180,7 @@ public sealed class NpmViewModel : ObservableObject, IModule
             LoadedAt = DateTime.Now;
             ErrorText = snapshot.Message;
             _status(string.IsNullOrWhiteSpace(snapshot.Message)
-                ? $"已读取 {Packages.Count} 个 npm 全局包"
+                ? $"已读取 {_allPackages.Count} 个 npm 全局包"
                 : snapshot.Message);
         }
         catch (Exception ex)
@@ -203,16 +201,11 @@ public sealed class NpmViewModel : ObservableObject, IModule
     private async Task CheckUpdatesAsync()
     {
         if (IsLoading || IsMutating) return;
-        if (!_hasLoaded)
-        {
-            await LoadForUpdateCheckAsync();
-            if (!IsEnvironmentAvailable || Packages.Count == 0) return;
-        }
-        if (!IsEnvironmentAvailable || Packages.Count == 0) return;
+        if (!IsEnvironmentAvailable || _allPackages.Count == 0) return;
 
         IsLoading = true;
-        foreach (var package in Packages) package.LatestVersion = "";
-        _status("正在通过 npm registry 检查全局包最新版本…");
+        foreach (var package in _allPackages) package.LatestVersion = "";
+        _status("正在通过 npm 仓库 检查全局包最新版本…");
         ErrorText = "";
         try
         {
@@ -224,13 +217,13 @@ public sealed class NpmViewModel : ObservableObject, IModule
                 return;
             }
 
-            foreach (var package in Packages)
+            foreach (var package in _allPackages)
             {
                 if (result.LatestVersions.TryGetValue(package.Name, out var latest))
                     package.LatestVersion = latest;
             }
 
-            var count = Packages.Count(p => p.HasUpdate);
+            var count = _allPackages.Count(p => p.HasUpdate);
             RefreshSummary();
             _status(count == 0 ? "已检查：当前没有可更新的 npm 全局包。" : $"已检查：发现 {count} 个可更新包。");
         }
@@ -246,39 +239,17 @@ public sealed class NpmViewModel : ObservableObject, IModule
         }
     }
 
-    private async Task LoadForUpdateCheckAsync()
-    {
-        IsLoading = true;
-        try
-        {
-            var snapshot = await _service.LoadAsync(refreshEnvironment: false);
-            ApplySnapshot(snapshot);
-            _hasLoaded = true;
-            OnPropertyChanged(nameof(IsLoaded));
-            LoadedAt = DateTime.Now;
-            ErrorText = snapshot.Message;
-        }
-        catch (Exception ex)
-        {
-            ErrorText = "读取 npm 全局包失败：" + ex.Message;
-        }
-        finally
-        {
-            IsLoading = false;
-        }
-    }
-
     private async Task InstallAsync()
     {
         if (!CanInstall) return;
         var target = PackageName.Trim() + (string.IsNullOrWhiteSpace(PackageVersionTag) ? "" : "@" + PackageVersionTag.Trim());
-        var confirm = MessageBox.Show(
+        var confirm = MessageBox.Show(Application.Current.MainWindow,
             $"将通过当前 Node/npm 环境全局安装：\n\n{target}\n\n继续吗？",
             "安装 npm 全局包", MessageBoxButton.OKCancel, MessageBoxImage.Information, MessageBoxResult.Cancel);
         if (confirm != MessageBoxResult.OK) return;
 
-        await RunMutationAsync("正在安装全局包…", () => _service.InstallAsync(PackageName.Trim(), PackageVersionTag.Trim()));
-        if (!HasError)
+        var succeeded = await RunMutationAsync("正在安装全局包…", () => _service.InstallAsync(PackageName.Trim(), PackageVersionTag.Trim()));
+        if (succeeded)
         {
             PackageName = "";
             PackageVersionTag = "";
@@ -291,7 +262,7 @@ public sealed class NpmViewModel : ObservableObject, IModule
         var majorNote = package.IsMajorUpdate
             ? "\n\n注意：这是 semver 主版本升级，可能包含不兼容变更。"
             : "";
-        var confirm = MessageBox.Show(
+        var confirm = MessageBox.Show(Application.Current.MainWindow,
             $"将只更新「{package.Name}」：\n\n当前版本：{package.Version}\n目标版本：{package.LatestVersion}\n\n操作会安装该包的 latest dist-tag。{majorNote}\n\n继续吗？",
             package.IsMajorUpdate ? "确认主版本更新" : "更新 npm 包",
             MessageBoxButton.OKCancel,
@@ -305,7 +276,7 @@ public sealed class NpmViewModel : ObservableObject, IModule
     private async Task UninstallAsync(NpmPackageRow? package)
     {
         if (package is null || IsLoading || IsMutating) return;
-        var confirm = MessageBox.Show(
+        var confirm = MessageBox.Show(Application.Current.MainWindow,
             $"将从当前 npm 全局环境卸载「{package.Name}」({package.Version})。\n\n继续吗？",
             "卸载 npm 全局包", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
         if (confirm != MessageBoxResult.OK) return;
@@ -313,9 +284,9 @@ public sealed class NpmViewModel : ObservableObject, IModule
         await RunMutationAsync($"正在卸载 {package.Name}…", () => _service.UninstallAsync(package.Name));
     }
 
-    private async Task RunMutationAsync(string progress, Func<Task<NpmOperationResult>> operation)
+    private async Task<bool> RunMutationAsync(string progress, Func<Task<NpmOperationResult>> operation)
     {
-        if (IsLoading || IsMutating || !MutationGuard.CanWrite(this)) return;
+        if (IsLoading || IsMutating || !MutationGuard.CanWrite(this)) return false;
         IsMutating = true;
         try
         {
@@ -349,11 +320,13 @@ public sealed class NpmViewModel : ObservableObject, IModule
                 IsLoading = false;
                 ApplyFilter();
             }
+            return result.Success;
         }
         catch (Exception ex)
         {
             ErrorText = "npm 操作失败：" + ex.Message;
             _status(ErrorText);
+            return false;
         }
         finally
         {
@@ -376,7 +349,6 @@ public sealed class NpmViewModel : ObservableObject, IModule
         InstallCommand.RaiseCanExecuteChanged();
 
         _allPackages.Clear();
-        Packages.Clear();
         foreach (var package in snapshot.Packages)
         {
             var row = new NpmPackageRow(package.Name, package.Version);
@@ -386,7 +358,6 @@ public sealed class NpmViewModel : ObservableObject, IModule
                     RefreshSummary();
             };
             _allPackages.Add(row);
-            Packages.Add(row);
         }
 
         ApplyFilter();

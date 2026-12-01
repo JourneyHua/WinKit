@@ -31,10 +31,9 @@
                 </Grid.ColumnDefinitions>
                 <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock Text="npm 全局包" Style="{StaticResource H2}" Margin="0,0,12,0" />
-                    <TextBlock Text="{Binding SummaryText}" Style="{StaticResource Muted}" VerticalAlignment="Center" />
                 </StackPanel>
                 <WrapPanel Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center">
-                    <Button Content="检查 registry 更新" Style="{StaticResource BtnBase}" Margin="0,0,8,0"
+                    <Button Content="检查 npm 仓库更新" Style="{StaticResource BtnBase}" Margin="0,0,8,0"
                             Command="{Binding CheckUpdatesCommand}" />
                     <Button Content="刷新环境" Style="{StaticResource BtnPrimary}"
                             ToolTip="重新识别 PATH 中的 Node.js/npm 并读取本机全局包"
@@ -149,7 +148,7 @@
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
-                        <DataGridTemplateColumn Header="registry 最新版" Width="1*" MinWidth="120" SortMemberPath="LatestVersion">
+                        <DataGridTemplateColumn Header="npm 仓库最新版" Width="1*" MinWidth="120" SortMemberPath="LatestVersion">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
                                     <TextBlock Text="{Binding LatestVersionText}"
@@ -174,6 +173,7 @@
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                         <Button Content="{Binding UpdateButtonText}" Style="{StaticResource BtnSmall}"
                                                 Margin="0,0,6,0" ToolTip="只更新此包至 latest；主版本更新会再次确认"
+                                                Visibility="{Binding HasUpdate, Converter={StaticResource BoolToVis}}"
                                                 Command="{Binding DataContext.UpdatePackageCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
                                                 CommandParameter="{Binding}" />
                                         <Button Content="卸载…" Style="{StaticResource BtnSmall}"

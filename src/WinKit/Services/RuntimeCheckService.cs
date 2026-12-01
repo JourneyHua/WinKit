@@ -91,6 +91,16 @@ public sealed class RuntimeCheckService
         AddDotNetDesktop(list, 9, "Microsoft.DotNet.DesktopRuntime.9", ".NET 9 桌面应用程序运行库", dotnetDesktopVersions, allUninstall);
         AddDotNetDesktop(list, 8, "Microsoft.DotNet.DesktopRuntime.8", "主流 .NET 8 LTS 桌面应用程序运行库", dotnetDesktopVersions, allUninstall);
         AddDotNetDesktop(list, 6, "Microsoft.DotNet.DesktopRuntime.6", ".NET 6 LTS 桌面应用程序运行库", dotnetDesktopVersions, allUninstall);
+        var privateRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "dotnet-sdk", "shared", "Microsoft.WindowsDesktop.App");
+        var privateVersions = LoadDotNetDesktopRuntimeVersions(privateRoot);
+        if (privateVersions.Count > 0)
+            list.Add(new RuntimeComponentItem
+            {
+                Key = "dotnet-private-sdk", Name = ".NET 桌面运行时（私有 SDK，仅当前用户）", Category = ".NET 运行库",
+                Architecture = "用户私有目录", CanInstall = false, IsInstalled = true,
+                InstalledVersion = string.Join("、", privateVersions.OrderByDescending(v => v, RuntimeVersionComparer)),
+                Description = $"只在私有 SDK 目录发现；一般桌面程序不会自动从此处加载，不计作系统运行库。路径：{privateRoot}"
+            });
         AddNetFx35(list);
         AddNetFx48(list);
 
@@ -329,8 +339,9 @@ public sealed class RuntimeCheckService
     {
         const string clientGuid = @"{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
         var ver = Reg.GetString(RegPath.Hklm($@"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{clientGuid}"), "pv")
-                  ?? Reg.GetString(RegPath.Hkcu($@"Software\Microsoft\EdgeUpdate\Clients\{clientGuid}"), "pv")
                   ?? "";
+        if (string.IsNullOrWhiteSpace(ver) || ver == "0.0.0.0")
+            ver = Reg.GetString(RegPath.Hkcu($@"Software\Microsoft\EdgeUpdate\Clients\{clientGuid}"), "pv") ?? "";
 
         if (string.IsNullOrWhiteSpace(ver) || ver == "0.0.0.0")
         {
@@ -409,13 +420,12 @@ public sealed class RuntimeCheckService
     private List<(string Name, string Version)> LoadAllUninstallEntriesIncludingSystem()
         => _snapshot.GetUninstallEntries().Select(entry => (entry.Name, entry.Version)).ToList();
 
-    private static List<string> LoadDotNetDesktopRuntimeVersions()
+    private static List<string> LoadDotNetDesktopRuntimeVersions(string? runtimeRoot = null)
     {
         var result = new List<string>();
         var roots = new[]
         {
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "dotnet", "shared", "Microsoft.WindowsDesktop.App"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "dotnet-sdk", "shared", "Microsoft.WindowsDesktop.App")
+            runtimeRoot ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "dotnet", "shared", "Microsoft.WindowsDesktop.App")
         };
 
         foreach (var root in roots)

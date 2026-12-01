@@ -9,6 +9,23 @@ public enum ToolPresence { Installed, NotFound, Unknown, Unsupported }
 public enum ToolAction { Install, Update, Uninstall }
 public enum ToolScope { User, Machine }
 
+public static class EnvironmentDisplay
+{
+    public static IReadOnlyList<KeyValuePair<T, string>> Choices<T>(IEnumerable<T> values) where T : struct, Enum
+        => values.Select(value => new KeyValuePair<T, string>(value, ((Enum)(object)value).Display())).ToArray();
+
+    public static string Display(this Enum value) => value switch
+    {
+        EnvironmentTargetKind.LocalWindows => "本机 Windows", EnvironmentTargetKind.Wsl => "WSL", EnvironmentTargetKind.Docker => "Docker", EnvironmentTargetKind.Podman => "Podman", EnvironmentTargetKind.HyperV => "Hyper-V", EnvironmentTargetKind.Vmware => "VMware", EnvironmentTargetKind.VirtualBox => "VirtualBox", EnvironmentTargetKind.Ssh => "SSH", EnvironmentTargetKind.WinRm => "WinRM",
+        EnvironmentChannel.Local => "本机", EnvironmentChannel.Wsl => "WSL", EnvironmentChannel.Container => "容器", EnvironmentChannel.Ssh => "SSH", EnvironmentChannel.WinRm => "WinRM", EnvironmentChannel.None => "未配置",
+        EnvironmentPlatform.Windows => "Windows", EnvironmentPlatform.Posix => "Linux / Unix",
+        EnvironmentState.Ready => "就绪", EnvironmentState.NotConfigured => "未配置", EnvironmentState.Unreachable => "不可达", EnvironmentState.PermissionDenied => "权限不足", EnvironmentState.NotRunning => "未运行", EnvironmentState.Unsupported => "不支持", EnvironmentState.Unknown => "未知",
+        ManagedToolKind.Runtime => "运行时", ManagedToolKind.Sdk => "开发套件", ManagedToolKind.Toolchain => "工具链", ManagedToolKind.PackageManager => "包管理器", ManagedToolKind.Cli => "命令行工具", ManagedToolKind.Desktop => "桌面工具", ManagedToolKind.Extension => "扩展", ManagedToolKind.VirtualEnvironment => "虚拟环境",
+        ToolAction.Install => "安装", ToolAction.Update => "更新", ToolAction.Uninstall => "卸载", ToolScope.User => "当前用户", ToolScope.Machine => "整台电脑",
+        _ => "未知"
+    };
+}
+
 public sealed record EnvironmentTarget(
     string Id, string Name, EnvironmentTargetKind Kind, EnvironmentChannel Channel,
     EnvironmentPlatform Platform, string Address = "", string Instance = "", string Context = "",
@@ -16,7 +33,7 @@ public sealed record EnvironmentTarget(
 {
     public static EnvironmentTarget Local { get; } = new("local", "本机 Windows", EnvironmentTargetKind.LocalWindows,
         EnvironmentChannel.Local, EnvironmentPlatform.Windows, State: EnvironmentState.Ready);
-    public string DisplayName => $"{Name} · {Kind} · {State}";
+    public string DisplayName => $"{Name} · {Kind.Display()} · {State.Display()}";
 }
 
 public sealed record ManagedToolDefinition(string Id, string Name, ManagedToolKind Kind, string Group,
@@ -28,7 +45,7 @@ public sealed record DetectedTool(ManagedToolDefinition Definition, ToolPresence
     string Executable, string SourceManager, string Evidence, string Scope = "未知", string SourcePackage = "")
 {
     public string Name => Definition.Name;
-    public string KindText => Definition.Kind.ToString();
+    public string KindText => Definition.Kind.Display();
     public string Group => Definition.Group;
     public string StatusText => Presence switch { ToolPresence.Installed => "已发现", ToolPresence.NotFound => "未在检测范围发现", ToolPresence.Unsupported => "此目标不支持", _ => "未知" };
     public string SourceText => string.IsNullOrEmpty(SourceManager) ? "来源未确认" : (SourceManager == "winget" ? "WinGet 产品匹配" : SourceManager) + (SourcePackage.Length > 0 ? " · " + SourcePackage : "");
@@ -64,7 +81,7 @@ public sealed record ToolManagementPlan(Guid Id, DateTimeOffset CreatedAt, Envir
     DetectedTool Tool, ToolAction Action, ToolScope Scope, string RequestedVersion, string Manager,
     IReadOnlyList<EnvironmentCommand> Commands, string Summary, string Warnings)
 {
-    public string Preview => $"{Summary}\n目标：{Target.Name} ({Target.Kind}/{Target.Platform})\n工具：{Tool.Name}\n动作：{Action} · 作用域：{Scope} · 版本：{(RequestedVersion.Length == 0 ? "管理器默认" : RequestedVersion)}\n来源：{Manager}\n{Warnings}\n\n" + string.Join("\n", Commands.Select(c => c.Preview));
+    public string Preview => $"{Summary}\n目标：{Target.Name} ({Target.Kind.Display()}/{Target.Platform.Display()})\n工具：{Tool.Name}\n动作：{Action.Display()} · 作用域：{Scope.Display()} · 版本：{(RequestedVersion.Length == 0 ? "管理器默认" : RequestedVersion)}\n来源：{Manager}\n{Warnings}\n\n" + string.Join("\n", Commands.Select(c => c.Preview));
 }
 public sealed record ToolOperationResult(bool Success, string Message);
 

@@ -443,10 +443,10 @@ internal static class Program
 
             // ---------- 只读类：解析器与分类器 ----------
             var sampleWinget = """
-                名称                      ID                          版本         可用         源
-                -------------------------------------------------------------------------------------
-                7-Zip 23.01 (x64)         7zip.7zip                   23.01        24.08        winget
-                Microsoft Visual Studio Code Microsoft.VisualStudioCode 1.92.0     1.95.1       winget
+                名称                         ID                         版本   可用   源
+                ----------------------------------------------------------------------------
+                7-Zip 23.01 (x64)            7zip.7zip                  23.01  24.08  winget
+                Microsoft Visual Studio Code Microsoft.VisualStudioCode 1.92.0 1.95.1 winget
                 2 个可用升级。
                 """;
             var parsedUpgrades = AppManagerService.ParseWingetUpgradeTable(sampleWinget);

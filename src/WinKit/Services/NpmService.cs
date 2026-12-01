@@ -457,9 +457,12 @@ public sealed class NpmService
 
     private static NpmExecutables? DiscoverExecutables()
     {
-        var pathDirectories = (Environment.GetEnvironmentVariable("PATH") ?? "")
+        // 保持当前进程的选择顺序，再补入运行期间安装器更新的系统/用户 PATH。
+        var pathDirectories = string.Join(Path.PathSeparator, new[]
+            { EnvironmentVariableTarget.Process, EnvironmentVariableTarget.Machine, EnvironmentVariableTarget.User }
+            .Select(target => Environment.GetEnvironmentVariable("PATH", target) ?? ""))
             .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(path => path.Trim('"'))
+            .Select(path => Environment.ExpandEnvironmentVariables(path.Trim('"')))
             .Where(Directory.Exists)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();

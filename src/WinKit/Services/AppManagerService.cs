@@ -1,5 +1,7 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using WinKit.Core;
@@ -89,6 +91,10 @@ public sealed class InstalledAppItem : ObservableObject
         : string.IsNullOrWhiteSpace(_version) ? "—" : _version;
 
     public string StatusText => HasUpdate ? "可更新" : "已安装";
+
+    public string InstallLocationDisplay => !string.IsNullOrWhiteSpace(InstallLocation)
+        ? InstallLocation
+        : !string.IsNullOrWhiteSpace(WingetId) ? $"winget 包 ({WingetId})" : "—";
 
     public string CopyablePath => !string.IsNullOrWhiteSpace(InstallLocation)
         ? InstallLocation
@@ -318,16 +324,21 @@ public sealed class AppManagerService
         const int noApplicableUpgrade = unchecked((int)0x8A15002B);
         if (exitCode != 0 && exitCode != noApplicableUpgrade)
             return (0, [], $"winget 检查失败（错误码 {exitCode}）：{ExtractLastMeaningfulLine(output, error)}；保留上次结果。");
-        if (exitCode == 0 && !HasWingetTable(output))
-            return (0, [], "winget 输出不完整或格式未知；保留上次结果。");
-
-        var upgrades = exitCode == noApplicableUpgrade ? new List<WingetUpgradeEntry>() : ParseWingetUpgradeTable(output);
-        if (exitCode == 0 && upgrades.Count == 0 && HasWingetDataRows(output))
-            return (0, [], "winget 包表包含无法解析的行；保留上次结果。");
+        var upgrades = new List<WingetUpgradeEntry>();
+        if (exitCode == 0)
+        {
+            var table = ReadWingetUpgradeTable(output);
+            if (table is null)
+                return (0, [], "winget 输出不完整或格式未知；保留上次结果。");
+            if (table.Malformed)
+                return (0, [], "winget 包表包含无法解析的行；保留上次结果。");
+            upgrades = table.Entries;
+        }
         apps.RemoveAll(a => a.Id.StartsWith("winget:", StringComparison.OrdinalIgnoreCase));
         foreach (var app in apps)
         {
-            if (app.Kind != AppSourceKind.Scoop) { app.LatestVersion = ""; app.WingetId = ""; }
+            app.LatestVersion = "";
+            if (app.Kind != AppSourceKind.Scoop) app.WingetId = "";
         }
 
         var matched = 0;
@@ -352,7 +363,7 @@ public sealed class AppManagerService
                     LatestVersion = up.AvailableVersion,
                     WingetId = up.Id,
                     Kind = AppSourceKind.Desktop,
-                    InstallLocation = $"winget 包 ({up.Id})",
+                    InstallLocation = "",
                     SizeText = "—"
                 });
                 matched++;
@@ -362,7 +373,7 @@ public sealed class AppManagerService
         // Scoop：用本地 bucket 清单比对版本（离线，不调用 scoop.exe；先 scoop update 才能拿到最新清单）
         try
         {
-            foreach (var pkg in _readScoopPackages().Where(p => p.HasUpdate))
+            foreach (var pkg in (await Task.Run(_readScoopPackages)).Where(p => p.HasUpdate))
             {
                 var target = apps.FirstOrDefault(a =>
                     a.Kind == AppSourceKind.Scoop
@@ -389,89 +400,155 @@ public sealed class AppManagerService
         // Unverified inventory entries remain separate from a source-bound winget result.
         => apps.FirstOrDefault(a => a.Id.Equals("winget:" + up.Id, StringComparison.OrdinalIgnoreCase));
 
-    private static bool HasWingetTable(string output)
+    /// <summary>
+    /// 按列解析 <c>winget upgrade</c> 输出中的每张表（含“需要显式指定才能升级”的附加表）。
+    /// winget 依显示宽度（东亚宽字符占 2 列）左对齐各列，每张表表头各词的起点就是该表的列起点；
+    /// 表头、分隔线、表间说明与表尾“N 个升级可用”等提示行都不会被当作软件包。
+    /// </summary>
+    /// <returns>null 表示输出中没有可识别的 winget 表；Malformed 表示表内有无法按列解析的行。</returns>
+    private static WingetUpgradeTable? ReadWingetUpgradeTable(string output)
     {
-        var lines = output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
-        var separator = Array.FindIndex(lines, line => line.TrimStart().StartsWith("---", StringComparison.Ordinal) && line.Trim().Length >= 20);
-        if (separator <= 0) return false;
-        var header = lines[separator - 1];
-        return (header.Contains("Name", StringComparison.OrdinalIgnoreCase) || header.Contains("名称", StringComparison.Ordinal))
-            && (header.Contains("Id", StringComparison.OrdinalIgnoreCase) || header.Contains("标识", StringComparison.Ordinal));
-    }
+        var lines = output.Split('\n').Select(line =>
+        {
+            line = line.TrimEnd('\r');
+            // 进度提示用回车覆盖同一行，只保留最后可见的内容
+            var overwrite = line.LastIndexOf('\r');
+            return (overwrite >= 0 ? line[(overwrite + 1)..] : line).TrimEnd();
+        }).ToList();
 
-    private static bool HasWingetDataRows(string output)
-    {
-        var lines = output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).Select(line => line.Trim()).ToArray();
-        var separator = Array.FindIndex(lines, line => line.StartsWith("---", StringComparison.Ordinal) && line.Length >= 20);
-        if (separator < 0) return false;
-        return lines.Skip(separator + 1).Any(line => !line.StartsWith("---", StringComparison.Ordinal)
-            && !line.EndsWith("upgrades available.", StringComparison.OrdinalIgnoreCase)
-            && !line.Contains("个可用升级", StringComparison.Ordinal)
-            && !line.Contains("包具有无法确定的版本号"));
+        var entries = new List<WingetUpgradeEntry>();
+        var tables = 0;
+        for (var separator = 1; separator < lines.Count; separator++)
+        {
+            if (lines[separator].Length < 20 || !lines[separator].All(c => c == '-')) continue;
+            var columns = WingetColumnStarts(lines[separator - 1]);
+            if (columns.Count is not (4 or 5) || columns[0] != 0)
+                return tables == 0 ? null : new(entries, true);
+            tables++;
+
+            var trailer = false;
+            var i = separator + 1;
+            for (; i < lines.Count && lines[i].Length > 0; i++)
+            {
+                // 次级表可以紧随上一张表，不要求中间有空行。
+                if (i + 1 < lines.Count && lines[i + 1].Length >= 20
+                    && lines[i + 1].All(c => c == '-') && WingetColumnStarts(lines[i]).Count > 0) break;
+                var cells = SplitWingetRow(lines[i], columns);
+                if (cells is null)
+                {
+                    // 数据行之后只允许出现“N 个升级可用”之类的提示行；首行或行间无法按列解析即视为格式异常。
+                    if (i == separator + 1) return new(entries, true);
+                    trailer = true;
+                    continue;
+                }
+                if (trailer) return new(entries, true);
+
+                if (cells.Length == 5 && !cells[4].Equals("winget", StringComparison.OrdinalIgnoreCase)) continue;
+                // 被截断（以省略号结尾）的标识无法用于 --exact
+                if (cells[1].EndsWith('\u2026') || cells[2].Equals(cells[3], StringComparison.OrdinalIgnoreCase)) continue;
+                entries.Add(new WingetUpgradeEntry
+                {
+                    Name = cells[0],
+                    Id = cells[1],
+                    CurrentVersion = cells[2],
+                    AvailableVersion = cells[3]
+                });
+            }
+            separator = i - 1;
+        }
+
+        return tables == 0 ? null : new(entries, false);
     }
 
     public static List<WingetUpgradeEntry> ParseWingetUpgradeTable(string rawOutput)
+        => ReadWingetUpgradeTable(rawOutput) is { Malformed: false } table ? table.Entries : [];
+
+    private sealed record WingetUpgradeTable(List<WingetUpgradeEntry> Entries, bool Malformed);
+
+    // 宽度算法与 winget 偶有出入（如个别表情符号）时，允许后续各列整体偏移最多 3 列重新对齐。
+    private static readonly int[] WingetRowShifts = [0, -1, 1, -2, 2, -3, 3];
+
+    private static List<int> WingetColumnStarts(string header)
     {
-        var result = new List<WingetUpgradeEntry>();
-        if (string.IsNullOrWhiteSpace(rawOutput)) return result;
-
-        var lines = rawOutput
-            .Split(new[] { "\r\n", "\n" }, StringSplitOptions.None)
-            .Select(l => l.TrimEnd())
-            .ToList();
-
-        var sepIndex = lines.FindIndex(l => l.StartsWith("---", StringComparison.Ordinal) && l.Length >= 20);
-        if (sepIndex <= 0) return result;
-
-        for (var i = sepIndex + 1; i < lines.Count; i++)
+        var layout = DisplayLayout(header);
+        var starts = new List<int>();
+        for (var i = 0; i < layout.Count; i++)
         {
-            var line = lines[i].Trim();
-            if (string.IsNullOrWhiteSpace(line)) continue;
-            if (line.EndsWith("upgrades available.", StringComparison.OrdinalIgnoreCase)
-                || line.Contains("个可用升级")
-                || line.Contains("包具有无法确定的版本号")
-                || line.StartsWith("---", StringComparison.Ordinal))
+            if (!char.IsWhiteSpace(header[layout[i].Index]) && (i == 0 || header[layout[i - 1].Index] == ' '))
+                starts.Add(layout[i].Column);
+        }
+        var names = header.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        if (names.Length is not (4 or 5)
+            || names[0] is not ("Name" or "名称")
+            || names[1] is not ("Id" or "ID" or "标识" or "标识符")
+            || names[2] is not ("Version" or "版本")
+            || names[3] is not ("Available" or "可用" or "可用版本")
+            || (names.Length == 5 && names[4] is not ("Source" or "源" or "来源"))) return [];
+        return starts;
+    }
+
+    private static string[]? SplitWingetRow(string line, IReadOnlyList<int> columns)
+    {
+        var layout = DisplayLayout(line);
+        var cuts = new int[columns.Count + 1];
+        cuts[columns.Count] = line.Length;
+        var shift = 0;
+        for (var k = 1; k < columns.Count; k++)
+        {
+            var cut = -1;
+            foreach (var delta in WingetRowShifts)
             {
-                continue;
+                cut = CellStartIndex(line, layout, columns[k] + shift + delta);
+                if (cut > cuts[k - 1]) { shift += delta; break; }
+                cut = -1;
             }
-
-            var tokens = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
-            if (tokens.Length < 4) continue;
-
-            var idx = tokens.Length - 1;
-            if (tokens[idx].Equals("msstore", StringComparison.OrdinalIgnoreCase)) continue;
-            if (tokens[idx].Equals("winget", StringComparison.OrdinalIgnoreCase)
-                || tokens[idx].Equals("msstore", StringComparison.OrdinalIgnoreCase))
-            {
-                idx--;
-            }
-
-            if (idx < 3) continue;
-            var availVer = tokens[idx--];
-            var currentVer = tokens[idx--];
-            if (idx >= 2 && tokens[idx] == "<")
-            {
-                currentVer = "< " + currentVer;
-                idx--;
-            }
-
-            var id = tokens[idx--];
-            var name = string.Join(" ", tokens.Take(idx + 1)).Trim();
-
-            if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(availVer)) continue;
-            if (currentVer.Equals(availVer, StringComparison.OrdinalIgnoreCase)) continue;
-
-            result.Add(new WingetUpgradeEntry
-            {
-                Name = name,
-                Id = id,
-                CurrentVersion = currentVer,
-                AvailableVersion = availVer
-            });
+            if (cut < 0) return null;
+            cuts[k] = cut;
         }
 
-        return result;
+        var cells = new string[columns.Count];
+        for (var k = 0; k < cells.Length; k++)
+        {
+            cells[k] = line[cuts[k]..cuts[k + 1]].Trim();
+            if (cells[k].Length == 0) return null;
+        }
+        return cells[1].Any(char.IsWhiteSpace) ? null : cells;
     }
+
+    // 列起点：该显示列恰好是一个非空白字符的开头，且前一个字符是填充空格。
+    private static int CellStartIndex(string line, List<(int Column, int Index)> layout, int column)
+    {
+        var at = layout.FindIndex(element => element.Column == column);
+        return at > 0 && !char.IsWhiteSpace(line[layout[at].Index]) && line[layout[at - 1].Index] == ' '
+            ? layout[at].Index
+            : -1;
+    }
+
+    private static List<(int Column, int Index)> DisplayLayout(string line)
+    {
+        var layout = new List<(int Column, int Index)>(line.Length);
+        var column = 0;
+        for (var index = 0; index < line.Length;)
+        {
+            layout.Add((column, index));
+            var codePoint = char.IsSurrogatePair(line, index) ? char.ConvertToUtf32(line, index) : line[index];
+            column += IsWideColumn(codePoint) ? 2 : 1;
+            index += StringInfo.GetNextTextElementLength(line, index);
+        }
+        return layout;
+    }
+
+    // 东亚宽字符/全角字符（与 winget 的 UTF8ColumnWidth 一致按 2 列计）
+    private static bool IsWideColumn(int c) => c is >= 0x1100 and <= 0x115F
+        or >= 0x231A and <= 0x231B or >= 0x2329 and <= 0x232A
+        or >= 0x2E80 and <= 0x303E or >= 0x3041 and <= 0x33FF
+        or >= 0x3400 and <= 0x4DBF or >= 0x4E00 and <= 0x9FFF
+        or >= 0xA000 and <= 0xA4CF or >= 0xA960 and <= 0xA97F
+        or >= 0xAC00 and <= 0xD7A3 or >= 0xF900 and <= 0xFAFF
+        or >= 0xFE10 and <= 0xFE19 or >= 0xFE30 and <= 0xFE6F
+        or >= 0xFF00 and <= 0xFF60 or >= 0xFFE0 and <= 0xFFE6
+        or >= 0x1F300 and <= 0x1F64F or >= 0x1F900 and <= 0x1F9FF
+        or >= 0x20000 and <= 0x3FFFD;
 
     public async Task<(bool Success, string Message)> UpgradeAppAsync(
         InstalledAppItem app,
@@ -489,7 +566,7 @@ public sealed class AppManagerService
 
             if (!ok) return (false, $"scoop 更新「{app.Name}」失败：{message}");
 
-            return (true, $"「{app.Name}」已更新至 {app.LatestVersion}");
+            return (true, $"「{app.Name}」更新命令已完成；刷新后核验实际版本");
         }
 
         if (string.IsNullOrWhiteSpace(app.WingetId) || !app.Id.Equals("winget:" + app.WingetId, StringComparison.OrdinalIgnoreCase))
@@ -673,17 +750,18 @@ public sealed class AppManagerService
     /// 原生控制台工具（pnputil / sc / netsh / chcp 输出）在中文 Windows 上按 OEM 代码页输出，
     /// 用 UTF-8 解码会把中文提示变成替换字符，导致“正在使用”这类判定永远不命中。
     /// </summary>
-    public static Encoding GetOemEncoding()
+    private static readonly Encoding OemEncoding = CreateOemEncoding();
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetOEMCP();
+
+    public static Encoding GetOemEncoding() => OemEncoding;
+
+    private static Encoding CreateOemEncoding()
     {
-        try
-        {
-            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-            return Encoding.GetEncoding(System.Globalization.CultureInfo.CurrentCulture.TextInfo.OEMCodePage);
-        }
-        catch (Exception)
-        {
-            return Encoding.Default;
-        }
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        try { return Encoding.GetEncoding((int)GetOEMCP()); }
+        catch (Exception) { return Encoding.Default; }
     }
 
     internal static string[] WingetArguments(string verb, string id, bool force = false)
@@ -715,11 +793,13 @@ public sealed class AppManagerService
     /// <summary>
     /// 只写了文件名的系统工具（sc.exe、schtasks.exe、powershell.exe 等）改用系统目录里的绝对路径启动：
     /// UseShellExecute=false 时 CreateProcess 会先在 WinKit 所在目录和当前目录里找同名程序，提权运行时可被同目录文件冒充。
-    /// 系统目录里没有的名字（winget 执行别名、scoop、node 等）保持原样。
+    /// winget 固定使用当前用户的 WindowsApps 执行别名，其它非系统工具保持原样。
     /// </summary>
     internal static string ResolveSystemTool(string fileName)
     {
         if (string.IsNullOrEmpty(fileName) || fileName.IndexOfAny(['\\', '/', ':', '"']) >= 0) return fileName;
+        if (fileName.Equals("winget", StringComparison.OrdinalIgnoreCase) || fileName.Equals("winget.exe", StringComparison.OrdinalIgnoreCase))
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", "winget.exe");
         var system = Environment.GetFolderPath(Environment.SpecialFolder.System);
         var candidate = fileName.Equals("powershell.exe", StringComparison.OrdinalIgnoreCase)
             ? Path.Combine(system, "WindowsPowerShell", "v1.0", "powershell.exe")
@@ -730,6 +810,8 @@ public sealed class AppManagerService
     private static async Task<(int ExitCode, string StdOut, string? StdErr)> RunProcessCoreAsync(ProcessStartInfo start, TimeSpan timeout)
     {
         if (timeout <= TimeSpan.Zero) return (-1, "", "命令执行预算无效");
+        if (Path.GetFileName(start.FileName).Equals("winget.exe", StringComparison.OrdinalIgnoreCase) && !File.Exists(start.FileName))
+            return (-1, "", "未找到 winget，请先安装 Microsoft 应用安装程序并启用 winget 执行别名。");
         var clock = Stopwatch.StartNew();
         // Cleanup and inherited output pipes share the caller's total time budget.
         var cleanupReserve = TimeSpan.FromMilliseconds(Math.Min(500, timeout.TotalMilliseconds / 10));

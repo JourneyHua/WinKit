@@ -18,10 +18,11 @@ public sealed class AgentConfigService
     private readonly Dictionary<string, string> _localPaths = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _restorePreviews = new(StringComparer.OrdinalIgnoreCase);
     private readonly string _home;
+    private readonly string _roaming;
     private static readonly JsonSerializerOptions CaseInsensitiveJsonOptions = new() { PropertyNameCaseInsensitive = true };
     private static readonly JsonSerializerOptions IndentedJsonOptions = new() { WriteIndented = true };
     public AgentConfigService(IEnvironmentCommandRunner? runner = null, string? home = null)
-    { _runner = runner ?? new DevelopmentCommandRunner(); _targets = new(_runner); _home = Path.GetFullPath(home ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)); }
+    { _runner = runner ?? new DevelopmentCommandRunner(); _targets = new(_runner); _home = Path.GetFullPath(home ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)); _roaming = home is null ? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData) : Path.Combine(_home, "AppData", "Roaming"); }
     public static IReadOnlyList<ConfigSpec> Specs { get; } = Array.AsReadOnly(new[]
     {
         new ConfigSpec("claude-settings", "Claude Code", ".claude/settings.json"),
@@ -55,7 +56,7 @@ public sealed class AgentConfigService
                 var home = _home; var rows = new List<AgentConfigItem>();
                 foreach (var spec in Specs)
                 {
-                    ct.ThrowIfCancellationRequested(); var path = Path.GetFullPath(Path.Combine(home, spec.RelativePath.Replace('/', Path.DirectorySeparatorChar)));
+                    ct.ThrowIfCancellationRequested(); var path = Path.GetFullPath(spec.Id == "claude-desktop-win" ? Path.Combine(_roaming, "Claude", "claude_desktop_config.json") : Path.Combine(home, spec.RelativePath.Replace('/', Path.DirectorySeparatorChar)));
                     _localPaths[spec.Id] = path;
                     if (!File.Exists(path)) { rows.Add(new(spec.Id, spec.Agent, path, false, spec.Credential, [], [], "未发现；也可能使用自定义路径")); continue; }
                     if (spec.Credential) { rows.Add(new(spec.Id, spec.Agent, path, true, true, [], [], "仅报告存在；未读取、未备份认证缓存")); continue; }
@@ -215,7 +216,7 @@ public sealed class AgentConfigService
     private static string BuildWindowsInventory()
     {
         var data = Convert.ToBase64String(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(Specs)));
-        return "$ErrorActionPreference='Stop';$specs=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + data + "'))|ConvertFrom-Json;$r=@();foreach($s in $specs){$p=Join-Path $HOME $s.RelativePath;$exists=[IO.File]::Exists($p);$r+=@{Id=$s.Id;Path=$p;Exists=$exists;Sensitive=$exists;Mcp=@();Plugins=@()}};ConvertTo-Json -InputObject @($r) -Compress";
+        return "$ErrorActionPreference='Stop';$specs=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + data + "'))|ConvertFrom-Json;$r=@();foreach($s in $specs){$p=if($s.Id -eq 'claude-desktop-win'){Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'Claude/claude_desktop_config.json'}else{Join-Path $HOME $s.RelativePath};$exists=[IO.File]::Exists($p);$r+=@{Id=$s.Id;Path=$p;Exists=$exists;Sensitive=$exists;Mcp=@();Plugins=@()}};ConvertTo-Json -InputObject @($r) -Compress";
     }
     private static string BuildPosixInventory()
     {

@@ -57,7 +57,7 @@
                     <Button Content="{Binding UpgradeAllText}" Style="{StaticResource BtnPrimary}" Margin="0,0,8,0"
                             Visibility="{Binding HasUpdatable, Converter={StaticResource BoolToVis}}"
                             Command="{Binding UpgradeAllCommand}" />
-                    <Button Content="检查更新 (winget)" Style="{StaticResource BtnBase}" Margin="0,0,8,0"
+                    <Button Content="检查更新" Style="{StaticResource BtnBase}" Margin="0,0,8,0"
                             Command="{Binding CheckUpdatesCommand}" />
                     <Button Content="重新扫描" Style="{StaticResource BtnBase}"
                             Command="{Binding RefreshCommand}" />
@@ -167,11 +167,11 @@
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
-                            <DataGridTemplateColumn Header="安装位置" Width="1.3*" MinWidth="110" SortMemberPath="InstallLocation">
+                            <DataGridTemplateColumn Header="安装位置" Width="1.3*" MinWidth="110" SortMemberPath="InstallLocationDisplay">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
-                                        <TextBlock Text="{Binding InstallLocation}" Style="{StaticResource CellMuted}"
-                                                   ToolTip="{Binding InstallLocation}" />
+                                        <TextBlock Text="{Binding InstallLocationDisplay}" Style="{StaticResource CellMuted}"
+                                                   ToolTip="{Binding InstallLocationDisplay}" />
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>

@@ -45,7 +45,7 @@ public sealed class DevelopmentPathRegistry
     public static void Validate(RegisteredToolPath item)
     {
         if (item is null) throw new InvalidDataException("路径登记包含 null 项；未覆盖原文件。");
-        if (string.IsNullOrWhiteSpace(item.TargetId) || item.TargetId.Length > 256 || item.TargetId.Any(char.IsControl) || string.IsNullOrWhiteSpace(item.ToolId) || item.ToolId.Length > 80 || item.ToolId.Any(char.IsControl) || string.IsNullOrWhiteSpace(item.Path) || item.Path.Length > 2048 || item.Path.Any(char.IsControl))
+        if (string.IsNullOrWhiteSpace(item.TargetId) || item.TargetId.Length > 512 || item.TargetId.Any(char.IsControl) || string.IsNullOrWhiteSpace(item.ToolId) || item.ToolId.Length > 80 || item.ToolId.Any(char.IsControl) || string.IsNullOrWhiteSpace(item.Path) || item.Path.Length > 2048 || item.Path.Any(char.IsControl))
             throw new ArgumentException("登记需要目标、目录中的工具 ID 和绝对路径；venv 填项目根目录。");
         if (item.Path.StartsWith("//", StringComparison.Ordinal) || !(item.Path.StartsWith('/') || item.Path.Length > 2 && char.IsLetter(item.Path[0]) && item.Path[1] == ':' && (item.Path[2] == '\\' || item.Path[2] == '/')))
             throw new ArgumentException("请填写目标系统的绝对本地路径；不接受 UNC 网络路径或相对路径。");

@@ -87,7 +87,7 @@ public sealed class SystemToolItem : ObservableObject
         ? string.IsNullOrWhiteSpace(InstalledVersion) ? "已安装" : InstalledVersion
         : "—";
 
-    public string ActionButtonText => IsInstalled ? "更新/重装" : "安装";
+    public string ActionButtonText => IsInstalled ? "更新" : "安装";
 
     public bool CanLaunch => IsInstalled && !string.IsNullOrWhiteSpace(ExecutablePath);
 
@@ -456,10 +456,11 @@ public sealed class SystemToolCatalogService
         Action<string>? progress = null)
     {
         var verb = tool.IsInstalled ? "upgrade" : "install";
-        progress?.Invoke($"正在通过 winget {(tool.IsInstalled ? "更新/重装" : "安装")}「{tool.Name}」({tool.WingetId})…");
+        progress?.Invoke($"正在通过 winget {(tool.IsInstalled ? "更新" : "安装")}「{tool.Name}」({tool.WingetId})…");
 
         var args = AppManagerService.WingetArguments(verb, tool.WingetId);
         var (code, output, err) = await _run("winget", args, TimeSpan.FromMinutes(10));
+        if (tool.IsInstalled && code == unchecked((int)0x8A15002B)) return (true, $"「{tool.Name}」暂无可用更新");
         if (code == 0) return (true, $"「{tool.Name}」{(tool.IsInstalled ? "更新" : "安装")}命令已完成；刷新后核验实际状态");
         var detail = string.IsNullOrWhiteSpace(err) ? output : err;
         return (false, $"操作未完成（错误码 {code}）：{detail.Trim()}");

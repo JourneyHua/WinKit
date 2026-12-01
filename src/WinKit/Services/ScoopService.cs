@@ -197,6 +197,21 @@ public sealed class ScoopService
         return (null, null);
     }
 
+    internal static string CleanPowerShellOutput(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return "";
+        if (!text.TrimStart().StartsWith("#< CLIXML", StringComparison.Ordinal)) return text;
+        try
+        {
+            var xml = text[(text.IndexOf("#< CLIXML", StringComparison.Ordinal) + 9)..].Trim();
+            using var reader = System.Xml.XmlReader.Create(new StringReader(xml), new System.Xml.XmlReaderSettings { DtdProcessing = System.Xml.DtdProcessing.Prohibit, XmlResolver = null });
+            var document = System.Xml.Linq.XDocument.Load(reader);
+            return string.Join(Environment.NewLine, document.Descendants().Where(e => e.Name.LocalName == "S" && (string?)e.Attribute("S") is "Error" or "Warning" or "Information")
+                .Select(e => Regex.Replace(e.Value, "_x([0-9a-fA-F]{4})_", m => ((char)Convert.ToInt32(m.Groups[1].Value, 16)).ToString()))).Trim();
+        }
+        catch (System.Xml.XmlException) { return "PowerShell 错误输出格式无法解析，请检查 Scoop 与脚本执行策略。"; }
+    }
+
     /// <summary>仅对所选根目录与作用域的一个包执行动作，不经 cmd.exe 拼接。</summary>
     public async Task<(bool Ok, string Message)> RunPackageAsync(string root, string package, bool isGlobal, string verb, TimeSpan? timeout = null)
     {
@@ -217,10 +232,10 @@ public sealed class ScoopService
             var userRoot = isGlobal ? commandRoot.Path : selected.Path;
             var globalRoot = isGlobal ? selected.Path : _roots.FirstOrDefault(r => r.IsGlobal)?.Path
                 ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "scoop");
-            var script = $"$ErrorActionPreference='Stop'; $env:SCOOP={Quote(userRoot)}; $env:SCOOP_GLOBAL={Quote(globalRoot)}; & {Quote(scriptPath)} {Quote(verb)} {Quote(package)}{(isGlobal ? " '--global'" : "")}; if (-not $?) {{ exit 1 }}; exit 0";
+            var script = $"$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; $OutputEncoding=[Console]::OutputEncoding; $env:SCOOP={Quote(userRoot)}; $env:SCOOP_GLOBAL={Quote(globalRoot)}; & {Quote(scriptPath)} {Quote(verb)} {Quote(package)}{(isGlobal ? " '--global'" : "")}; if (-not $?) {{ exit 1 }}; exit 0";
             var args = new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(script)) };
             var (code, output, error) = await _run("powershell.exe", args, timeout ?? TimeSpan.FromMinutes(5)).ConfigureAwait(false);
-            var text = string.Join("\n", new[] { output, error }.Where(t => !string.IsNullOrWhiteSpace(t))).Trim();
+            var text = string.Join("\n", new[] { CleanPowerShellOutput(output), CleanPowerShellOutput(error) }.Where(t => !string.IsNullOrWhiteSpace(t))).Trim();
             return code == 0 ? (true, text.Length == 0 ? "命令已完成，请刷新核验。" : text)
                 : (false, $"Scoop 返回失败（错误码 {code}）：{text}");
         }
