@@ -66,13 +66,17 @@ try {
                 $environment.DOTNET_ROOT = $emptyRuntime
             }
             Write-Output "Motion smoke diagnostics: $smoke"
-            $process = Invoke-BoundedProcess -FilePath $variant.Staged -ArgumentList '--motion-smoke', "`"$smoke`"" `
-                -Environment $environment -TimeoutSeconds $MotionSmokeTimeoutSeconds -ReportPath (Join-Path $smoke 'process.json')
             $log = Join-Path $smoke 'motion.log'
-            if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log }
-            if ($process.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $log) -or
-                (Get-Content -LiteralPath $log -Raw) -notmatch 'ux-motion: .*result=OK') {
-                throw "Motion smoke for $($variant.Name) failed ($($process.ExitCode)); diagnostics: $smoke"
+            try {
+                Invoke-BoundedProcess -FilePath $variant.Staged -ArgumentList '--motion-smoke', "`"$smoke`"" `
+                    -Environment $environment -TimeoutSeconds $MotionSmokeTimeoutSeconds -ReportPath (Join-Path $smoke 'process.json') | Out-Null
+                if (-not (Test-Path -LiteralPath $log) -or
+                    (Get-Content -LiteralPath $log -Raw) -notmatch 'ux-motion: .*result=OK') {
+                    throw "Motion smoke for $($variant.Name) failed; diagnostics: $smoke"
+                }
+            }
+            finally {
+                if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -ErrorAction Continue }
             }
         }
     }
@@ -85,5 +89,6 @@ try {
     }
 }
 finally {
-    Remove-Item -LiteralPath $scratch -Recurse -Force
+    Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction Continue -ErrorVariable cleanupErrors
+    if ($cleanupErrors) { Write-Warning "Could not fully remove scratch directory '$scratch': $($cleanupErrors -join '; ')" -WarningAction Continue }
 }

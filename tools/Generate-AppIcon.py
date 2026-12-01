@@ -1,6 +1,6 @@
-"""Generate WinKit's shared Windows/WPF icon artwork. Requires Pillow only.
+"""Generate WinKit's shared Windows/WPF icon artwork. Requires Pillow >= 10.1.
 
-Run with the bundled Python or any Python with Pillow installed:
+Run with the bundled Python or any Python with Pillow >= 10.1 installed:
     python tools/Generate-AppIcon.py
 
 Each ICO frame is rendered independently at 8x its target resolution. Windows
@@ -16,7 +16,10 @@ import struct
 import sys
 import xml.etree.ElementTree as ET
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, __version__ as PILLOW_VERSION
+
+if tuple(map(int, PILLOW_VERSION.split(".")[:2])) < (10, 1):
+    raise SystemExit(f"Pillow >= 10.1 is required; found {PILLOW_VERSION}. Install with: python -m pip install 'Pillow>=10.1'")
 
 
 SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
@@ -171,7 +174,7 @@ def verify_native_frames(destination: Path) -> None:
         if not handle:
             raise ctypes.WinError(ctypes.get_last_error())
         assert destroy_icon(handle), "DestroyIcon failed"
-    print("Verified Windows native creation/destruction for all 9 frames")
+    print(f"Verified Windows native creation/destruction for all {count} frames")
 
 
 def verify_project_resources() -> None:

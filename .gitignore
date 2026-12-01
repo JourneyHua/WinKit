@@ -1,18 +1,13 @@
 bin/
 obj/
 dist/
-dist-standalone/
 publish/
-preview/
 smoke/
-smoke-release/
 *.user
 *.suo
 .vs/
 probe-report.txt
-_v/
 manifest-probe.txt
-dist-next/
 # 输入法/其它程序在当前目录生成的日志，不属于源码
 *.log
 tools/ReportProbe/results.json

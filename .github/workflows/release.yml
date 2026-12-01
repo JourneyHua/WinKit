@@ -22,12 +22,14 @@ concurrency:
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') && !inputs.release_tag }}
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
     runs-on: windows-latest
     timeout-minutes: 45
+    permissions:
+      contents: read
     outputs:
       release_version: ${{ steps.release_version.outputs.version }}
       release_tag: ${{ steps.release_version.outputs.release_tag }}
@@ -55,10 +57,10 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $checkedOut -cne $tagCommit) { throw "Checkout does not match the release tag" }
           git merge-base --is-ancestor $tagCommit $env:VALIDATION_COMMIT
           if ($LASTEXITCODE -ne 0) { throw "Validation revision must descend from the existing release tag" }
-          git restore --source $env:VALIDATION_COMMIT -- tools/IntegrationProbe build-variants.ps1
+          git restore --source $env:VALIDATION_COMMIT -- tools/IntegrationProbe tools/UpdateEndToEndProbe build-variants.ps1
           if ($LASTEXITCODE -ne 0) { throw "Could not load current validation tools" }
           $changed = @(git diff --name-only HEAD)
-          if ($LASTEXITCODE -ne 0 -or @($changed | Where-Object { $_ -notlike "tools/IntegrationProbe/*" -and $_ -cne "build-variants.ps1" }).Count -ne 0) { throw "Release product sources were modified" }
+          if ($LASTEXITCODE -ne 0 -or @($changed | Where-Object { $_ -notlike "tools/IntegrationProbe/*" -and $_ -notlike "tools/UpdateEndToEndProbe/*" -and $_ -cne "build-variants.ps1" }).Count -ne 0) { throw "Release product sources were modified" }
           Write-Host "Product source: $tagCommit; validation tools: $env:VALIDATION_COMMIT"
 
       - name: Setup .NET 10
@@ -470,24 +472,84 @@ jobs:
             dist/variants/*-startup.json
           if-no-files-found: warn
 
-      - name: Create GitHub Release
+      - name: Upload verified optional release EXEs
         if: env.RELEASE_TAG != ''
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: release-variants
+          path: |
+            dist/variants/WinKit-v${{ env.RELEASE_VERSION }}-win-x64-compressed.exe
+            dist/variants/WinKit-v${{ env.RELEASE_VERSION }}-win-x64-framework-dependent.exe
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.event_name != 'pull_request' && needs.build.outputs.release_tag != ''
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ needs.build.outputs.release_tag }}
+      RELEASE_VERSION: ${{ needs.build.outputs.release_version }}
+      RELEASE_EXE: WinKit-v${{ needs.build.outputs.release_version }}-win-x64.exe
+      RELEASE_METADATA: WinKit-v${{ needs.build.outputs.release_version }}-win-x64.update.json
+    steps:
+      - name: Download verified default package
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: WinKit-${{ needs.build.outputs.release_tag }}
+          path: release-assets
+
+      - name: Download verified optional EXEs
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: release-variants
+          path: release-assets
+
+      - name: Check for an existing release
+        id: release_state
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = [uri]::EscapeDataString($env:RELEASE_TAG)
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = "application/vnd.github+json" }
+          $response = Invoke-WebRequest -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/releases/tags/$tag" -Headers $headers -SkipHttpErrorCheck
+          if ($response.StatusCode -eq 404) {
+            "exists=false" >> $env:GITHUB_OUTPUT
+          } elseif ($response.StatusCode -eq 200) {
+            $release = $response.Content | ConvertFrom-Json
+            if ($release.tag_name -cne $env:RELEASE_TAG) { throw "Release tag mismatch" }
+            "exists=true" >> $env:GITHUB_OUTPUT
+          } else { throw "Release lookup failed with HTTP $($response.StatusCode)" }
+
+      - name: Update existing release assets and preserve its description
+        if: steps.release_state.outputs.exists == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $files = @(
+            "release-assets/$env:RELEASE_EXE",
+            "release-assets/$env:RELEASE_METADATA",
+            "release-assets/WinKit-v$env:RELEASE_VERSION-win-x64-compressed.exe",
+            "release-assets/WinKit-v$env:RELEASE_VERSION-win-x64-framework-dependent.exe"
+          )
+          foreach ($file in $files) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Verified release asset is missing: $file" }
+          }
+          gh release upload $env:RELEASE_TAG @files --clobber
+          if ($LASTEXITCODE -ne 0) { throw "Release asset upload failed" }
+
+      - name: Create GitHub Release
+        if: steps.release_state.outputs.exists == 'false'
         uses: softprops/action-gh-release@v3.0.5
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           generate_release_notes: true
           body: |
-            ### ${{ env.RELEASE_VERSION }} 体验一致性与操作保护
-
-            - **后台操作不中断浏览**：执行修改时仍可切换页面、滚动和复制；其他修改统一防重入，进度与结果回到所属模块。
-            - **结果明确可信**：无法读取的磁盘、启动来源和系统状态显示「未能确认」；体检不完整时暂不评分，报告可直达对应模块。
-            - **清理前重新核实**：正确解析带参数的启动命令，只处理已确认失效的目标；注册项发生外部变化时整批停止，保留外部新值。
-            - **危险操作更难误触**：结束进程核对同一进程实例，确认框说明范围和未保存内容风险，默认取消；批量清理数量与实际范围一致。
-            - **按操作申请权限**：当前用户的启动项、任务栏和支持用户级卸载的应用不再一律要求管理员；系统级修改保留权限保护。
-            - **刷新有回应**：首页显式刷新同时更新系统信息与监测证据；采集超时保留最近结果，刷新按钮可恢复使用。
-            - **维护设置可保留**：关闭自动维护先备份再停用，重新启用沿用原计划；更新缓存与系统还原结果如实反映失败和未知状态。
-            - **发布验证**：新增修改互斥、复选框回退、进程身份、清理校验和写入前拒绝夹具，继续验证真实 WPF、小窗口、普通启动及生产更新链路。
-
             ### 运行要求与下载说明
 
             - **默认版**：`${{ env.RELEASE_EXE }}`，适用于 Windows 11 x64，已包含 .NET 运行时。仅此版本配套 `${{ env.RELEASE_METADATA }}`，供内置更新和手动校验使用。
@@ -498,13 +560,13 @@ jobs:
             - 仓库配置 Probe 服务层自测与界面离屏自检门禁；本次结果以对应 Actions 日志为准，用例数随版本变化。
           fail_on_unmatched_files: true
           files: |
-            ${{ env.RELEASE_EXE }}
-            ${{ env.RELEASE_METADATA }}
-            dist/variants/WinKit-v${{ env.RELEASE_VERSION }}-win-x64-compressed.exe
-            dist/variants/WinKit-v${{ env.RELEASE_VERSION }}-win-x64-framework-dependent.exe
+            release-assets/${{ env.RELEASE_EXE }}
+            release-assets/${{ env.RELEASE_METADATA }}
+            release-assets/WinKit-v${{ env.RELEASE_VERSION }}-win-x64-compressed.exe
+            release-assets/WinKit-v${{ env.RELEASE_VERSION }}-win-x64-framework-dependent.exe
 
   verify-public-update:
-    needs: build
+    needs: [build, publish]
     if: needs.build.outputs.release_tag != ''
     runs-on: windows-latest
     timeout-minutes: 15

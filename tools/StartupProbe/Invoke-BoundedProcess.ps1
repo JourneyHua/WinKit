@@ -41,8 +41,8 @@ function Invoke-BoundedProcess {
         [Parameter(Mandatory)][string]$ReportPath
     )
 
-    $expectedPath = [IO.Path]::GetFullPath($FilePath)
-    $reportPathFull = [IO.Path]::GetFullPath($ReportPath)
+    $expectedPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($FilePath)
+    $reportPathFull = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ReportPath)
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($reportPathFull))
     $report = [ordered]@{
         SchemaVersion = 1; ExecutablePath = $expectedPath; TimeoutSeconds = $TimeoutSeconds

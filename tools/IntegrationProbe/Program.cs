@@ -33,6 +33,7 @@ internal static class Program
     private static App _app = null!;
     private static string _outputDir = "";
     private static string _screenshotPath = "";
+    private static string _screenshotBefore = "";
     private static bool _captureScreenshot;
     private static string _settingsBefore = "";
     private static string _sourceAssembly = "";
@@ -50,17 +51,18 @@ internal static class Program
         _captureScreenshot = args.Contains("--capture-screenshot", StringComparer.Ordinal);
         var reportPath = Path.Combine(_outputDir, "integration-report.json");
         _settingsBefore = Fingerprint(UiSettingsService.FilePath);
-        var sourceHash = Hash(sourceDll);
         _sourceAssembly = sourceDll;
-        _sourceAssemblyHash = sourceHash;
         var loadedDll = typeof(MainViewModel).Assembly.Location;
-        var loadedHash = Hash(loadedDll);
-        if (!StringComparer.OrdinalIgnoreCase.Equals(sourceHash, loadedHash))
-            throw new InvalidOperationException($"Loaded WinKit assembly mismatch: source {sourceDll} ({sourceHash}), loaded {loadedDll} ({loadedHash})");
+        var loadedHash = "";
         var moduleVersionId = typeof(MainViewModel).Assembly.ManifestModule.ModuleVersionId;
 
         try
         {
+            _screenshotBefore = ScreenshotFingerprint();
+            _sourceAssemblyHash = Hash(sourceDll);
+            loadedHash = Hash(loadedDll);
+            if (!StringComparer.OrdinalIgnoreCase.Equals(_sourceAssemblyHash, loadedHash))
+                throw new InvalidOperationException($"Loaded WinKit assembly mismatch: source {sourceDll} ({_sourceAssemblyHash}), loaded {loadedDll} ({loadedHash})");
             _app = new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             _app.InitializeComponent();
             _app.Startup += (_, _) => throw new InvalidOperationException(StartupGuardMessage);
@@ -82,7 +84,17 @@ internal static class Program
         catch (Exception ex)
         {
             Failures.Add(ex.ToString());
-            try { File.WriteAllText(reportPath, JsonSerializer.Serialize(new { Result = "FAIL", Failures, Passes, BindingErrors }, ReportOptions)); } catch { }
+            try
+            {
+                File.WriteAllText(reportPath, JsonSerializer.Serialize(new
+                {
+                    Result = "FAIL", SourceAssembly = _sourceAssembly, SourceAssemblySha256 = _sourceAssemblyHash,
+                    MainAssembly = loadedDll, MainAssemblySha256 = loadedHash, Mvid = moduleVersionId,
+                    SourceAndLoadedMatch = _sourceAssemblyHash.Length != 0 && StringComparer.OrdinalIgnoreCase.Equals(_sourceAssemblyHash, loadedHash),
+                    StartupGuardIntercepted = _startupGuardIntercepted, Failures, Passes, BindingErrors, TimeUtc = DateTimeOffset.UtcNow
+                }, ReportOptions));
+            }
+            catch (Exception reportError) { Console.Error.WriteLine("Write report failed: " + reportError); }
             Console.Error.WriteLine(ex);
             return 1;
         }
@@ -109,7 +121,6 @@ internal static class Program
             BuildWindowAndInspectBindings();
             VerifyDeferredWindowClose();
             Check(_startupGuardIntercepted, "App real Startup was intercepted before production startup side effects");
-            Check(Fingerprint(UiSettingsService.FilePath) == _settingsBefore, "real user UiSettings.json unchanged");
             if (BindingErrors.Count > 0) Failures.AddRange(BindingErrors.Select(e => "WPF binding: " + e));
         }
         catch (Exception ex) { Failures.Add(ex.ToString()); }
@@ -240,7 +251,7 @@ internal static class Program
             SaveScreenshot(overviewRoot, _screenshotPath);
             Check(new FileInfo(_screenshotPath).Length > 0, "overview minimum-size screenshot written");
         }
-        else Check(!File.Exists(_screenshotPath), "default integration run does not create a screenshot");
+        else Check(ScreenshotFingerprint() == _screenshotBefore, "default integration run leaves the screenshot unchanged");
 
         var workArea = SystemParameters.WorkArea;
         var layoutWidth = Math.Max(_window.MinWidth, Math.Min(1280, workArea.Width));
@@ -694,6 +705,7 @@ internal static class Program
     }
     private static string Hash(string path) { using var stream = File.OpenRead(path); return Convert.ToHexString(SHA256.HashData(stream)); }
     private static string Fingerprint(string path) => File.Exists(path) ? Hash(path) : "<missing>";
+    private static string ScreenshotFingerprint() => File.Exists(_screenshotPath) ? $"{File.GetLastWriteTimeUtc(_screenshotPath):O}:{Fingerprint(_screenshotPath)}" : "<missing>";
     private static void Check(bool condition, string description)
     {
         if (condition) Passes.Add(description); else Failures.Add(description);

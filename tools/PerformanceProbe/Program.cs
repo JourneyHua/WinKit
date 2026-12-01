@@ -41,9 +41,8 @@ internal static class Program
         var sourceDir = Path.GetFullPath(Option(args, "--assembly-dir", ".workbuddy/perf-before"));
         var sourceDll = Path.Combine(sourceDir, "WinKit.dll");
         var loadedDll = typeof(MainViewModel).Assembly.Location;
-        var sourceHash = Hash(sourceDll);
-        var loadedHash = Hash(loadedDll);
-        if (sourceHash != loadedHash) throw new InvalidOperationException("Loaded WinKit assembly does not match --assembly-dir. Rebuild the probe with -p:WinKitAssemblyDir=<same directory>.");
+        var sourceHash = "";
+        var loadedHash = "";
         var settingsFile = UiSettingsService.FilePath;
         var settingsBefore = Fingerprint(settingsFile);
         var idleSeconds = int.Parse(Option(args, "--idle-seconds", "10"));
@@ -51,9 +50,12 @@ internal static class Program
         using var sampler = new TreeSampler(() => _phase, Clock);
         _sampler = sampler;
         var startup = Metrics.Take();
-        sampler.Start();
         try
         {
+            sourceHash = Hash(sourceDll);
+            loadedHash = Hash(loadedDll);
+            if (sourceHash != loadedHash) throw new InvalidOperationException("Loaded WinKit assembly does not match --assembly-dir. Rebuild the probe with -p:WinKitAssemblyDir=<same directory>.");
+            sampler.Start();
             var app = new WinKit.App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             app.InitializeComponent(); // Load the exact compiled WinKit resources.
             // WinKit.App.OnStartup calls base first; throwing from Startup stops its remaining normal startup logic.

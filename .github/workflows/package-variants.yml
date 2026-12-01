@@ -37,3 +37,12 @@ jobs:
           name: WinKit-win-x64-framework-dependent
           path: dist/variants/*-framework-dependent.exe
           if-no-files-found: error
+      - name: Upload failed variant evidence
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: variant-failure-evidence
+          path: |
+            dist/variants/*-startup.json
+            dist/variants/*-smoke-*/
+          if-no-files-found: warn

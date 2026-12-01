@@ -4,7 +4,7 @@ param([string]$OutputDirectory = (Join-Path $PSScriptRoot ('artifacts/bounded-' 
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'This fixture requires Windows.' }
 . (Join-Path $PSScriptRoot 'Invoke-BoundedProcess.ps1')
-$root = [IO.Path]::GetFullPath($OutputDirectory)
+$root = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
 [void][IO.Directory]::CreateDirectory($root)
 $shell = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
 $script:checks = 0
