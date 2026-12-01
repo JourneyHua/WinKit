@@ -30,6 +30,8 @@ internal static class Program
             var cases = new (string Name, Func<Task> Run)[]
             {
                 ("null handshake fields are rejected as malformed messages", HandshakeNullFieldsAsync),
+                ("busy and successful-replacement restart notices keep their meaning", RestartNoticesAsync),
+                ("helper sweeps remove only idle owned images and reject links", () => HelperCleanupAsync(root)),
                 ("recovery paths are normalized, bounded and isolated", () => RecoveryPathsAsync(root)),
                 ("renamed handles retain exact path and file identity", () => RenameIdentityAsync(root)),
                 ("successful original-path replacement and complete cleanup", () => SuccessAsync(root, fixture)),
@@ -110,6 +112,57 @@ internal static class Program
             await writer.FlushAsync();
             await Assert.ThrowsAsync<InvalidDataException>(() => reader.ReadAsync(CancellationToken.None));
         }
+    }
+
+    private static async Task RestartNoticesAsync()
+    {
+        var busy = new AppUpdateInstallerNative.FileInUseException();
+        Assert.Equal("busy", AppUpdateInstaller.CodeFor(busy), "Instance occupancy has a typed busy code");
+        Assert.Equal("busy", AppUpdateInstaller.RestartCode(false, "busy"), "Restarting the old image preserves busy");
+        Assert.Equal("restart-failed", AppUpdateInstaller.RestartCode(true, "restart-failed"), "A new image retry preserves restart failure");
+        Assert.True(AppUpdateInstaller.TryReadRestartNotice([AppUpdateInstaller.ResultSwitch, "failed", "1.17.0", "busy"], out var busyNotice) &&
+            busyNotice is { Updated: false } && busyNotice.Message.Contains("退出", StringComparison.Ordinal), "Busy restart feedback tells the user to close the other instance.");
+        Assert.True(AppUpdateInstaller.TryReadRestartNotice([AppUpdateInstaller.ResultSwitch, "updated", "1.17.0", "restart-failed"], out var updatedNotice) &&
+            updatedNotice is { Updated: true } && updatedNotice.Message.Contains("已更新", StringComparison.Ordinal), "A replaced image remains updated when automatic reopening failed.");
+        Assert.True(!AppUpdateInstaller.TryReadRestartNotice([AppUpdateInstaller.ResultSwitch, "failed", "1.17.0", "restart-failed"], out _), "A failed replacement cannot claim a restart-only failure.");
+        using var server = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.None);
+        using var writer = new AnonymousPipeClientStream(PipeDirection.Out, server.ClientSafePipeHandle);
+        var capability = AppUpdateInstallerPipe.Secret();
+        using var reader = new AppUpdateInstallerPipe(server, capability);
+        using var sender = new AppUpdateInstallerPipe(writer, capability);
+        await sender.SendAsync(new() { Kind = "error", Code = "busy" }, CancellationToken.None);
+        await Assert.ThrowsAsync<AppUpdateInstallerNative.FileInUseException>(() => reader.ExpectAsync("ready", CancellationToken.None));
+    }
+
+    private static async Task HelperCleanupAsync(string root)
+    {
+        var directory = Path.Combine(root, "helper-cleanup");
+        Directory.CreateDirectory(directory);
+        string Helper() => Path.Combine(directory, "WinKit-update-" + Guid.NewGuid().ToString("N") + ".exe");
+        var idle = Helper(); var locked = Helper(); var linked = Helper();
+        var unknown = Path.Combine(directory, "WinKit-update-user.exe");
+        var source = Path.Combine(root, "helper-source.txt");
+        foreach (var path in new[] { idle, locked, unknown, source }) await File.WriteAllTextAsync(path, "isolated helper fixture");
+        NativeLinks.HardLink(linked, source);
+        using (var pin = AppUpdateInstallerNative.OpenReadPinned(locked))
+        {
+            AppUpdateInstaller.CleanupHelpers(directory);
+            Assert.True(!File.Exists(idle), "An idle generated helper is reclaimed.");
+            Assert.True(File.Exists(locked) && File.Exists(linked) && File.Exists(unknown), "Running/shared, hard-linked and unknown files remain untouched.");
+        }
+        AppUpdateInstaller.CleanupHelpers(directory);
+        Assert.True(!File.Exists(locked), "A released helper is reclaimed by the next sweep.");
+        var throughLink = Helper();
+        await File.WriteAllTextAsync(throughLink, "keep through junction");
+        var alias = Path.Combine(root, "helpers-junction");
+        NativeLinks.CreateJunction(alias, directory);
+        try
+        {
+            AppUpdateInstaller.CleanupHelpers(alias);
+            Assert.True(File.Exists(throughLink), "A cleanup path through a junction is rejected.");
+        }
+        finally { Directory.Delete(alias); }
+        Assert.Equal("isolated helper fixture", await File.ReadAllTextAsync(source), "Hard-link source bytes remain unchanged");
     }
 
     private static async Task RecoveryPathsAsync(string root)

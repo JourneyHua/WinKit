@@ -59,6 +59,7 @@ public sealed class AppUpdateService : IDisposable
         {
             AllowAutoRedirect = false,
             AutomaticDecompression = DecompressionMethods.None,
+            CheckCertificateRevocationList = true,
             UseCookies = false
         }) { Timeout = TimeSpan.FromSeconds(60) };
     }
@@ -75,6 +76,24 @@ public sealed class AppUpdateService : IDisposable
     {
         ThrowIfDisposed();
         return _preferences.IsAutomaticCheckDue(_utcNow());
+    }
+
+    public Task<bool> GetAutomaticChecksEnabledAsync(CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        return Task.Run(() => _preferences.AutomaticChecksEnabled, cancellationToken);
+    }
+
+    public Task SetAutomaticChecksEnabledAsync(bool value, CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        return Task.Run(() => _preferences.AutomaticChecksEnabled = value, cancellationToken);
+    }
+
+    public Task<bool> IsAutomaticCheckDueAsync(CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        return Task.Run(() => _preferences.IsAutomaticCheckDue(_utcNow()), cancellationToken);
     }
 
     /// <summary>自动检查限 24 小时一次；手动检查不受开关、节流限制。仅下载小型元数据，不下载 EXE。</summary>
@@ -99,7 +118,9 @@ public sealed class AppUpdateService : IDisposable
                 var normalized = AppUpdateVersion.Normalize(currentVersion);
                 if (_currentVersion is null || normalized > _currentVersion) _currentVersion = normalized;
             }
-            if (!manual && !_preferences.TryReserveAutomaticCheck(_utcNow())) return (false, null);
+            // 偏好文件锁最多重试约 1 秒，不能占用调用方（界面）线程。
+            if (!manual && !await Task.Run(() => _preferences.TryReserveAutomaticCheck(_utcNow()), token).ConfigureAwait(false))
+                return (false, null);
             var release = await LoadReleaseAsync(new Uri(ApiRoot + "latest"), null, token, currentVersion).ConfigureAwait(false);
             if (release is null || AppUpdateVersion.Normalize(release.Version) <= AppUpdateVersion.Normalize(currentVersion))
                 return (true, null);
@@ -164,6 +185,7 @@ public sealed class AppUpdateService : IDisposable
             AppUpdateStorage.EnsureRegularFileIfPresent(destination);
             if (await VerifyFileAsync(destination, release, token).ConfigureAwait(false))
             {
+                DeleteObsoleteDownloads(release.FileName, null);
                 progress?.Report(new AppUpdateProgress(release.Size, release.Size));
                 return new AppUpdateDownload(destination, release);
             }
@@ -177,13 +199,14 @@ public sealed class AppUpdateService : IDisposable
                              128 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan))
             {
                 var buffer = ArrayPool<byte>.Shared.Rent(128 * 1024);
+                using var idle = CancellationTokenSource.CreateLinkedTokenSource(token);
                 try
                 {
                     long received = 0;
                     long lastReport = Environment.TickCount64;
                     while (true)
                     {
-                        var read = await ReadWithIdleTimeoutAsync(input, buffer.AsMemory(), token).ConfigureAwait(false);
+                        var read = await ReadWithIdleTimeoutAsync(input, buffer.AsMemory(), idle, "下载更新", token).ConfigureAwait(false);
                         if (read == 0) break;
                         if (received > release.Size - read) throw new InvalidDataException("下载内容超出发布声明的大小。");
                         await output.WriteAsync(buffer.AsMemory(0, read), token).ConfigureAwait(false);
@@ -208,6 +231,7 @@ public sealed class AppUpdateService : IDisposable
             // 同一目录中完整校验后才替换缓存；旧缓存直到这一刻始终不受失败下载影响。
             File.Move(temporaryPath, destination, overwrite: true);
             temporaryPath = null;
+            DeleteObsoleteDownloads(release.FileName, null);
             progress?.Report(new AppUpdateProgress(release.Size, release.Size));
             return new AppUpdateDownload(destination, release);
         }
@@ -223,6 +247,82 @@ public sealed class AppUpdateService : IDisposable
             }
             finally { _downloadGate.Release(); }
         }
+    }
+
+    /// <summary>启动后清理下载目录：只保留比当前版本新的最新安装包；正在下载时跳过，下载成功后会再次清理。</summary>
+    public async Task CleanupDownloadsAsync(Version currentVersion, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(currentVersion);
+        ThrowIfDisposed();
+        if (!await _downloadGate.WaitAsync(0, cancellationToken).ConfigureAwait(false)) return;
+        try { await Task.Run(() => DeleteObsoleteDownloads(null, currentVersion), cancellationToken).ConfigureAwait(false); }
+        finally { _downloadGate.Release(); }
+    }
+
+    /// <summary>
+    /// 下载目录最多保留一个安装包：下载成功后保留 keepFileName，启动清理时保留比 currentVersion 新的最新版本。
+    /// 已安装或被取代的包、超过 1 小时的中断下载临时文件一并删除；只识别本类生成的文件名，仍被占用的文件留到下次。
+    /// </summary>
+    private void DeleteObsoleteDownloads(string? keepFileName, Version? currentVersion)
+    {
+        try
+        {
+            var directory = new DirectoryInfo(DownloadDirectory);
+            if (!directory.Exists) return;
+            AppUpdateStorage.EnsureNoReparsePoints(directory.FullName);
+            var staleBefore = _utcNow().UtcDateTime - TimeSpan.FromHours(1);
+            var packages = new List<(FileInfo File, Version Version)>();
+            foreach (var file in directory.EnumerateFiles())
+            {
+                if ((file.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                if (IsPartialFileName(file.Name)) { if (file.LastWriteTimeUtc < staleBefore) TryDeleteDownload(file); }
+                else if (TryParsePackageFileName(file.Name, out var version)) packages.Add((file, version));
+            }
+            Version? newest = null;
+            string? newestName = null;
+            if (keepFileName is null && currentVersion is not null)
+            {
+                var current = AppUpdateVersion.Normalize(currentVersion);
+                foreach (var package in packages)
+                    if (package.Version > current && (newest is null || package.Version > newest ||
+                        package.Version == newest && string.CompareOrdinal(package.File.Name, newestName) > 0))
+                    { newest = package.Version; newestName = package.File.Name; }
+            }
+            foreach (var package in packages)
+            {
+                var keep = keepFileName is not null
+                    ? string.Equals(package.File.Name, keepFileName, StringComparison.Ordinal)
+                    : string.Equals(package.File.Name, newestName, StringComparison.Ordinal);
+                if (!keep) TryDeleteDownload(package.File);
+            }
+        }
+        catch (IOException) { }
+        catch (InvalidDataException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private static bool IsPartialFileName(string name) =>
+        name.Length == 41 && name[0] == '.' && name.EndsWith(".partial", StringComparison.Ordinal)
+        && Guid.TryParseExact(name.AsSpan(1, 32), "N", out _);
+
+    /// <summary>只识别 BuildFileName 生成的正式版安装包名，版本已规范化为四段。</summary>
+    private static bool TryParsePackageFileName(string name, out Version version)
+    {
+        version = new Version(0, 0, 0, 0);
+        const string prefix = "WinKit-v", suffix = "-win-x64.exe";
+        if (name.Length <= prefix.Length + suffix.Length || !name.StartsWith(prefix, StringComparison.Ordinal)
+            || !name.EndsWith(suffix, StringComparison.Ordinal)) return false;
+        var text = name[prefix.Length..^suffix.Length];
+        if (!AppUpdateVersion.TryParse(text, out var parsed, out var prerelease) || prerelease) return false;
+        version = AppUpdateVersion.Normalize(parsed);
+        return true;
+    }
+
+    private static void TryDeleteDownload(FileInfo file)
+    {
+        try { file.Delete(); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     /// <summary>确认应用下载目录内的就绪缓存，每次重新读取全部内容，不信任上次的校验结果。</summary>
@@ -364,7 +464,15 @@ public sealed class AppUpdateService : IDisposable
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(api ? "application/vnd.github+json" : "application/octet-stream"));
             request.Headers.AcceptEncoding.Add(new StringWithQualityHeaderValue("identity"));
             if (api) request.Headers.Add("X-GitHub-Api-Version", "2022-11-28");
-            var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+            HttpResponseMessage response;
+            try { response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false); }
+            catch (HttpRequestException exception) when (exception.HttpRequestError == HttpRequestError.SecureConnectionError)
+            {
+                // 吊销检查服务器不可达和证书无效一样拒绝连接；给出可操作的原因，而不是英文握手错误。
+                throw new HttpRequestException(HttpRequestError.SecureConnectionError,
+                    "无法确认 GitHub 的 HTTPS 证书有效且未被吊销；请检查网络、代理和系统时间，确保能访问证书吊销检查服务器后重试。",
+                    exception);
+            }
             // 注入的 HttpClient 也不能暗中跳过每一跳的校验。
             if (response.RequestMessage?.RequestUri is Uri actual && !IsSameAbsoluteUri(actual, uri))
             {
@@ -404,11 +512,12 @@ public sealed class AppUpdateService : IDisposable
         await using var input = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
         using var output = new MemoryStream();
         var buffer = ArrayPool<byte>.Shared.Rent(16 * 1024);
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(token);
         try
         {
             while (true)
             {
-                var read = await ReadWithIdleTimeoutAsync(input, buffer.AsMemory(), token).ConfigureAwait(false);
+                var read = await ReadWithIdleTimeoutAsync(input, buffer.AsMemory(), idle, "检查更新", token).ConfigureAwait(false);
                 if (read == 0) break;
                 if (output.Length > maximumSize - read || expectedSize is not null && output.Length > expectedSize.Value - read)
                     throw new InvalidDataException("更新元数据超过声明大小或读取限制。");
@@ -421,15 +530,17 @@ public sealed class AppUpdateService : IDisposable
         finally { ArrayPool<byte>.Shared.Return(buffer); }
     }
 
-    private static async Task<int> ReadWithIdleTimeoutAsync(Stream input, Memory<byte> buffer, CancellationToken token)
+    /// <summary>每次读取重新计时空闲超时；idle 由调用方为整个响应创建一次并关联 token，stage 写入超时提示。</summary>
+    private static async Task<int> ReadWithIdleTimeoutAsync(Stream input, Memory<byte> buffer, CancellationTokenSource idle,
+        string stage, CancellationToken token)
     {
-        using var idle = CancellationTokenSource.CreateLinkedTokenSource(token);
         idle.CancelAfter(ReadIdleTimeout);
         try { return await input.ReadAsync(buffer, idle.Token).ConfigureAwait(false); }
         catch (OperationCanceledException exception) when (!token.IsCancellationRequested)
         {
-            throw new TimeoutException("更新下载连续 60 秒未收到数据，请重试。", exception);
+            throw new TimeoutException($"{stage}时连续 60 秒未收到数据，请重试。", exception);
         }
+        finally { idle.CancelAfter(Timeout.InfiniteTimeSpan); }
     }
 
     private static void RequireCompleteResponse(HttpResponseMessage response, long expectedSize)

@@ -21,7 +21,8 @@
                            Visibility="{Binding HasUpdate, Converter={StaticResource BoolToVis}}" />
             </WrapPanel>
             <TextBlock Text="下载格式：未压缩的 Windows x64 独立 EXE，内含 .NET 运行时，无需另装依赖。"
-                       Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,8" />
+                       Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,8"
+                       Visibility="{Binding HasUpdate, Converter={StaticResource BoolToVis}}" />
             <ScrollViewer MaxHeight="90" VerticalScrollBarVisibility="Auto" Margin="0,0,0,8"
                           Visibility="{Binding HasUpdate, Converter={StaticResource BoolToVis}}">
                 <TextBlock Text="{Binding ReleaseNotes}" TextWrapping="Wrap" Foreground="{DynamicResource Brush.Text}" />

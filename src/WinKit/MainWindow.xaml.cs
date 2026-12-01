@@ -181,6 +181,7 @@ public partial class MainWindow : Window
                 "关闭 WinKit", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
         {
             e.Cancel = true;
+            _vm.CancelUpdateRestart();
             _vm.ReviewPendingPathDrafts();
             return;
         }

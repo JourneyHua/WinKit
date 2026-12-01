@@ -15,6 +15,9 @@ public sealed class AppUpdateViewModel : ObservableObject, IDisposable
     private readonly Version _currentVersion;
     private readonly CancellationTokenSource _lifetime = new();
     private CancellationTokenSource? _operation;
+    private readonly SemaphoreSlim _preferenceWriteGate = new(1, 1);
+    private readonly Task _preferenceInitialization;
+    private long _preferenceChange;
     private AppUpdateRelease? _release;
     private AppUpdateDownload? _download;
     private bool _isPanelOpen;
@@ -32,6 +35,7 @@ public sealed class AppUpdateViewModel : ObservableObject, IDisposable
     private string _progressText = "";
     private bool _automaticStarted;
     private bool _automaticChecksEnabled = true;
+    private bool _savedAutomaticChecksEnabled = true;
 
     public AppUpdateViewModel(AppUpdateService service, Func<bool> isAppBusy,
         Func<bool> hasPendingDrafts,
@@ -39,7 +43,7 @@ public sealed class AppUpdateViewModel : ObservableObject, IDisposable
         Action closeAfterReady, Version? currentVersion = null, Action? reviewDrafts = null)
     {
         _service = service;
-        try { _automaticChecksEnabled = service.AutomaticChecksEnabled; } catch { /* 后台检查会安全跳过无法读取的偏好。 */ }
+        _preferenceInitialization = LoadAutomaticChecksEnabledAsync();
         _isAppBusy = isAppBusy;
         _hasPendingDrafts = hasPendingDrafts;
         _prepareRestart = prepareRestart;
@@ -89,7 +93,20 @@ public sealed class AppUpdateViewModel : ObservableObject, IDisposable
     }
 
     public bool IsRestartCommitted => _isRestartCommitted;
-    public void CancelPendingRestart() { if (IsPreparing) Cancel(); }
+    public void CancelPendingRestart()
+    {
+        if (IsPreparing || IsRestartCommitted) _operation?.Cancel();
+        ResetRestartCommit();
+    }
+
+    public void ResetRestartCommit()
+    {
+        if (!_isRestartCommitted) return;
+        _isRestartCommitted = false;
+        _restartFailed = true;
+        StatusText = "重启更新已停止，当前窗口保留，可再次重试。";
+        NotifyState();
+    }
     public void ShowRestartNotice(AppUpdateInstallNotice notice)
     {
         _hasOpenedPanel = true;
@@ -121,8 +138,10 @@ public sealed class AppUpdateViewModel : ObservableObject, IDisposable
         get => _automaticChecksEnabled;
         set
         {
-            try { _service.AutomaticChecksEnabled = value; _automaticChecksEnabled = value; OnPropertyChanged(); }
-            catch (Exception ex) { ErrorText = "无法保存更新偏好：" + ex.Message; IsPanelOpen = true; OnPropertyChanged(); } // 保存失败时让复选框回到实际值
+            if (_automaticChecksEnabled == value) return;
+            _automaticChecksEnabled = value;
+            OnPropertyChanged();
+            _ = SaveAutomaticChecksEnabledAsync(value, ++_preferenceChange);
         }
     }
     public string Title => _release is null ? "WinKit 更新" : $"WinKit {_release.VersionText} 可更新";
@@ -171,6 +190,13 @@ public sealed class AppUpdateViewModel : ObservableObject, IDisposable
         try
         {
             await Task.Delay(TimeSpan.FromSeconds(5), token);
+            try
+            {
+                await _service.CleanupDownloadsAsync(_currentVersion, token);
+                await AppUpdateInstaller.CleanupHelpersAsync(token);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+            catch { }
             while (!token.IsCancellationRequested)
             {
                 await CheckAsync(false);
@@ -185,7 +211,11 @@ public sealed class AppUpdateViewModel : ObservableObject, IDisposable
         if (_closed || IsWorking) return;
         if (!manual)
         {
-            try { if (IsPanelOpen || IsReady || !AutomaticChecksEnabled || !_service.IsAutomaticCheckDue()) return; }
+            try
+            {
+                await _preferenceInitialization;
+                if (IsPanelOpen || IsReady || !AutomaticChecksEnabled || !await _service.IsAutomaticCheckDueAsync(_lifetime.Token)) return;
+            }
             catch { return; }
         }
         else
@@ -195,6 +225,7 @@ public sealed class AppUpdateViewModel : ObservableObject, IDisposable
             ErrorText = "";
             StatusText = "正在获取发布与校验信息，不会下载 EXE…";
         }
+        if (_closed || IsWorking || (!manual && (IsPanelOpen || IsReady || !AutomaticChecksEnabled))) return;
         _showCheckOutcome = manual;
         _isChecking = true;
         _operation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
@@ -293,15 +324,14 @@ public sealed class AppUpdateViewModel : ObservableObject, IDisposable
         NotifyState();
         try
         {
-            if (!await _service.ValidateDownloadAsync(download, _operation.Token))
-            {
-                _download = null;
-                throw new IOException("下载文件已变化，请重新下载。");
-            }
+            // 安装器在固定句柄上重新校验下载包，避免同一进程重复读取整份文件且保留防替换保护。
             if (_isAppBusy()) throw new InvalidOperationException("请等待当前操作完成后再重启更新。");
-            if (await _prepareRestart(download, _operation.Token))
+            var token = _operation.Token;
+            if (await _prepareRestart(download, token))
             {
+                token.ThrowIfCancellationRequested();
                 _isRestartCommitted = true;
+                NotifyState();
                 _closeAfterReady();
             }
             else
@@ -316,11 +346,51 @@ public sealed class AppUpdateViewModel : ObservableObject, IDisposable
             if (!_closed)
             {
                 _restartFailed = true;
+                if (ex is InvalidDataException) _download = null;
                 ErrorText = "无法开始更新：" + ex.Message;
                 StatusText = IsReady ? "当前窗口保留，可以重试。" : "当前窗口保留，请重新下载。";
             }
         }
         finally { _isPreparing = false; EndOperation(); }
+    }
+
+    private async Task LoadAutomaticChecksEnabledAsync()
+    {
+        try
+        {
+            var enabled = await _service.GetAutomaticChecksEnabledAsync(_lifetime.Token);
+            if (_closed) return;
+            _savedAutomaticChecksEnabled = enabled;
+            if (_preferenceChange != 0) return;
+            _automaticChecksEnabled = enabled;
+            OnPropertyChanged(nameof(AutomaticChecksEnabled));
+        }
+        catch { /* 偏好不可用时，检查服务会安全跳过自动请求。 */ }
+    }
+
+    private async Task SaveAutomaticChecksEnabledAsync(bool value, long change)
+    {
+        try
+        {
+            await _preferenceInitialization;
+            await _preferenceWriteGate.WaitAsync(_lifetime.Token);
+            try
+            {
+                if (change != _preferenceChange) return;
+                await _service.SetAutomaticChecksEnabledAsync(value, _lifetime.Token);
+                _savedAutomaticChecksEnabled = value;
+            }
+            finally { _preferenceWriteGate.Release(); }
+        }
+        catch (OperationCanceledException) when (_closed) { }
+        catch (Exception exception)
+        {
+            if (_closed || change != _preferenceChange) return;
+            _automaticChecksEnabled = _savedAutomaticChecksEnabled;
+            OnPropertyChanged(nameof(AutomaticChecksEnabled));
+            ErrorText = "无法保存更新偏好：" + exception.Message;
+            IsPanelOpen = true;
+        }
     }
 
     private void EndOperation()
@@ -332,7 +402,7 @@ public sealed class AppUpdateViewModel : ObservableObject, IDisposable
 
     private void NotifyState()
     {
-        foreach (var property in new[] { nameof(AvailableRelease), nameof(HasUpdate), nameof(IsVisible), nameof(IsWorking), nameof(IsChecking), nameof(IsDownloading), nameof(IsPreparing), nameof(IsReady), nameof(CanDownload), nameof(CanCancel), nameof(Title), nameof(ReleaseNotes), nameof(ReleaseSummary), nameof(EntryText), nameof(ShowCheckAction), nameof(CanOpenDownloadFolder) }) OnPropertyChanged(property);
+        foreach (var property in new[] { nameof(AvailableRelease), nameof(HasUpdate), nameof(IsVisible), nameof(IsWorking), nameof(IsChecking), nameof(IsDownloading), nameof(IsPreparing), nameof(IsRestartCommitted), nameof(IsReady), nameof(CanDownload), nameof(CanCancel), nameof(Title), nameof(ReleaseNotes), nameof(ReleaseSummary), nameof(EntryText), nameof(ShowCheckAction), nameof(CanOpenDownloadFolder) }) OnPropertyChanged(property);
         NotifyHostStateChanged();
         EntryCommand.RaiseCanExecuteChanged(); CheckCommand.RaiseCanExecuteChanged(); DownloadCommand.RaiseCanExecuteChanged(); CancelCommand.RaiseCanExecuteChanged(); DismissCommand.RaiseCanExecuteChanged(); OpenDownloadFolderCommand.RaiseCanExecuteChanged();
     }

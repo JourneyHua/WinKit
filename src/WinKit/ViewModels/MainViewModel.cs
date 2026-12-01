@@ -411,7 +411,7 @@ public sealed class MainViewModel : ObservableObject
         DismissFeedbackCommand = new RelayCommand(() => FeedbackMessage = "");
         RestartExplorerCommand = new RelayCommand(() => _ = RestartExplorerAsync(), () => !IsGlobalBusy && IsNavigationEnabled && ShowRestartExplorer);
         ElevateCommand = new RelayCommand(Elevate, () => !IsGlobalBusy && IsNavigationEnabled);
-        CancelCloseCommand = new RelayCommand(() => IsClosePending = false);
+        CancelCloseCommand = new RelayCommand(CancelUpdateRestart);
         ToggleGroupCommand = new RelayCommand(p => ToggleGroup(p as NavGroup));
         ClearNavSearchCommand = new RelayCommand(() => NavSearchText = "", () => HasNavSearchText);
 
@@ -528,6 +528,7 @@ public sealed class MainViewModel : ObservableObject
             await session.AllowExitAsync(cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             _updateRestartSession = session;
+            _ = ObserveUpdateSessionAsync(session);
             return true;
         }
         catch
@@ -536,6 +537,32 @@ public sealed class MainViewModel : ObservableObject
             try { await session.DisposeAsync(); } catch { }
             throw;
         }
+    }
+
+    public void CancelUpdateRestart()
+    {
+        IsClosePending = false;
+        var session = _updateRestartSession;
+        _updateRestartSession = null;
+        Updater.CancelPendingRestart();
+        if (session is not null) _ = CancelUpdateSessionAsync(session);
+    }
+
+    private async Task ObserveUpdateSessionAsync(AppUpdateRestartSession session)
+    {
+        try { await session.WaitForHelperExitAsync(); }
+        catch { /* A disposed session is already detached by cancellation/close. */ }
+        if (!ReferenceEquals(_updateRestartSession, session)) return;
+        _updateRestartSession = null;
+        IsClosePending = false;
+        Updater.CancelPendingRestart();
+        await DisposeUpdateSessionAsync(session);
+    }
+
+    private static async Task CancelUpdateSessionAsync(AppUpdateRestartSession session)
+    {
+        try { await session.CancelAsync(); } catch { }
+        await DisposeUpdateSessionAsync(session);
     }
 
     public void OnWindowClosed()
@@ -548,7 +575,9 @@ public sealed class MainViewModel : ObservableObject
         Diagnostics.SnapshotUpdated -= OnDiagnosticsSnapshotUpdated;
         Diagnostics.Dispose();
         Updater.Dispose();
-        if (_updateRestartSession is not null) _ = DisposeUpdateSessionAsync(_updateRestartSession);
+        var session = _updateRestartSession;
+        _updateRestartSession = null;
+        if (session is not null) _ = DisposeUpdateSessionAsync(session);
     }
 
     private static async Task DisposeUpdateSessionAsync(AppUpdateRestartSession session)

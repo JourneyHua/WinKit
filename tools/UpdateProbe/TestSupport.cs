@@ -299,6 +299,7 @@ internal sealed class ChunkStream : Stream
     private readonly Action? _beforeSecondRead;
     private int _position;
     public int ReadCalls { get; private set; }
+    public HashSet<CancellationToken> ReadTokens { get; } = [];
     public bool Exhausted => _position == _bytes.Length;
 
     public ChunkStream(byte[] bytes, int chunkSize = 64 * 1024, int firstDelayMs = 0, Action? beforeSecondRead = null)
@@ -312,6 +313,7 @@ internal sealed class ChunkStream : Stream
     public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
     {
         ReadCalls++;
+        ReadTokens.Add(cancellationToken);
         if (ReadCalls == 2) _beforeSecondRead?.Invoke();
         cancellationToken.ThrowIfCancellationRequested();
         if (ReadCalls == 1 && _firstDelayMs > 0) await Task.Delay(_firstDelayMs, cancellationToken);

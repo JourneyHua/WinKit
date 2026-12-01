@@ -43,6 +43,9 @@ internal static class Program
                 ("failed or cancelled automatic attempts throttle and manual retry works", () => FailedAutomaticCheckAsync(root, fixture)),
                 ("caller cannot invent or modify a trusted download", () => TrustBoundaryAsync(root, fixture)),
                 ("valid EXE download and verified cache reuse", () => ValidDownloadAsync(root, fixture)),
+                ("startup keeps one newer package and only removes owned stale files", () => DownloadCleanupAsync(root, fixture)),
+                ("idle timeout feedback follows check or download stage", () => IdleTimeoutFeedbackAsync(root, fixture)),
+                ("certificate revocation failures explain the secure connection refusal", () => CertificateFeedbackAsync(root, fixture)),
                 ("streamed progress precedes EOF and atomic publication", () => StreamingAsync(root, fixture)),
                 ("cancelled stream removes partial file and can retry", () => CancellationAsync(root, fixture)),
                 ("failed stream preserves existing cache and can retry", () => InterruptedDownloadAsync(root, fixture)),
@@ -425,6 +428,68 @@ internal static class Program
         w.AssertNoIncompleteFiles();
     }
 
+    private static async Task DownloadCleanupAsync(string root, Fixture fixture)
+    {
+        using var w = new World(root, fixture);
+        var directory = w.Service.DownloadDirectory;
+        Directory.CreateDirectory(directory);
+        string Package(string version) => Path.Combine(directory, $"WinKit-v{version}-win-x64.exe");
+        var packages = new[] { "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.19.0+build" }.Select(Package).ToArray();
+        foreach (var path in packages) await File.WriteAllTextAsync(path, "isolated cache bytes");
+        var unknown = Path.Combine(directory, "WinKit-v01.19.0-win-x64.exe");
+        await File.WriteAllTextAsync(unknown, "unrecognized name");
+        var oldPartial = Path.Combine(directory, "." + Guid.NewGuid().ToString("N") + ".partial");
+        var newPartial = Path.Combine(directory, "." + Guid.NewGuid().ToString("N") + ".partial");
+        await File.WriteAllTextAsync(oldPartial, "old partial");
+        await File.WriteAllTextAsync(newPartial, "active recent partial");
+        File.SetLastWriteTimeUtc(oldPartial, w.Now.UtcDateTime.AddHours(-2));
+        File.SetLastWriteTimeUtc(newPartial, w.Now.UtcDateTime);
+        using (var locked = File.Open(packages[0], FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            await w.Service.CleanupDownloadsAsync(new Version(1, 17, 0));
+            Assert.True(File.Exists(packages[0]), "A locked obsolete package is left for a later sweep.");
+            Assert.Equal(1, packages.Skip(1).Count(File.Exists), "Only one latest newer SemVer package is retained");
+        }
+        await w.Service.CleanupDownloadsAsync(new Version(1, 17, 0));
+        Assert.True(!File.Exists(packages[0]) && !File.Exists(oldPartial), "Released obsolete package and stale partial are removed.");
+        Assert.True(File.Exists(unknown) && File.Exists(newPartial), "Unknown and recent files must survive cleanup.");
+        await w.Service.CleanupDownloadsAsync(new Version(2, 0, 0));
+        Assert.Equal(0, packages.Count(File.Exists), "A newly installed version clears all older packages");
+        var release = await w.CheckAsync();
+        await File.WriteAllTextAsync(packages[0], "obsolete cache");
+        var download = await w.Service.DownloadAsync(release);
+        Assert.True(!File.Exists(packages[0]) && File.Exists(download.FilePath), "A successful download keeps the ready package and sweeps obsolete ones.");
+    }
+
+    private static async Task IdleTimeoutFeedbackAsync(string root, Fixture fixture)
+    {
+        using (var w = new World(root, fixture))
+        {
+            w.Http.Route(Feed.Latest, () => FakeHttp.Stream(new ChunkStream(Encoding.UTF8.GetBytes(w.Feed.Release.ToJsonString()),
+                chunkSize: 1, beforeSecondRead: () => throw new OperationCanceledException("Injected idle read cancellation."))));
+            var failure = await Assert.ThrowsAsync<TimeoutException>(() => w.CheckAsync());
+            Assert.True(failure.Message.StartsWith("检查更新", StringComparison.Ordinal), "Release metadata timeout describes the check stage.");
+        }
+        using (var w = new World(root, fixture))
+        {
+            var release = await w.CheckAsync();
+            w.Http.Route(w.Feed.ExecutableUri, () => FakeHttp.Stream(new ChunkStream(fixture.Bytes,
+                beforeSecondRead: () => throw new OperationCanceledException("Injected idle read cancellation.")), release.Size));
+            var failure = await Assert.ThrowsAsync<TimeoutException>(() => w.Service.DownloadAsync(release));
+            Assert.True(failure.Message.StartsWith("下载更新", StringComparison.Ordinal), "EXE timeout describes the download stage.");
+            w.AssertNoIncompleteFiles();
+        }
+    }
+
+    private static async Task CertificateFeedbackAsync(string root, Fixture fixture)
+    {
+        using var w = new World(root, fixture);
+        w.Http.RouteAsync(Feed.Latest, (_, _) => throw new HttpRequestException(HttpRequestError.SecureConnectionError, "Injected TLS failure."));
+        var failure = await Assert.ThrowsAsync<HttpRequestException>(() => w.CheckAsync());
+        Assert.Equal(HttpRequestError.SecureConnectionError, failure.HttpRequestError, "TLS errors retain their secure-connection classification");
+        Assert.True(failure.Message.Contains("吊销检查服务器", StringComparison.Ordinal), "TLS refusal explains revocation-server reachability without disabling checks.");
+    }
+
     private static async Task StreamingAsync(string root, Fixture fixture)
     {
         using var w = new World(root, fixture);
@@ -451,6 +516,7 @@ internal static class Program
         Assert.Equal(release.Size, samples[^1].BytesReceived, "A completed download reports all bytes");
         Assert.Equal(100d, samples[^1].Percent, "A completed download reports 100 percent");
         Assert.True(stream.ReadCalls > 2, "The response must be consumed as multiple reads.");
+        Assert.Equal(1, stream.ReadTokens.Count, "All chunks and EOF reuse one linked idle cancellation source");
         Assert.True(await w.Service.ValidateDownloadAsync(download), "Streamed download must produce a valid cache.");
     }
 

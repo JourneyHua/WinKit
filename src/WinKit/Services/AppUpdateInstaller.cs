@@ -19,6 +19,37 @@ public sealed class AppUpdateInstaller
 
     public AppUpdateInstaller() { }
 
+    private static string HelperDirectory => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WinKit", "Updates", "Helpers");
+
+    public static Task CleanupHelpersAsync(CancellationToken cancellationToken = default) =>
+        Task.Run(() => CleanupHelpers(HelperDirectory), cancellationToken);
+
+    internal static bool IsGeneratedHelperName(string name) =>
+        name.StartsWith("WinKit-update-", StringComparison.Ordinal) && name.EndsWith(".exe", StringComparison.Ordinal) &&
+        Guid.TryParseExact(name["WinKit-update-".Length..^4], "N", out _);
+
+    internal static void CleanupHelpers(string directory)
+    {
+        try
+        {
+            if (!Directory.Exists(directory)) return;
+            directory = NormalizePath(directory);
+            foreach (var path in Directory.EnumerateFiles(directory, "WinKit-update-*.exe", SearchOption.TopDirectoryOnly))
+            {
+                if (!IsGeneratedHelperName(Path.GetFileName(path))) continue;
+                try
+                {
+                    using var directories = new DirectoryPins(path);
+                    using var helper = OpenForRename(path);
+                    DeletePinned(helper); // Ordinary deletion refuses running images and sharing locks.
+                }
+                catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or Win32Exception) { }
+            }
+        }
+        catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or Win32Exception) { }
+    }
+
     public static bool IsHelperInvocation(string[] args) => args.Contains(HelperSwitch, StringComparer.Ordinal);
 
     public static bool TryReadRestartNotice(string[] args, out AppUpdateInstallNotice? notice)
@@ -26,8 +57,8 @@ public sealed class AppUpdateInstaller
         notice = null;
         if (args.Length != 4 || args[0] != ResultSwitch || args[1] is not ("updated" or "failed") ||
             !AppUpdateVersion.TryParse(args[2], out _, out var prerelease) || prerelease ||
-            args[3] is not ("complete" or "replace-failed" or "restart-failed" or "verification-failed")) return false;
-        if ((args[1] == "updated") != (args[3] == "complete")) return false;
+            args[3] is not ("complete" or "replace-failed" or "restart-failed" or "verification-failed" or "busy")) return false;
+        if ((args[1] == "updated") != (args[3] is "complete" or "restart-failed")) return false;
         notice = new(args[1] == "updated", args[2], MessageForCode(args[3]));
         return true;
     }
@@ -67,8 +98,9 @@ public sealed class AppUpdateInstaller
             if (!await service.VerifyDownloadAsync(package, trusted, ct).ConfigureAwait(false))
                 throw new InvalidDataException("下载的更新文件校验失败，请重新下载。");
         EnsureNoOtherInstances(target, parent.Pid);
-        var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WinKit", "Updates", "Helpers");
-        Directory.CreateDirectory(directory);
+        var directory = HelperDirectory;
+        AppUpdateStorage.EnsureDirectory(directory);
+        await Task.Run(() => CleanupHelpers(directory), ct).ConfigureAwait(false);
         var helperPath = NormalizePath(Path.Combine(directory, "WinKit-update-" + Guid.NewGuid().ToString("N") + ".exe"));
         DirectoryPins? helperDirectories = null; FileStream? helperPin = null;
         NamedPipeServerStream? server = null; Process? child = null; AppUpdateInstallerPipe? channel = null;
@@ -115,10 +147,15 @@ public sealed class AppUpdateInstaller
     /// <summary>App must call this before WPF creates a window. All malformed internal invocations fail closed.</summary>
     public static async Task<int> RunHelperAsync(string[] args, CancellationToken cancellationToken = default)
     {
-        if (!OperatingSystem.IsWindows() || !AppUpdateInstallerArguments.TryParse(args, out var parsed) || parsed is null) return 2;
+        if (!OperatingSystem.IsWindows()) return 2;
         string? selfPath = null;
         try
         {
+            // The reserved helper directory/name identifies only this running copy, even if authentication never completes.
+            var processPath = NormalizePath(Environment.ProcessPath ?? "");
+            if (IsGeneratedHelperName(Path.GetFileName(processPath)) && SamePath(Path.GetDirectoryName(processPath)!, HelperDirectory))
+                selfPath = processPath;
+            if (!AppUpdateInstallerArguments.TryParse(args, out var parsed) || parsed is null) return 2;
             using var parent = new ProcessIdentity(parsed.ParentPid, parsed.ParentStartedUtcTicks);
             using var self = new ProcessIdentity(Environment.ProcessId);
             if (SamePath(self.Path, parent.Path) && parsed.Role == "coordinator") return 2;
@@ -135,7 +172,6 @@ public sealed class AppUpdateInstaller
             var request = await channel.ExpectAsync("prepare", connectionTimeout.Token).ConfigureAwait(false);
             if (parsed.Role == "coordinator" ? !SamePath(NormalizePath(request.Target), parent.Path) :
                 !SamePath(self.Path, parent.Path) || SamePath(NormalizePath(request.Target), self.Path)) return 2;
-            selfPath = self.Path; // only an authenticated generated helper is eligible for self-cleanup
             using var preparation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             preparation.CancelAfter(PreparationTimeout);
             try
@@ -180,6 +216,7 @@ public sealed class AppUpdateInstaller
         Process? workerProcess = null;
         ProcessIdentity? workerIdentity = null;
         var commitAccepted = false;
+        var replacementCompleted = false;
         var transactionId = "";
         string[] recoveryPaths = [];
         var recoveryConfirmed = false;
@@ -235,13 +272,15 @@ public sealed class AppUpdateInstaller
                 var result = await worker.ExpectAsync("result", completion.Token).ConfigureAwait(false);
                 recoveryPaths = ValidateRecoveryPaths(result, original.Path, transactionId);
                 recoveryConfirmed = true;
-                if (result.Code != "complete") throw new IOException("更新执行器未能完成替换。");
+                if (result.Code != "complete")
+                    throw result.Code == "busy" ? new FileInUseException() : new IOException("更新执行器未能完成替换。");
             }
             else
             {
                 await transaction!.ApplyAsync(0, lifetime).ConfigureAwait(false);
                 transaction.Dispose(); recoveryPaths = transaction.RecoveryPaths; recoveryConfirmed = true; transaction = null;
             }
+            replacementCompleted = true;
             if (workerIdentity is not null)
             {
                 using var exited = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -278,11 +317,11 @@ public sealed class AppUpdateInstaller
                 {
                     using var recovery = new CancellationTokenSource(TimeSpan.FromSeconds(20));
                     if (await TryRestartKnownOriginalAsync(original.Path, trusted.VersionText, args.OriginalHash,
-                        trusted.Sha256, CodeFor(failure), recovery.Token).ConfigureAwait(false)) return 1;
+                        trusted.Sha256, replacementCompleted ? "restart-failed" : CodeFor(failure), recovery.Token).ConfigureAwait(false)) return 1;
                 }
                 catch { } // only the original-token coordinator may show the final emergency message
             }
-            ShowUpdateFailure(original.Path, recoveryPaths, recoveryConfirmed);
+            ShowUpdateFailure(original.Path, recoveryPaths, recoveryConfirmed, replacementCompleted);
             return 1;
         }
         finally
@@ -322,7 +361,7 @@ public sealed class AppUpdateInstaller
         if (!string.Equals(actual, oldHash, StringComparison.OrdinalIgnoreCase) &&
             !string.Equals(actual, newHash, StringComparison.OrdinalIgnoreCase)) return false;
         var updated = string.Equals(actual, newHash, StringComparison.OrdinalIgnoreCase);
-        await RestartOriginalAsync(target, version, updated, updated ? "complete" : code, actual, ct).ConfigureAwait(false);
+        await RestartOriginalAsync(target, version, updated, updated && code != "restart-failed" ? "complete" : code, actual, ct).ConfigureAwait(false);
         return true;
     }
 
@@ -348,13 +387,13 @@ public sealed class AppUpdateInstaller
         await upstream.SendAsync(new() { Kind = "committed" }, decision.Token).ConfigureAwait(false);
         var apply = await upstream.ReadAsync(decision.Token).ConfigureAwait(false);
         if (apply?.Kind != "apply" || !original.HasExited || coordinator.HasExited) return 3;
-        var success = false;
-        try { await transaction.ApplyAsync(coordinator.Pid, decision.Token).ConfigureAwait(false); success = true; }
-        catch { }
+        var code = "complete";
+        try { await transaction.ApplyAsync(coordinator.Pid, decision.Token).ConfigureAwait(false); }
+        catch (Exception failure) { code = CodeFor(failure); }
         transaction.Dispose();
-        await upstream.SendAsync(new() { Kind = "result", Code = success ? "complete" : "replace-failed",
+        await upstream.SendAsync(new() { Kind = "result", Code = code,
             TransactionId = transaction.TransactionId, RecoveryPaths = transaction.RecoveryPaths }, lifetime).ConfigureAwait(false);
-        return success ? 0 : 1; // applier never starts a GUI, even when UAC used another administrator account
+        return code == "complete" ? 0 : 1; // applier never starts a GUI, even when UAC used another administrator account
     }
 
     private static async Task<bool> WaitForOriginalExitAsync(ProcessIdentity original, AppUpdateInstallerPipe upstream, CancellationToken ct)
@@ -415,7 +454,7 @@ public sealed class AppUpdateInstaller
             throw new InvalidDataException("原路径已被其它文件占用，更新助手拒绝启动未知程序。");
         var start = new ProcessStartInfo(target) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(target)! };
         foreach (var value in new[] { ResultSwitch, updated ? "updated" : "failed", version,
-            updated ? "complete" : code is "verification-failed" ? code : "replace-failed" }) start.ArgumentList.Add(value);
+            RestartCode(updated, code) }) start.ArgumentList.Add(value);
         // This process inherited the original token, so its direct child has exactly the original identity/elevation.
         using var child = Process.Start(start) ?? throw new IOException("更新已结束，但无法重新启动 WinKit。");
     }
@@ -427,12 +466,17 @@ public sealed class AppUpdateInstaller
         "cancelled" => "更新已取消，当前窗口和原程序均已保留。",
         "permission" => "无法在原路径更新程序；请检查该目录的写入权限后重试。",
         "verification-failed" => "更新文件校验失败，原程序已保留；请重新下载后重试。",
-        "restart-failed" => "更新事务已结束，但未能自动重启；请重新打开原路径的 WinKit。",
+        "restart-failed" => "WinKit 已更新，但未能自动重新打开；请手动启动原路径的 WinKit。",
         _ => "更新未能完成，原程序已保留；请检查文件占用与目录权限后重试。"
     };
 
-    private static string CodeFor(Exception ex) => ex switch
+    internal static string RestartCode(bool updated, string code) => updated
+        ? code == "restart-failed" ? code : "complete"
+        : code is "verification-failed" or "busy" ? code : "replace-failed";
+
+    internal static string CodeFor(Exception ex) => ex switch
     {
+        FileInUseException => "busy",
         OperationCanceledException => "cancelled",
         UnauthorizedAccessException => "permission",
         InvalidDataException => "verification-failed",
@@ -442,9 +486,13 @@ public sealed class AppUpdateInstaller
     private static void TryDeleteOwnHelper(string path)
     {
         // Only our own generated helper name may be cleaned. A hand-written CLI can never turn this into arbitrary deletion.
-        if (!Path.GetFileName(path).StartsWith("WinKit-update-", StringComparison.Ordinal) ||
-            !Guid.TryParseExact(Path.GetFileNameWithoutExtension(path)["WinKit-update-".Length..], "N", out _)) return;
-        AppUpdateInstallerNative.MarkOwnImageForDeletion(path);
+        if (!IsGeneratedHelperName(Path.GetFileName(path)) || !SamePath(Path.GetDirectoryName(path)!, HelperDirectory)) return;
+        try
+        {
+            using var directories = new DirectoryPins(path);
+            AppUpdateInstallerNative.MarkOwnImageForDeletion(path);
+        }
+        catch { /* A later startup/preparation can remove an idle copy that cannot delete itself. */ }
     }
 }
 
@@ -464,6 +512,8 @@ public sealed class AppUpdateRestartSession : IAsyncDisposable
     internal AppUpdateRestartSession(AppUpdateInstallerPipe channel, Process helper, FileStream helperImage,
         AppUpdateInstallerNative.DirectoryPins helperDirectories, string helperPath)
     { _channel = channel; _helper = helper; _helperImage = helperImage; _helperDirectories = helperDirectories; _helperPath = helperPath; }
+
+    public Task WaitForHelperExitAsync(CancellationToken cancellationToken = default) => _helper.WaitForExitAsync(cancellationToken);
 
     public async Task AllowExitAsync(CancellationToken cancellationToken = default)
     {

@@ -90,8 +90,30 @@ internal static class BusyUxFixture
             {
                 vm.RequestCloseWhenIdle();
                 check(vm.IsClosePending && closed == 0, "Busy close is deferred without interrupting the task");
-                vm.CancelCloseCommand.Execute(null);
-                check(!vm.IsClosePending && closed == 0, "User can cancel deferred close while a task is still busy");
+                var committed = typeof(AppUpdateViewModel).GetField("_isRestartCommitted", HiddenInstance)!;
+                var operation = typeof(AppUpdateViewModel).GetField("_operation", HiddenInstance)!;
+                using var restartOperation = new CancellationTokenSource();
+                committed.SetValue(vm.Updater, true);
+                operation.SetValue(vm.Updater, restartOperation);
+                var commitNotifications = 0;
+                void OnUpdateChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+                {
+                    if (args.PropertyName == nameof(AppUpdateViewModel.IsRestartCommitted)) commitNotifications++;
+                }
+                vm.Updater.PropertyChanged += OnUpdateChanged;
+                try
+                {
+                    vm.CancelCloseCommand.Execute(null);
+                    check(!vm.IsClosePending && closed == 0, "User can cancel deferred close while a task is still busy");
+                    check(!vm.Updater.IsRestartCommitted && restartOperation.IsCancellationRequested, "Cancelling deferred close cancels a committed update and permits a fresh retry");
+                    check(commitNotifications > 0, "Cancelling committed update notifies the window restart state binding");
+                }
+                finally
+                {
+                    vm.Updater.PropertyChanged -= OnUpdateChanged;
+                    operation.SetValue(vm.Updater, null);
+                    committed.SetValue(vm.Updater, false);
+                }
             }
             finally { vm.CloseRequested -= OnClose; }
         }

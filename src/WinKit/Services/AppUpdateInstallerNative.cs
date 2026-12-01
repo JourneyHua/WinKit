@@ -77,11 +77,13 @@ internal static class AppUpdateInstallerNative
         while (!process.HasExited) await Task.Delay(100, ct).ConfigureAwait(false);
     }
 
-    internal static void ShowUpdateFailure(string target, IReadOnlyList<string> protectionPaths, bool confirmedPaths)
+    internal static void ShowUpdateFailure(string target, IReadOnlyList<string> protectionPaths, bool confirmedPaths, bool updated = false)
     {
-        var text = new StringBuilder("WinKit 更新未能完成，且无法安全地恢复原窗口。\n\n");
+        var text = new StringBuilder(updated
+            ? "WinKit 已更新，但未能自动重新打开。请手动启动原路径的 WinKit。\n\n"
+            : "WinKit 更新未能完成，且无法安全地恢复原窗口。\n\n");
         text.Append("原程序路径：\n").Append(target).Append("\n\n");
-        if (protectionPaths.Count != 0)
+        if (!updated && protectionPaths.Count != 0)
         {
             text.Append(confirmedPaths ? "本次更新保留的原文件保护副本：\n" : "请在以下本次事务位置查找原文件保护副本（助手状态未能确认）：\n");
             foreach (var path in protectionPaths) text.Append(path).Append('\n');
@@ -90,7 +92,8 @@ internal static class AppUpdateInstallerNative
         text.Append("检查目录：\n").Append(System.IO.Path.GetDirectoryName(target))
             .Append("\n\n请等待仍在运行的更新助手结束，再检查原路径。未执行路径中不明的文件，也未终止其它进程。")
             .Append("\n按 Ctrl+C 可复制本窗口的完整文字及路径。");
-        _ = MessageBox(IntPtr.Zero, text.ToString(), "WinKit 更新未完成", 0x10 | 0x10000 | 0x40000);
+        _ = MessageBox(IntPtr.Zero, text.ToString(), updated ? "WinKit 已更新，请手动启动" : "WinKit 更新未完成",
+            (updated ? 0x30u : 0x10u) | 0x10000 | 0x40000);
     }
 
     internal readonly record struct FileIdentity(uint Volume, ulong Index, long Length);
@@ -305,6 +308,8 @@ internal static class AppUpdateInstallerNative
         }
     }
 
+    internal sealed class FileInUseException() : IOException("另一个 WinKit 窗口、维护任务或其它程序仍在使用原文件；请先正常退出它，再重试更新。");
+
     internal static void EnsureNoOtherInstances(string target, int parentPid, int coordinatorPid = 0)
     {
         var result = RmStartSession(out var session, 0, new StringBuilder(33));
@@ -327,7 +332,7 @@ internal static class AppUpdateInstallerNative
                     var pid = entries[i].Process.Pid;
                     // Our own read-only validation handles are not independent application instances.
                     if (pid != parentPid && pid != Environment.ProcessId && pid != coordinatorPid)
-                        throw new IOException("另一个 WinKit 窗口、维护任务或其它程序仍在使用原文件；请先正常退出它，再重试更新。");
+                        throw new FileInUseException();
                 }
             }
         }
