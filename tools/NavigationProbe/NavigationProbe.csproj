@@ -21,6 +21,6 @@
     <Compile Include="..\..\src\WinKit\Services\NavPaneService.cs" Link="Services\NavPaneService.cs" />
     <Compile Include="..\..\src\WinKit\ViewModels\NavPaneViewModel.cs" Link="ViewModels\NavPaneViewModel.cs" />
     <Compile Include="..\..\src\WinKit\ViewModels\TaskbarViewModel.cs" Link="ViewModels\TaskbarViewModel.cs" />
-    <Compile Include="..\..\src\WinKit\ViewModels\ContextMenuViewModel.cs" Link="ViewModels\ContextMenuViewModel.cs" />
+    <!-- ContextMenuViewModel and MenuEntry stay together in the supplied WinKit assembly. -->
   </ItemGroup>
 </Project>

@@ -18,13 +18,18 @@ internal static partial class Program
                 return 0;
             case "--pipe-parent":
                 var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false };
-                start.ArgumentList.Add(Assembly.GetExecutingAssembly().Location); start.ArgumentList.Add("--pipe-descendant");
+                foreach (var argument in ProbeChildArguments("--pipe-descendant")) start.ArgumentList.Add(argument);
                 using (var child = Process.Start(start)!) Console.WriteLine(child.Id);
                 return 0;
             case "--pipe-descendant": Thread.Sleep(8000); return 0;
             default: return 2;
         }
     }
+
+    private static string[] ProbeChildArguments(params string[] arguments)
+        => string.Equals(Path.GetFileNameWithoutExtension(Environment.ProcessPath), "dotnet", StringComparison.OrdinalIgnoreCase)
+            ? [Assembly.GetExecutingAssembly().Location, .. arguments]
+            : arguments;
 
     private static InstalledSoftwareSnapshotCache EmptySnapshot()
         => new(() => [], () => [], () => new Dictionary<string, string>());
@@ -109,16 +114,31 @@ internal static partial class Program
 
     private static async Task CheckProcessBudgetAsync()
     {
-        var assembly = Assembly.GetExecutingAssembly().Location; var host = Environment.ProcessPath!;
+        var host = Environment.ProcessPath ?? throw new InvalidOperationException("Probe executable path is unavailable.");
         var values = new[] { "space value", "quote" + (char)34 + "inside", "&|;%!$()", "中文参数", "tail" + (char)92 };
-        var echo = await AppManagerService.RunProcessAsync(host, new[] { assembly, "--echo" }.Concat(values).ToArray(), TimeSpan.FromSeconds(5));
-        Check("structured runner preserves all special-character arguments", echo.ExitCode == 0 && JsonSerializer.Deserialize<string[]>(echo.StdOut)!.SequenceEqual(values));
+        Console.WriteLine($"Process fixture host: {JsonSerializer.Serialize(host)}; assembly: {JsonSerializer.Serialize(Assembly.GetExecutingAssembly().Location)}.");
+        string Details(string[] arguments, (int ExitCode, string StdOut, string? StdErr) result, TimeSpan elapsed)
+            => JsonSerializer.Serialize(new { Host = host, Arguments = arguments, result.ExitCode, ElapsedMs = elapsed.TotalMilliseconds,
+                StdOutLength = result.StdOut.Length, StdOut = result.StdOut[..Math.Min(result.StdOut.Length, 512)],
+                StdErrLength = result.StdErr?.Length, StdErr = result.StdErr is { } error ? error[..Math.Min(error.Length, 512)] : null });
+
         var clock = Stopwatch.StartNew();
-        var flooded = await AppManagerService.RunProcessAsync(host, new[] { assembly, "--flood" }, TimeSpan.FromSeconds(4));
-        Check("both output streams are capped and excess output fails", flooded.ExitCode == -1 && flooded.StdOut.Length <= AppManagerService.ProcessOutputLimit && flooded.StdErr!.Contains("上限") && clock.Elapsed < TimeSpan.FromSeconds(5));
-        clock.Restart(); var inherited = await AppManagerService.RunProcessAsync(host, new[] { assembly, "--pipe-parent" }, TimeSpan.FromMilliseconds(1200));
-        try { Check("exited parent with inherited pipe obeys total timeout", inherited.ExitCode == -1 && clock.Elapsed < TimeSpan.FromSeconds(3)); }
-        finally { if (int.TryParse(inherited.StdOut.Trim(), out var pid)) { try { using var child = Process.GetProcessById(pid); child.Kill(true); } catch (ArgumentException) { } } }
+        var arguments = ProbeChildArguments(["--echo", .. values]);
+        var echo = await AppManagerService.RunProcessAsync(host, arguments, TimeSpan.FromSeconds(5));
+        string[]? actual = null; string? parseError = null;
+        try { actual = JsonSerializer.Deserialize<string[]>(echo.StdOut); }
+        catch (JsonException error) { parseError = error.Message; }
+        Check($"structured runner preserves all special-character arguments; expected={JsonSerializer.Serialize(values)}; parseError={JsonSerializer.Serialize(parseError)}; {Details(arguments, echo, clock.Elapsed)}",
+            echo.ExitCode == 0 && actual is not null && actual.SequenceEqual(values));
+        clock.Restart(); arguments = ProbeChildArguments("--flood");
+        var flooded = await AppManagerService.RunProcessAsync(host, arguments, TimeSpan.FromSeconds(4));
+        Check($"both output streams are capped and excess output fails; limit={AppManagerService.ProcessOutputLimit}; {Details(arguments, flooded, clock.Elapsed)}",
+            flooded.ExitCode == -1 && flooded.StdOut.Length <= AppManagerService.ProcessOutputLimit && flooded.StdErr?.Contains("上限") == true && clock.Elapsed < TimeSpan.FromSeconds(5));
+        clock.Restart(); arguments = ProbeChildArguments("--pipe-parent");
+        var inherited = await AppManagerService.RunProcessAsync(host, arguments, TimeSpan.FromMilliseconds(1200));
+        try { Check($"exited parent with inherited pipe obeys total timeout; {Details(arguments, inherited, clock.Elapsed)}",
+            inherited.ExitCode == -1 && int.TryParse(inherited.StdOut.Trim(), out _) && inherited.StdErr?.Contains("超时") == true && clock.Elapsed < TimeSpan.FromSeconds(3)); }
+        finally { if (int.TryParse(inherited.StdOut.Trim(), out var pid)) { try { using var child = Process.GetProcessById(pid); child.Kill(true); child.WaitForExit(2000); } catch (ArgumentException) { } } }
         Console.WriteLine($"PASS: process output and inherited-pipe budget fixtures ({clock.ElapsedMilliseconds} ms inherited case).");
     }
 

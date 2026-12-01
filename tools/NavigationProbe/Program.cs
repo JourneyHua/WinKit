@@ -106,6 +106,9 @@ internal static class Program
 
     private static void CheckContextCache(ChangeJournal journal)
     {
+        Check(typeof(ContextMenuViewModel).Assembly == typeof(MenuEntry).Assembly
+              && typeof(MenuEntry).Assembly == typeof(ChangeJournal).Assembly,
+            "Context-menu fixtures must exercise the matching ViewModel and internal model from the supplied application assembly.");
         using var vm = new ContextMenuViewModel(journal, _ => { });
         vm.OnDeactivated();
         vm.Refresh();
