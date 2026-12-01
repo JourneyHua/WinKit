@@ -60,8 +60,10 @@ public sealed class RuntimeCheckService
         => _refreshSnapshotOnRead = true;
 
     public RuntimeCheckService(InstalledSoftwareSnapshotCache snapshot) : this(snapshot, null) { }
+    // DISM 的重定向输出使用 OEM 代码页（同 SystemCleanService 的 DISM 调用）；winget 输出 UTF-8。
     internal RuntimeCheckService(InstalledSoftwareSnapshotCache snapshot, PackageCommandRunner? run)
-    { _snapshot = snapshot; _run = run ?? ((exe, args, timeout) => AppManagerService.RunProcessAsync(exe, args, timeout)); }
+    { _snapshot = snapshot; _run = run ?? ((exe, args, timeout) => AppManagerService.RunProcessAsync(exe, args, timeout,
+        exe.Equals("dism.exe", StringComparison.OrdinalIgnoreCase) ? AppManagerService.GetOemEncoding() : null)); }
 
     public List<RuntimeComponentItem> CheckAll()
     {
@@ -160,7 +162,7 @@ public sealed class RuntimeCheckService
             u.Name.Contains("Visual C++", StringComparison.OrdinalIgnoreCase)
             && u.Name.Contains(year, StringComparison.OrdinalIgnoreCase)
             && (arch == "x64"
-                ? u.Name.Contains("x64", StringComparison.OrdinalIgnoreCase) || u.Name.Contains("64", StringComparison.OrdinalIgnoreCase)
+                ? u.Name.Contains("x64", StringComparison.OrdinalIgnoreCase) || u.Name.Contains("64-bit", StringComparison.OrdinalIgnoreCase)
                 : u.Name.Contains("x86", StringComparison.OrdinalIgnoreCase) || (!u.Name.Contains("x64", StringComparison.OrdinalIgnoreCase) && !u.Name.Contains("64-bit", StringComparison.OrdinalIgnoreCase))));
 
         list.Add(new RuntimeComponentItem
@@ -451,7 +453,7 @@ public sealed class RuntimeCheckService
 
             return code == 0
                 ? (true, "已成功启用 .NET Framework 3.5")
-                : (false, $"启用失败（错误码 {code}）：{err ?? output}");
+                : (false, $"启用失败（错误码 {code}）：{(string.IsNullOrWhiteSpace(err) ? output : err).Trim()}");
         }
 
         progress?.Invoke($"正在通过 winget 安装「{item.Name}」…");

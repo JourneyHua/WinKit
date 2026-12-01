@@ -28,7 +28,7 @@ public sealed class ToolManagementService
             return new(target, _catalog.Select(d => new DetectedTool(d, ToolPresence.Unknown, "", "", "", target.Message)).ToArray(), new ReadOnlyDictionary<string, string>(new Dictionary<string, string>()), DateTimeOffset.Now, target.Message);
         IReadOnlyList<RegisteredToolPath> registered;
         try { registered = await Task.Run(() => _paths.Load().Where(p => p.TargetId == target.Id).ToArray(), ct).ConfigureAwait(false); }
-        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException or ArgumentException)
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException or ArgumentException or InvalidDataException)
         { return new(target, _catalog.Select(d => new DetectedTool(d, ToolPresence.Unknown, "", "", "", "路径登记不可读；为避免误报已中止检测")).ToArray(), new Dictionary<string, string>(), DateTimeOffset.Now, "路径登记不可读；未覆盖原文件。"); }
         var probe = await _runner.RunAsync(EnvironmentTransport.Script(target, BuildPathProbe(target.Platform, registered), TimeSpan.FromSeconds(12)), ct).ConfigureAwait(false);
         var complete = probe.Success && IsCompletePathProbe(probe.StandardOutput, target.Platform);
@@ -67,7 +67,7 @@ public sealed class ToolManagementService
         if (platform == EnvironmentPlatform.Windows)
         {
             var data = Convert.ToBase64String(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(_catalog.Select(d => new { d.Id, d.Commands, Known = registered.Where(r => r.ToolId == d.Id).SelectMany(r => d.Id == "venv" ? VenvConfigs(r.Path) : new[] { r.Path }).Concat(d.KnownPaths ?? []).ToArray() }))));
-            return "$ErrorActionPreference='Stop';[Console]::OutputEncoding=[Text.Encoding]::UTF8;$items=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + data + "'))|ConvertFrom-Json;$r=@();foreach($d in $items){$p=$null;foreach($c in $d.Commands){$cmd=Get-Command -Name $c -CommandType Application,ExternalScript -ErrorAction SilentlyContinue|Select-Object -First 1;if($cmd -and $cmd.Source -notlike '*WindowsApps*'){$p=$cmd.Source;break}};if(!$p){foreach($k in $d.Known){$k=[Environment]::ExpandEnvironmentVariables($k);if([IO.File]::Exists($k)){$p=$k;break}}};if($p){$r+=@{Id=$d.Id;Path=$p}}};ConvertTo-Json -InputObject @($r) -Compress";
+            return "$ErrorActionPreference='Stop';[Console]::OutputEncoding=[Text.Encoding]::UTF8;$items=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + data + "'))|ConvertFrom-Json;$r=@();foreach($d in $items){$p=$null;foreach($c in $d.Commands){$all=@(Get-Command -Name $c -CommandType Application,ExternalScript -ErrorAction SilentlyContinue);$cmd=@($all|Where-Object{$_.CommandType -eq 'Application' -and $_.Extension})+@($all|Where-Object{$_.CommandType -ne 'Application' -or !$_.Extension})|Select-Object -First 1;if($cmd -and $cmd.Source -notlike '*WindowsApps*'){$p=$cmd.Source;break}};if(!$p){foreach($k in $d.Known){$k=[Environment]::ExpandEnvironmentVariables($k);if([IO.File]::Exists($k)){$p=$k;break}}};if($p){$r+=@{Id=$d.Id;Path=$p}}};ConvertTo-Json -InputObject @($r) -Compress";
         }
         var script = new StringBuilder("set +e; ");
         foreach (var d in _catalog)
@@ -197,7 +197,11 @@ public sealed class ToolManagementService
         }
     }
     private static bool IsAbsoluteToolRoot(string value, EnvironmentPlatform platform) => value.Length > 1 && !value.Any(char.IsControl) && (platform == EnvironmentPlatform.Posix ? value.StartsWith('/') : value.Length > 3 && char.IsLetter(value[0]) && value[1] == ':' && value[2] is '\\' or '/');
-    private static string CleanVersion(string text) => string.Join(" | ", text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Take(3)).Replace("\u001b", "")[..Math.Min(string.Join(" | ", text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Take(3)).Replace("\u001b", "").Length, 240)];
+    private static string CleanVersion(string text)
+    {
+        var cleaned = string.Join(" | ", text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Take(3)).Replace("\u001b", "");
+        return cleaned[..Math.Min(cleaned.Length, 240)];
+    }
     public static bool IsValidVersion(string version) => version.Length == 0 || version.Length <= 80 && Regex.IsMatch(version, @"\A[a-zA-Z0-9][a-zA-Z0-9._+-]*\z");
 
     public ToolManagementPlan CreatePlan(ToolInventory inventory, DetectedTool tool, ToolAction action, string version = "", ToolScope scope = ToolScope.User, string? preferredManager = null)
@@ -231,7 +235,10 @@ public sealed class ToolManagementService
                 if (action == ToolAction.Uninstall) args.AddRange(["tool", "uninstall", "--", definition.UvPackage]);
                 else args.AddRange(["tool", "install", "--upgrade", "--python", "python3.12", "--with", "pip", "--", definition.UvPackage + (version.Length > 0 ? "==" + version : "")]); break;
             case "code" when definition.ExtensionId.Length > 0:
-                args.AddRange([action == ToolAction.Uninstall ? "--uninstall-extension" : "--install-extension", definition.ExtensionId + (action == ToolAction.Uninstall || version.Length == 0 ? "" : "@" + version)]); break;
+                args.AddRange([action == ToolAction.Uninstall ? "--uninstall-extension" : "--install-extension", definition.ExtensionId + (action == ToolAction.Uninstall || version.Length == 0 ? "" : "@" + version)]);
+                // Without --force, --install-extension only reports "already installed" and exits 0 for an installed extension.
+                if (action == ToolAction.Update) args.Add("--force");
+                break;
             case "winget" when definition.WingetId.Length > 0 && inventory.Target.Platform == EnvironmentPlatform.Windows:
                 if (action == ToolAction.Uninstall && version.Length > 0) throw new InvalidOperationException("WinGet 此入口不支持可靠的按版本卸载；请清空版本并确认具体产品。");
                 args.AddRange([action == ToolAction.Install ? "install" : action == ToolAction.Update ? "upgrade" : "uninstall", "--id", definition.WingetId, "--exact", "--disable-interactivity"]);

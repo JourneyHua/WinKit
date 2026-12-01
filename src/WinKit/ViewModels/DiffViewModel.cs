@@ -1,5 +1,4 @@
 using System.Collections.ObjectModel;
-using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using WinKit.Core;
@@ -27,7 +26,7 @@ public sealed class DiffViewModel : ObservableObject, IModule
     private sealed record ComparisonScope(
         string LeftPath, string RightPath, bool Recursive, bool CompareHash, bool SingleFile);
 
-    public DiffViewModel(Action<string> status, Action<bool>? setBusy = null)
+    public DiffViewModel(Action<string> status)
     {
         _status = status;
 

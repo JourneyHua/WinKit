@@ -554,8 +554,4 @@
     <Style x:Key="RefreshBtn" TargetType="Button" BasedOn="{StaticResource BtnBase}">
         <Setter Property="Padding" Value="14,6" />
     </Style>
-
-    <Style x:Key="DangerBtn" TargetType="Button" BasedOn="{StaticResource BtnDanger}">
-        <Setter Property="Padding" Value="14,6" />
-    </Style>
 </ResourceDictionary>

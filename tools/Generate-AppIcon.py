@@ -137,7 +137,7 @@ def save_preview(frames: dict[int, Image.Image], destination: Path) -> None:
     preview = Image.new("RGB", (880, 520), "#f1f5fb")
     draw = ImageDraw.Draw(preview)
     draw.rounded_rectangle((20, 20, 338, 500), radius=24, fill="#ffffff")
-    preview.paste(render_icon(256), (51, 72), render_icon(256))
+    preview.paste(frames[256], (51, 72), frames[256])
     font = ImageFont.load_default(size=23)
     small = ImageFont.load_default(size=15)
     draw.text((51, 354), "WinKit", font=font, fill="#153d71")

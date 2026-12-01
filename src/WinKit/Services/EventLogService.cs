@@ -23,7 +23,7 @@ public sealed record EventLogReadResult(
     List<EventLogGroup> Groups, string? Error, int SuccessfulLogs, int LimitedLogs, int MaxPerLog);
 
 /// <summary>
-/// 事件日志诊断：用系统自带 wevtutil 拉取近 N 天的“错误/严重”事件，按 来源+事件ID 归并。
+/// 事件日志诊断：用系统自带 wevtutil 拉取近 N 天的“错误/严重”事件，按 日志+来源+事件ID+级别 归并。
 /// 不引入 EventLog NuGet 包，也不需要管理员权限（System / Application 日志普通用户可读）。
 /// </summary>
 public sealed class EventLogService
@@ -123,7 +123,7 @@ public sealed class EventLogService
 
         // wevtutil 的输出是连续拼接的 <Event> 片段（无根节点、带 BOM），
         // 统一走 AppManagerService.RunProcessAsync：它并发读两个流 + 超时杀进程。
-        var arguments = $"qe {logName} /q:\"{query.Replace("\"", "'")}\" /f:xml /c:{max} /rd:true";
+        var arguments = $"qe {logName} /q:\"{query}\" /f:xml /c:{max} /rd:true";
 
         try
         {

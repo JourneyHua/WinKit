@@ -31,7 +31,6 @@ public sealed class RemediationService
         _files = files ?? new RemediationFileAccess(); _isAdministrator = isAdministrator ?? IsElevated; _now = now ?? (() => DateTimeOffset.UtcNow);
     }
     public bool IsAdministrator => _isAdministrator();
-    public IReadOnlyList<RemediationRecoveryRecord> LoadRecoveries() => _store.Load();
     public RemediationRecoveryRead LoadRecoveryReport() => _store.LoadWithDiagnostics();
     private static bool IsElevated()
     {
@@ -153,7 +152,7 @@ public sealed class RemediationService
             || !RemediationSafety.MatchesFrpCommandLine(identity.CommandLine, path))
             throw new Refusal(RemediationState.Unsupported, "不支持：无法唯一确认配置、frpc启动参数、进程身份及其回环控制端口");
         // Validate path reparse status without launching an unverified binary; fake file access supplies pure bytes in probes.
-        if (RemediationSafety.Sha256(_files.Read(identity.ExecutablePath, 128 * 1024 * 1024)) != identity.BinaryHash.ToUpperInvariant())
+        if (!string.Equals(RemediationSafety.Sha256(_files.Read(identity.ExecutablePath, 128 * 1024 * 1024)), identity.BinaryHash, StringComparison.OrdinalIgnoreCase))
             throw new Refusal(RemediationState.Conflict, "frpc程序文件已变化");
         var version = await _runner.RunAsync(FrpCommand("frp-version", identity, path, "--version"), ct);
         if (!version.Success || !Regex.IsMatch(version.Output.Trim(), @"\A0\.61\.1\z"))

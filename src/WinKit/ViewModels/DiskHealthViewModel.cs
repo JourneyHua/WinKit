@@ -13,7 +13,7 @@ public sealed class DiskHealthViewModel : ObservableObject, IModule
     private string _summary = "";
     private string _errorText = "";
 
-    public DiskHealthViewModel(Action<string> status, Action<bool>? setBusy = null)
+    public DiskHealthViewModel(Action<string> status)
     {
         _status = status;
         Disks = new ObservableCollection<DiskHealthItem>();

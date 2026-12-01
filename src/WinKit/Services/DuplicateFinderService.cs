@@ -84,8 +84,6 @@ public sealed class DuplicateFinderService
         {
             var bySize = new Dictionary<long, List<string>>();
             var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var seenIdentities = new HashSet<string>(StringComparer.Ordinal);
-            var identities = new Dictionary<string, FileIdentity?>(StringComparer.OrdinalIgnoreCase);
 
             foreach (var root in validRoots)
             {
@@ -99,11 +97,6 @@ public sealed class DuplicateFinderService
                     long size;
                     try { size = file.Length; } catch (Exception) { continue; }
                     if (size < minSize) continue;
-                    var identity = ReadIdentity(path);
-                    if (identity is null) { identityUnavailable++; continue; }
-                    // 相同卷/文件 ID 的路径只是同一物理文件的别名，不是独立副本。
-                    if (!seenIdentities.Add(identity.Key)) continue;
-                    identities[path] = identity;
 
                     if (!bySize.TryGetValue(size, out var list))
                     {
@@ -115,8 +108,30 @@ public sealed class DuplicateFinderService
                 }
             }
 
-            var candidates = bySize.Where(kv => kv.Value.Count > 1).ToList();
-            var totalCandidates = candidates.Sum(kv => kv.Value.Count);
+            // 大小唯一的文件不可能重复：只为同大小的候选打开文件读取卷/文件 ID，不必逐个打开目录里的每个文件。
+            var identities = new Dictionary<string, FileIdentity?>(StringComparer.OrdinalIgnoreCase);
+            var candidates = new List<(long Size, List<string> Paths)>();
+            foreach (var (size, sameSize) in bySize)
+            {
+                if (sameSize.Count < 2) continue;
+
+                // 相同卷/文件 ID 的路径只是同一物理文件的别名，不是独立副本；分组只在同一大小内进行，组内去重即可。
+                var seenIdentities = new HashSet<string>(StringComparer.Ordinal);
+                var distinct = new List<string>();
+                foreach (var path in sameSize)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var identity = ReadIdentity(path);
+                    if (identity is null) { identityUnavailable++; continue; }
+                    if (!seenIdentities.Add(identity.Key)) continue;
+                    identities[path] = identity;
+                    distinct.Add(path);
+                }
+
+                if (distinct.Count > 1) candidates.Add((size, distinct));
+            }
+
+            var totalCandidates = candidates.Sum(c => c.Paths.Count);
             progress?.Invoke($"按大小筛选出 {candidates.Count} 组 / {totalCandidates} 个候选文件，开始校验内容…");
 
             var processed = 0;
@@ -199,18 +214,21 @@ public sealed class DuplicateFinderService
         }
         catch (OperationCanceledException)
         {
-            return (groups, "已取消扫描");
+            return (SortBySavings(groups), "已取消扫描");
         }
         catch (Exception ex)
         {
-            return (groups, ex.Message);
+            return (SortBySavings(groups), ex.Message);
         }
 
-        return (groups
-            .OrderByDescending(g => g.WastedBytes)
-            .ThenByDescending(g => g.Size)
-            .ToList(), identityUnavailable == 0 ? null : $"{identityUnavailable} 个文件无法确认卷/文件 ID，未计入独立副本与体积估计");
+        return (SortBySavings(groups), identityUnavailable == 0 ? null : $"{identityUnavailable} 个文件无法确认卷/文件 ID，未计入独立副本与体积估计");
     }
+
+    // 取消或出错时返回的部分结果也按可省空间排序，与完整结果一致。
+    private static List<DuplicateGroup> SortBySavings(List<DuplicateGroup> groups) => groups
+        .OrderByDescending(g => g.WastedBytes)
+        .ThenByDescending(g => g.Size)
+        .ToList();
 
     internal static string? NormalizePath(string? path)
     {

@@ -190,26 +190,18 @@ public sealed class UninstallService
     public List<string> FindStillRegistered(IEnumerable<string> clsids)
     {
         var stillRegistered = new List<string>();
-        var packages = new List<string>();
-
-        foreach (var hive in new[] { HiveKind.LocalMachine, HiveKind.CurrentUser })
-            packages.AddRange(Reg.SubKeyNames(RegPath.Of(hive, @"Software\Classes\PackagedCom\Package")));
+        // 每个 hive 只查它自己登记的包；同一个 CLSID 命中一次就不再继续查。
+        var packagesByHive = new[] { HiveKind.LocalMachine, HiveKind.CurrentUser }
+            .Select(hive => (Hive: hive, Packages: Reg.SubKeyNames(RegPath.Of(hive, @"Software\Classes\PackagedCom\Package"))))
+            .ToList();
 
         foreach (var clsid in clsids)
         {
+            if (stillRegistered.Contains(clsid)) continue;
             var normalized = clsid.Trim().Trim('{', '}');
-            foreach (var hive in new[] { HiveKind.LocalMachine, HiveKind.CurrentUser })
-            {
-                foreach (var package in packages)
-                {
-                    var classKey = $@"Software\Classes\PackagedCom\Package\{package}\Class\{{{normalized}}}";
-                    if (Reg.Exists(RegPath.Of(hive, classKey)) && !stillRegistered.Contains(clsid))
-                    {
-                        stillRegistered.Add(clsid);
-                        break;
-                    }
-                }
-            }
+            var registered = packagesByHive.Any(entry => entry.Packages.Any(package => Reg.Exists(RegPath.Of(entry.Hive,
+                $@"Software\Classes\PackagedCom\Package\{package}\Class\{{{normalized}}}"))));
+            if (registered) stillRegistered.Add(clsid);
         }
 
         return stillRegistered;

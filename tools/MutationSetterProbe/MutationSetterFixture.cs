@@ -71,6 +71,7 @@ internal static class MutationSetterFixture
         {
             SetField(vm, "_useClassicMenuByDefault", oldValue);
             var control = Bind(vm, nameof(vm.UseClassicMenuByDefault));
+            vm.SetError(null);
             Attempt(control, !oldValue);
             Check(vm.UseClassicMenuByDefault == oldValue && control.IsChecked == oldValue && vm.HasError,
                 "Busy classic-menu setter retains source and restores actual checkbox in both directions");
@@ -82,6 +83,7 @@ internal static class MutationSetterFixture
             Action<MenuEntry, bool> handler = (item, value) => Invoke(vm, "OnToggleEntry", item, value);
             entry.ToggleRequested = handler;
             var control = Bind(entry, nameof(entry.IsEnabledOn));
+            vm.SetError(null);
             Attempt(control, oldDisabled);
             Check(entry.IsDisabled == oldDisabled && control.IsChecked == !oldDisabled && vm.HasError,
                 "Busy classic item keeps old disabled state and restores actual checkbox in both directions");
@@ -94,6 +96,7 @@ internal static class MutationSetterFixture
             Action<NewMenuItem, bool> handler = (entry, value) => Invoke(vm, "OnToggleNewMenuItem", entry, value);
             item.ToggleRequested = handler;
             var control = Bind(item, nameof(item.IsBlockedOn));
+            vm.SetError(null);
             Attempt(control, !oldBlocked);
             Check(item.IsBlocked == oldBlocked && control.IsChecked == oldBlocked && vm.HasError,
                 "Busy new-menu item retains source and restores actual checkbox in both directions");
@@ -103,8 +106,11 @@ internal static class MutationSetterFixture
         // Local read loading has the same protection even when the host guard permits writes.
         MutationGuard.Attach(vm, () => true);
         SetField(vm, "_isLoading", true);
-        vm.UseClassicMenuByDefault = !vm.UseClassicMenuByDefault;
-        Check(vm.HasError && vm.ErrorText.Contains("其他操作"), "Local menu loading rejects direct setter before the absent service");
+        var loadingValue = vm.UseClassicMenuByDefault;
+        vm.SetError(null);
+        vm.UseClassicMenuByDefault = !loadingValue;
+        Check(vm.UseClassicMenuByDefault == loadingValue && vm.HasError && vm.ErrorText.Contains("其他操作"),
+            "Local menu loading rejects direct setter before the absent service");
         SetField(vm, "_isLoading", false);
 
         // The null service is a deliberate deterministic failure boundary, before any OS code.
@@ -112,6 +118,7 @@ internal static class MutationSetterFixture
         {
             SetField(vm, "_useClassicMenuByDefault", oldValue);
             var control = Bind(vm, nameof(vm.UseClassicMenuByDefault));
+            vm.SetError(null);
             Attempt(control, !oldValue);
             Check(vm.UseClassicMenuByDefault == oldValue && control.IsChecked == oldValue
                 && vm.ErrorText.StartsWith("切换默认菜单模式失败"),
@@ -144,12 +151,20 @@ internal static class MutationSetterFixture
         }
 
         MutationGuard.Attach(vm, () => false);
-        Invoke(vm, "ToggleBlock", new NewMenuItem());
-        Invoke(vm, "Delete", new MenuEntry());
-        Invoke(vm, "Rename", new MenuEntry { CanRename = true });
-        Invoke(vm, "Uninstall", new NewMenuItem());
-        Check(vm.HasError && vm.ErrorText.Contains("其他操作"),
-            "Direct menu write handlers reject before admin checks, dialogs, or service preflight");
+        // Clear the shared error first so each handler must report its own refusal.
+        foreach (var (method, argument) in new (string, object)[]
+        {
+            ("ToggleBlock", new NewMenuItem()),
+            ("Delete", new MenuEntry()),
+            ("Rename", new MenuEntry { CanRename = true }),
+            ("Uninstall", new NewMenuItem()),
+        })
+        {
+            vm.SetError(null);
+            Invoke(vm, method, argument);
+            Check(vm.HasError && vm.ErrorText.Contains("其他操作"),
+                $"Direct menu {method} handler rejects before admin checks, dialogs, or service preflight");
+        }
     }
 
     private static void VerifyThisPcBindings()

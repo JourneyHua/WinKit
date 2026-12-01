@@ -147,7 +147,7 @@ public static class IconFont
                     "\uE700",
                     System.Globalization.CultureInfo.InvariantCulture,
                     System.Windows.FlowDirection.LeftToRight,
-                    typeface, 15, System.Windows.Media.Brushes.Black, 96);
+                    typeface, 15, System.Windows.Media.Brushes.Black, pixelsPerDip: 1.0);
 
                 // 缺字形时 WPF 渲染 .notdef，宽度会明显偏小
                 _available = probe.Width > 8;

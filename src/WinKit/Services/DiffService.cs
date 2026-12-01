@@ -87,7 +87,7 @@ public sealed record DiffComparisonResult(List<DiffEntry> Entries, string? Error
 /// <summary>
 /// 文件/文件夹对比。
 /// 默认按「大小 + 最后写入时间」快速比较（不读内容，几万个文件也很快）；
-/// 开关打开后对参数完全相同的文件再算 SHA-256，确认内容是否真的相同。
+/// 开关打开后对大小相同的文件都算 SHA-256（不论时间是否相同），确认内容是否真的相同。
 /// </summary>
 public sealed class DiffService
 {

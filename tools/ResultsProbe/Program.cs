@@ -52,7 +52,8 @@ try
         var unreadable = diff.Compare(left, right, compareHash: true);
         Assert(unreadable.Entries.Single().Kind == DiffKind.Unreadable && unreadable.Error is not null,
             "two unreadable hashes must not compare equal or pretend to differ");
-        Assert(!DiffService.Summarize(unreadable.Entries).Contains("完全一致"),
+        var unreadableSummary = DiffService.Summarize(unreadable.Entries, compareHash: true);
+        Assert(unreadableSummary.Contains("未能比较") && !unreadableSummary.Contains("未发现差异"),
             "unreadable summary must not claim equality");
     }
     Assert(diff.Compare(left, right, token: cancelled.Token).Error == "已取消对比",

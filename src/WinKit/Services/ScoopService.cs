@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Text;
@@ -91,7 +90,7 @@ public sealed class ScoopService
             var currentDir = Path.Combine(appDir, "current");
             if (!Directory.Exists(currentDir)) continue;
 
-            var (version, bucket) = ReadManifest(currentDir, name);
+            var (version, bucket) = ReadManifest(currentDir);
 
             // scoop 自身是自举安装的，没有清单文件；读不到版本时如实标注，不猜
             if (string.IsNullOrWhiteSpace(version)) version = "版本未知";
@@ -120,7 +119,7 @@ public sealed class ScoopService
             .ToList();
     }
 
-    private (string Version, string Bucket) ReadManifest(string currentDir, string name)
+    private (string Version, string Bucket) ReadManifest(string currentDir)
     {
         // 两种文件名并存：老包是 manifest.json，新包（7zip/git/go/nodejs 等）是 scoop-manifest.json。
         // 只认前者会让十几个包的版本读成空，进而误报“可升级到空版本”。
@@ -212,7 +211,8 @@ public sealed class ScoopService
             var commandRoot = new[] { selected }.Concat(_roots.Where(r => !r.IsGlobal))
                 .FirstOrDefault(r => File.Exists(Path.Combine(r.Path, "apps", "scoop", "current", "bin", "scoop.ps1")));
             if (commandRoot is null) return (false, "未找到所选安装使用的 scoop.ps1；未执行动作。");
-            static string Quote(string value) => "'" + value.Replace("'", "''") + "'";
+            // PowerShell 把 ' 与 ‘ ’ ‚ ‛ 都当作单引号，单引号字符串里这几种字符都要成对写。
+            static string Quote(string value) => "'" + value.Replace("'", "''").Replace("\u2018", "\u2018\u2018").Replace("\u2019", "\u2019\u2019").Replace("\u201A", "\u201A\u201A").Replace("\u201B", "\u201B\u201B") + "'";
             var scriptPath = Path.Combine(commandRoot.Path, "apps", "scoop", "current", "bin", "scoop.ps1");
             var userRoot = isGlobal ? commandRoot.Path : selected.Path;
             var globalRoot = isGlobal ? selected.Path : _roots.FirstOrDefault(r => r.IsGlobal)?.Path

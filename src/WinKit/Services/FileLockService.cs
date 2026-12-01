@@ -30,6 +30,13 @@ public sealed class FileLockService
 
     public (List<FileLocker> Lockers, string? Error) FindLockers(string path)
     {
+        // 输入无效时直接返回，不进入下面的兜底：否则“路径不存在”会被追加独占读取结论，DLL/EXE 名还会触发全进程模块扫描。
+        if (string.IsNullOrWhiteSpace(path))
+            return (new List<FileLocker>(), "请先选择或输入文件路径");
+
+        if (!File.Exists(path) && !Directory.Exists(path))
+            return (new List<FileLocker>(), "路径不存在");
+
         var (rmLockers, rmError) = QueryRestartManager(path);
         if (rmError is null) return (rmLockers, null);
 
@@ -144,12 +151,6 @@ public sealed class FileLockService
     private (List<FileLocker> Lockers, string? Error) QueryRestartManager(string path)
     {
         var lockers = new List<FileLocker>();
-
-        if (string.IsNullOrWhiteSpace(path))
-            return (lockers, "请先选择或输入文件路径");
-
-        if (!File.Exists(path) && !Directory.Exists(path))
-            return (lockers, "路径不存在");
 
         var key = new StringBuilder(33);
         var result = RmStartSession(out var session, 0, key);

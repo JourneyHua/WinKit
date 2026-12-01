@@ -49,6 +49,7 @@ public static class ChoiceDialog
         var cancel = new Button
         {
             Content = "取消",
+            IsCancel = true,
             MinWidth = 80,
             Margin = new Thickness(0, 0, 8, 0),
             Style = (Style)Application.Current.Resources["BtnBase"]

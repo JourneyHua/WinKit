@@ -1,5 +1,4 @@
 using System.Windows;
-using System.Windows.Controls;
 using System.Windows.Input;
 using WinKit.Services;
 using WinKit.ViewModels;
@@ -38,7 +37,6 @@ public partial class MainWindow : Window
         };
         SourceInitialized += OnSourceInitialized;
 
-        _vm.ShowSettingsRequested += ShowSettingsPopup;
         _vm.CloseRequested += () => Dispatcher.BeginInvoke(new Action(RequestExit));
         _vm.Diagnostics.NotificationRaised += OnNotificationRaised;
     }

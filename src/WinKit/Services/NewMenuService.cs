@@ -48,7 +48,7 @@ public sealed class NewMenuItem : ObservableObject
         get => _showDriveInherited;
         set
         {
-            if (Set(ref _showDriveInherited, value)) OnPropertyChanged(nameof(ScopeText));
+            Set(ref _showDriveInherited, value);
         }
     }
 
@@ -172,7 +172,7 @@ public sealed class NewMenuService
         }
 
         // 同一个软件可能有多个版本的包，按显示名合并成一行，并保留全部包名以免漏改
-        var merged = new Dictionary<string, (List<string> Packages, List<string> Clsids, string Location, ManifestScopeInfo Manifest)>(StringComparer.OrdinalIgnoreCase);
+        var merged = new Dictionary<string, (List<string> Packages, List<string> Clsids, string Location, ManifestScopeInfo Manifest, bool NameResolved)>(StringComparer.OrdinalIgnoreCase);
         var manifests = new Dictionary<string, ManifestScopeInfo>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var pair in packages)
@@ -214,7 +214,7 @@ public sealed class NewMenuService
 
             if (!merged.TryGetValue(mergeKey, out var entry))
             {
-                entry = (new List<string>(), new List<string>(), location, manifest);
+                entry = (new List<string>(), new List<string>(), location, manifest, nameResolved);
                 merged[mergeKey] = entry;
             }
 
@@ -249,7 +249,7 @@ public sealed class NewMenuService
         foreach (var pair in merged)
         {
             var display = pair.Key;
-            var (pkgList, clsids, location, manifest) = pair.Value;
+            var (pkgList, clsids, location, manifest, nameResolved) = pair.Value;
             if (clsids.Count == 0 || pkgList.Count == 0) continue;
 
             var blockedCount = clsids.Count(ContextMenuService.IsBlocked);
@@ -268,7 +268,7 @@ public sealed class NewMenuService
             var note = blockedCount > 0 && blockedCount < clsids.Count ? "部分类已被屏蔽" : "";
             if (!manifest.Found)
                 note = "读不到包清单，无法确认哪些类属于右键菜单，已禁用屏蔽";
-            else if (string.IsNullOrWhiteSpace(ResolvePackageDisplayName(pkgList[0])))
+            else if (!nameResolved)
                 note = string.IsNullOrWhiteSpace(note) ? "显示名未解析，按包名单独列出" : note;
 
             items.Add(new NewMenuItem
@@ -480,11 +480,7 @@ public sealed class NewMenuService
         }
 
         // 改名靠“捕获→写到新路径→删旧路径”，注册表没有原生重命名
-        var snapshot = SnapshotEngine.Capture(hive, source);
-        snapshot.SubKey = target;
-        snapshot.Existed = true;
-        SnapshotEngine.Restore(snapshot);
-        Reg.DeleteTree(RegPath.Of(hive, source));
+        ContextMenuService.MoveKey(hive, source, target);
     }
 
     /// <summary>类登记是否还处于激活状态（改名走了就算停用）。</summary>
@@ -521,7 +517,7 @@ public sealed class NewMenuService
                 if (enabled)
                     Reg.SetString(RegPath.Hkcu(ClassicMenuInprocKey), "", "");
                 else
-                    Reg.DeleteTree(RegPath.Hkcu(ClassicMenuClsidKey));
+                    Reg.DeleteTreeOrThrow(RegPath.Hkcu(ClassicMenuClsidKey));
             });
 
         Native.NotifyAssociationsChanged();

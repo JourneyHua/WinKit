@@ -46,7 +46,7 @@
                             <DataGridTextColumn Header="PID" Binding="{Binding ProcessId}" Width="60"/>
                             <DataGridCheckBoxColumn Header="过期" Binding="{Binding IsStale}" Width="50"/>
                             <DataGridCheckBoxColumn Header="静音" Binding="{Binding IsMuted}" Width="50"/>
-                            <DataGridTextColumn Header="最近观察" Binding="{Binding LastSeen, StringFormat=HH:mm:ss}" Width="90"/>
+                            <DataGridTextColumn Header="最近观察" Binding="{Binding LastSeen.LocalDateTime, StringFormat=HH:mm:ss}" SortMemberPath="LastSeen" Width="90"/>
                         </DataGrid.Columns>
                     </DataGrid>
                     <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,8">
@@ -78,7 +78,7 @@
                 <Grid Margin="8"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                     <TextBlock Text="{Binding LoginStatus}" Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,6"/>
                     <DataGrid Grid.Row="1" ItemsSource="{Binding LoginEvents}" AutoGenerateColumns="False" IsReadOnly="True" EnableRowVirtualization="True">
-                        <DataGrid.Columns><DataGridTextColumn Header="时间" Binding="{Binding TimeCreated, StringFormat=MM-dd HH:mm:ss}" Width="130"/><DataGridTextColumn Header="事件" Binding="{Binding EventId}" Width="60"/>
+                        <DataGrid.Columns><DataGridTextColumn Header="时间" Binding="{Binding TimeCreated.LocalDateTime, StringFormat=MM-dd HH:mm:ss}" SortMemberPath="TimeCreated" Width="130"/><DataGridTextColumn Header="事件" Binding="{Binding EventId}" Width="60"/>
                             <DataGridTextColumn Header="来源" Binding="{Binding SourceAddress}" Width="*"/><DataGridTextColumn Header="账户" Binding="{Binding Account}" Width="*"/>
                             <DataGridTextColumn Header="类型" Binding="{Binding LogonType}" Width="50"/><DataGridTextColumn Header="结果" Binding="{Binding Outcome}" Width="*"/>
                         </DataGrid.Columns>
@@ -116,7 +116,7 @@
                     </StackPanel>
                     <TextBlock Grid.Row="1" Text="{Binding HistoryUsage}" Style="{StaticResource Muted}" Margin="0,0,0,8"/>
                     <DataGrid Grid.Row="2" ItemsSource="{Binding HistoryAlerts}" AutoGenerateColumns="False" IsReadOnly="True">
-                        <DataGrid.Columns><DataGridTextColumn Header="事件时间" Binding="{Binding Time, StringFormat=yyyy-MM-dd HH:mm:ss}" Width="170"/>
+                        <DataGrid.Columns><DataGridTextColumn Header="事件时间" Binding="{Binding Time.LocalDateTime, StringFormat=yyyy-MM-dd HH:mm:ss}" SortMemberPath="Time" Width="170"/>
                             <DataGridTextColumn Header="事件" Binding="{Binding StateText}" Width="80"/>
                             <DataGridTextColumn Header="级别" Binding="{Binding SeverityText}" Width="60"/><DataGridTextColumn Header="告警" Binding="{Binding Title}" Width="*"/>
                             <DataGridTextColumn Header="详情" Binding="{Binding Detail}" Width="2*"/>

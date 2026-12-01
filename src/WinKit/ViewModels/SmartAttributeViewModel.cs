@@ -18,7 +18,7 @@ public sealed class SmartAttributeViewModel : ObservableObject, IModule
     private SmartDiskItem? _selectedDisk;
     private string? _lastExportPath;
 
-    public SmartAttributeViewModel(Action<string> status, Action<bool>? setBusy = null)
+    public SmartAttributeViewModel(Action<string> status)
     {
         _status = status;
         Disks = new ObservableCollection<SmartDiskItem>();

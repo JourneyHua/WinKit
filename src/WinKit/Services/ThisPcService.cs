@@ -135,15 +135,15 @@ public sealed class ThisPcService
                 // DelegateFolders 是内部容器，不是用户可感知的节点
                 if (!clsid.StartsWith('{')) continue;
 
-                // 六个用户文件夹由 ThisPCPolicy 管理，不在这里重复出现，避免两套开关互相打架
+                // 用户文件夹由 ThisPCPolicy 管理，不在这里重复出现，避免两套开关互相打架
                 if (ManagedFolderGuids.Contains(clsid)) continue;
 
-                var display = ResolveNodeName(clsid);
                 if (!seen.Add(clsid)) continue;
+                var display = ResolveNodeName(clsid);
 
                 // HiddenByDefault=1 的节点虽然注册着，但资源管理器默认不显示
                 var hiddenByDefault = (Reg.GetInt(RegPath.Of(hive, $@"{root}\{clsid}"), "HiddenByDefault") ?? 0) == 1;
-                list.Add(BuildNode(clsid, display, !hiddenByDefault, hive));
+                list.Add(BuildNode(clsid, display, !hiddenByDefault));
             }
         }
 
@@ -155,7 +155,7 @@ public sealed class ThisPcService
 
             var display = ResolveNodeName(backup.Clsid);
 
-            list.Add(BuildNode(backup.Clsid, display, false, backup.Hive, hidden: true));
+            list.Add(BuildNode(backup.Clsid, display, false, hidden: true));
         }
 
         return list.OrderBy(i => i.IsSystem ? 1 : 0)
@@ -169,12 +169,12 @@ public sealed class ThisPcService
         return ContextMenuService.ResolveClsidName(clsid) ?? clsid;
     }
 
-    private ThisPcItem BuildNode(string clsid, string name, bool visible, HiveKind hive, bool hidden = false)
+    private ThisPcItem BuildNode(string clsid, string name, bool visible, bool hidden = false)
     {
         var module = ContextMenuService.ResolveClsidModule(clsid) ?? "";
         var isSystem = KnownNodeNames.ContainsKey(clsid)
                        || name.Equals("DelegateFolders", StringComparison.OrdinalIgnoreCase)
-                       || module.ToLowerInvariant().Contains(@"\windows\");
+                       || module.Contains(@"\windows\", StringComparison.OrdinalIgnoreCase);
 
         return new ThisPcItem
         {

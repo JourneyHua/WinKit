@@ -107,7 +107,8 @@ public sealed class SystemCleanService
     public const int DefaultMinAgeMinutes = 120;
     public const int MaxLargeFileResults = 300;
 
-    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    // shellapi.h 只在 32 位下按 1 字节打包；x64 为自然对齐（24 字节，i64Size 位于偏移 8），不能写 Pack。
+    [StructLayout(LayoutKind.Sequential)]
     private struct SHQUERYRBINFO
     {
         public int cbSize;
@@ -517,14 +518,12 @@ public sealed class SystemCleanService
 
                 if (!recursive) continue;
 
-                if (depth >= MaxTraverseDepth)
-                {
-                    skipped++;
-                    continue;
-                }
-
                 foreach (var sub in Directory.EnumerateDirectories(current))
-                    stack.Push((sub, depth + 1));
+                {
+                    // 与扫描一致：只把超过深度上限的实际子目录计为跳过
+                    if (depth >= MaxTraverseDepth) skipped++;
+                    else stack.Push((sub, depth + 1));
+                }
             }
             catch (Exception)
             {
@@ -622,9 +621,8 @@ public sealed class SystemCleanService
                             }
 
                             var priority = (Size: size, Sequence: sequence++);
-                            if (resultLimit == 0 ||
-                                (found.Count >= resultLimit && found.TryPeek(out _, out var smallest) &&
-                                 Comparer<(long Size, long Sequence)>.Default.Compare(priority, smallest) <= 0))
+                            if (found.Count >= resultLimit && found.TryPeek(out _, out var smallest) &&
+                                Comparer<(long Size, long Sequence)>.Default.Compare(priority, smallest) <= 0)
                             {
                                 continue;
                             }
@@ -692,7 +690,8 @@ public sealed class SystemCleanService
         var (code, output, err) = await AppManagerService.RunProcessAsync(
             "dism.exe",
             "/Online /Cleanup-Image /StartComponentCleanup",
-            TimeSpan.FromMinutes(10));
+            TimeSpan.FromMinutes(10),
+            AppManagerService.GetOemEncoding());
 
         if (code == 0)
             return (true, "DISM WinSxS 组件存储清理完成");

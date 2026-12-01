@@ -76,7 +76,7 @@
                             </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
-                    <DataGridTemplateColumn Header="关联程序" Width="1.5*" MinWidth="130" SortMemberPath="FriendlyName">
+                    <DataGridTemplateColumn Header="关联程序" Width="1.5*" MinWidth="130" SortMemberPath="DisplayText">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <TextBlock Text="{Binding DisplayText}" Style="{StaticResource CellText}"

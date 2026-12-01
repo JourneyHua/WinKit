@@ -34,7 +34,7 @@ internal static class ReportUxChecks
         Require(!vm.OpenSectionCommand.CanExecute(new ReportSection()), "empty destination must not show as an action");
         var empty = new HealthReport();
         Require(empty.Score is null && !empty.IsComplete, "empty report is not a clean bill of health");
-        return new { assertions = 10, unknownScore = vm.ScoreText, caption = vm.ScoreCaption, destination };
+        return new { assertions = 9, unknownScore = vm.ScoreText, caption = vm.ScoreCaption, destination };
     }
 
     internal static Task<object> DiskRiskCoverageAsync()

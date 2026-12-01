@@ -53,8 +53,9 @@ public sealed class StubbornNodeService
                 using var key = Reg.Open(path, false);
                 if (key is null) continue;
 
+                var valueNames = key.GetValueNames();
                 var hasPin = PinValueNames.Any(n =>
-                    key.GetValueNames().Any(v => v.Equals(n, StringComparison.OrdinalIgnoreCase)));
+                    valueNames.Any(v => v.Equals(n, StringComparison.OrdinalIgnoreCase)));
                 if (!hasPin) continue;
 
                 var name = ContextMenuService.ResolveClsidName(clsid);
@@ -199,7 +200,7 @@ public sealed class StubbornNodeService
             () =>
             {
                 foreach (var (hive, subKey) in group.Entries)
-                    Reg.DeleteTree(RegPath.Of(hive, subKey));
+                    Reg.DeleteTreeOrThrow(RegPath.Of(hive, subKey));
             });
 
         Native.NotifyAssociationsChanged();

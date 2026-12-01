@@ -207,7 +207,6 @@ public sealed class AppManagerService
         }
 
         // 保留应用列表原来的筛选；同一份原始快照仍可供运行库和工具库使用。
-        var seenFamilies = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var seenNames = new HashSet<string>(list.Select(app => app.Name), StringComparer.OrdinalIgnoreCase);
         foreach (var package in _snapshot.GetStorePackages())
         {
@@ -226,7 +225,7 @@ public sealed class AppManagerService
                     ? rawDisplay.Trim()
                     : HumanizePackageName(familyPrefix);
             }
-            if (string.IsNullOrWhiteSpace(display) || !seenFamilies.Add(display)
+            if (string.IsNullOrWhiteSpace(display)
                 || !seenNames.Add(display)) continue;
             var pkgPath = RegPath.Of(package.Hive, package.SubKey);
             list.Add(new InstalledAppItem
@@ -490,7 +489,6 @@ public sealed class AppManagerService
 
             if (!ok) return (false, $"scoop 更新「{app.Name}」失败：{message}");
 
-            // scoop 成功时输出里通常有 'was installed successfully'
             return (true, $"「{app.Name}」已更新至 {app.LatestVersion}");
         }
 
@@ -710,9 +708,24 @@ public sealed class AppManagerService
     }
 
     private static ProcessStartInfo CreateStartInfo(string fileName, Encoding? encoding, string arguments = "")
-        => new(fileName) { Arguments = arguments, UseShellExecute = false, RedirectStandardOutput = true,
+        => new(ResolveSystemTool(fileName)) { Arguments = arguments, UseShellExecute = false, RedirectStandardOutput = true,
             RedirectStandardError = true, CreateNoWindow = true,
             StandardOutputEncoding = encoding ?? Encoding.UTF8, StandardErrorEncoding = encoding ?? Encoding.UTF8 };
+
+    /// <summary>
+    /// 只写了文件名的系统工具（sc.exe、schtasks.exe、powershell.exe 等）改用系统目录里的绝对路径启动：
+    /// UseShellExecute=false 时 CreateProcess 会先在 WinKit 所在目录和当前目录里找同名程序，提权运行时可被同目录文件冒充。
+    /// 系统目录里没有的名字（winget 执行别名、scoop、node 等）保持原样。
+    /// </summary>
+    internal static string ResolveSystemTool(string fileName)
+    {
+        if (string.IsNullOrEmpty(fileName) || fileName.IndexOfAny(['\\', '/', ':', '"']) >= 0) return fileName;
+        var system = Environment.GetFolderPath(Environment.SpecialFolder.System);
+        var candidate = fileName.Equals("powershell.exe", StringComparison.OrdinalIgnoreCase)
+            ? Path.Combine(system, "WindowsPowerShell", "v1.0", "powershell.exe")
+            : Path.Combine(system, fileName);
+        return File.Exists(candidate) ? candidate : fileName;
+    }
 
     private static async Task<(int ExitCode, string StdOut, string? StdErr)> RunProcessCoreAsync(ProcessStartInfo start, TimeSpan timeout)
     {

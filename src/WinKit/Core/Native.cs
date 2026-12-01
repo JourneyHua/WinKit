@@ -131,7 +131,7 @@ public static class Native
             Reg.SetString(RegPath.Hkcu(@"Software\Microsoft\Windows\CurrentVersion\Applets\Regedit"), "LastKey", path);
             Process.Start(new ProcessStartInfo
             {
-                FileName = "regedit.exe",
+                FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "regedit.exe"),
                 Arguments = "-m",
                 UseShellExecute = true
             });
@@ -241,7 +241,7 @@ public static class Native
             {
                 Process.Start(new ProcessStartInfo
                 {
-                    FileName = "explorer.exe",
+                    FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
                     Arguments = $"/select,\"{full}\"",
                     UseShellExecute = true
                 });

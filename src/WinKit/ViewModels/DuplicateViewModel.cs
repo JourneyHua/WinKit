@@ -1,7 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.ComponentModel;
-using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using WinKit.Core;
@@ -144,17 +143,21 @@ public sealed class DuplicateViewModel : ObservableObject, IModule
             Environment.GetFolderPath(Environment.SpecialFolder.MyVideos),
             Environment.GetFolderPath(Environment.SpecialFolder.MyMusic),
             Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads")
+            // 「下载」可被移到其它位置，先按已知文件夹 FOLDERID_Downloads 解析。
+            Shortcuts.GetKnownFolderPath(new Guid("374DE290-123F-4565-9164-39C4925E467B"))
+                ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads")
         };
 
+        var added = 0;
         foreach (var dir in candidates)
         {
             if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) continue;
             if (Roots.Contains(dir, StringComparer.OrdinalIgnoreCase)) continue;
             Roots.Add(dir);
+            added++;
         }
 
-        _status($"已加入 {Roots.Count} 个常用目录");
+        _status($"已加入 {added} 个常用目录");
     }
 
     private void AddRoot()

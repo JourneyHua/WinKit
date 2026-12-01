@@ -81,7 +81,7 @@ public sealed class FileAssocViewModel : ObservableObject, IModule
 
     public void Refresh() => _ = RefreshAsync();
 
-    private async Task RefreshAsync()
+    private async Task RefreshAsync(string? completedStatus = null)
     {
         if (IsBusy) return;
         IsBusy = true;
@@ -95,11 +95,14 @@ public sealed class FileAssocViewModel : ObservableObject, IModule
             All.AddRange(items);
             ApplyFilter();
 
-            _status($"文件关联：{items.Count} 个扩展名");
+            SetError(null);
+            _status(completedStatus ?? $"文件关联：{items.Count} 个扩展名");
         }
         catch (Exception ex)
         {
-            _status($"读取文件关联失败：{ex.Message}");
+            var message = $"读取文件关联失败：{ex.Message}";
+            _status(message);
+            SetError(message);
         }
         finally
         {
@@ -128,7 +131,7 @@ public sealed class FileAssocViewModel : ObservableObject, IModule
     {
         var (ok, message) = FileAssocService.OpenDefaultAppsSettings(extension);
         _status(message);
-        if (!ok) SetError(message);
+        SetError(ok ? null : message);
     }
 
     private void ShowOpenWith(FileAssocItem? item)
@@ -137,7 +140,7 @@ public sealed class FileAssocViewModel : ObservableObject, IModule
 
         var (ok, message) = FileAssocService.ShowOpenWith(item.Extension);
         _status(message);
-        if (!ok) SetError(message);
+        SetError(ok ? null : message);
     }
 
     private void CopyCommand(FileAssocItem? item)
@@ -196,8 +199,8 @@ public sealed class FileAssocViewModel : ObservableObject, IModule
             int removed;
             try { removed = _service.CleanInvalid(targets, _status); }
             finally { _setBusy?.Invoke(false); }
-            _status(removed == 0 ? "没有发现失效的关联" : $"已清理 {removed} 个失效关联");
-            Refresh();
+            // 刷新会改写状态栏，清理结果放到刷新完成后再显示
+            _ = RefreshAsync(removed == 0 ? "没有发现失效的关联" : $"已清理 {removed} 个失效关联");
         }
         catch (Exception ex)
         {
@@ -219,4 +222,5 @@ public sealed class FileAssocViewModel : ObservableObject, IModule
 
     public bool HasError => !string.IsNullOrWhiteSpace(_errorText);
 
-    public void SetError(string? message) => ErrorText = message ?? "";}
+    public void SetError(string? message) => ErrorText = message ?? "";
+}

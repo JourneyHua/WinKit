@@ -621,6 +621,8 @@ internal sealed class NpmCommandRunner : INpmCommandRunner
             CreateNoWindow = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
             WorkingDirectory = Environment.CurrentDirectory
         };
         foreach (var argument in arguments) startInfo.ArgumentList.Add(argument);

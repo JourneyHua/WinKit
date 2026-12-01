@@ -31,7 +31,8 @@ namespace WinKit.Core
     public static class Native
     {
         public static readonly List<string> Opened = [];
-        public static void OpenPath(string path) => Opened.Add(path);
+        // Mirrors the product contract (Core/Native.cs OpenPath returns whether the shell accepted the target).
+        public static bool OpenPath(string path) { Opened.Add(path); return true; }
     }
 }
 namespace WinKit.ViewModels { public interface IModule { void Refresh(); } }

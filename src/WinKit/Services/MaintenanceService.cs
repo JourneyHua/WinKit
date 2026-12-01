@@ -1,6 +1,4 @@
-using System.Globalization;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Text;
 using System.Xml.Linq;
 
@@ -95,7 +93,7 @@ public sealed class MaintenanceService
         scheduler.Connect();
         dynamic folder = scheduler.GetFolder(@"\");
         object? task;
-        try { task = (object)folder.GetTask(TaskName); }
+        try { task = folder.GetTask(TaskName); }
         // COM interop can translate ERROR_FILE_NOT_FOUND into FileNotFoundException rather than COMException.
         catch (Exception ex) when (ex.HResult == TaskNotFound) { task = null; }
         return action((object)folder, task);
@@ -246,8 +244,8 @@ public sealed class MaintenanceService
 
     private static (int Code, string Output, string Error) RunSchtasks(string arguments, TimeSpan timeout)
     {
-        // 必须放到线程池上跑：这些方法是同步的、且会被 UI 线程直接调用，
-        // 而 RunProcessAsync 内部 await 的续体会切回 UI dispatcher，直接 GetResult 会死锁。
+        // 这些方法是同步的，调用方可能在 UI 线程上。RunProcessAsync 内部已全程 ConfigureAwait(false)，
+        // 这里仍放到线程池上执行，让同步等待不依赖调用方的同步上下文。
         var task = Task.Run(() => AppManagerService.RunProcessAsync(
             "schtasks.exe", arguments, timeout, AppManagerService.GetOemEncoding()));
 
@@ -273,10 +271,10 @@ public sealed class MaintenanceService
                 .Where(t => t.DefaultSelected && !t.IsRecycleBin)
                 .ToList();
 
-            // 无人值守时只删「已经存在 2 小时以上」的临时文件：
+            // 与界面清理同一条年龄规则：只删「已经存在 2 小时以上」的文件。
             // 凌晨跑时可能有其它进程（构建、安装、沙箱）正在用 %TEMP% 下刚建的目录，
             // 不看年龄会把活跃会话的数据一起删掉。
-            var (freed, count, skipped) = cleaner.CleanTargetsAsync(targets, minAgeMinutes: 120)
+            var (freed, count, skipped) = cleaner.CleanTargetsAsync(targets, minAgeMinutes: SystemCleanService.DefaultMinAgeMinutes)
                 .GetAwaiter()
                 .GetResult();
 

@@ -43,7 +43,7 @@ public static class RemediationFrpToml
                 var pair = Regex.Match(line, @"\A([A-Za-z][A-Za-z0-9_.]*)\s*=\s*(.+)\z");
                 if (!pair.Success || !keys.Add(pair.Groups[1].Value)) throw Unsupported();
                 var key = pair.Groups[1].Value; var value = Scalar(pair.Groups[2].Value.Trim());
-                if (key.Contains("includes", StringComparison.OrdinalIgnoreCase) || key is "start" or "user" || key.StartsWith("webServer.tls.", StringComparison.Ordinal)) throw Unsupported();
+                if (key.Contains("includes", StringComparison.OrdinalIgnoreCase) || key is "start" or "user" || key.StartsWith("webServer.tls.", StringComparison.Ordinal) || (section == "webServer" && key.StartsWith("tls.", StringComparison.Ordinal))) throw Unsupported();
                 if (section == "proxies") { if (key.Contains('.')) throw Unsupported(); current.Add(key, value); }
                 else { var fullKey = section.Length > 0 ? section + "." + key : key; if (!root.TryAdd(fullKey, value)) throw Unsupported(); }
             }

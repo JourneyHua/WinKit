@@ -1,10 +1,8 @@
 using System.Collections.ObjectModel;
-using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using WinKit.Core;
 using WinKit.Services;
-using WinKit.Views;
 
 namespace WinKit.ViewModels;
 
@@ -383,7 +381,7 @@ public sealed class TaskbarViewModel : ObservableObject, IModuleActivation
             }
 
             RefreshTray();
-            _status($"已折叠 {count} 条失效托盘图标记录（可在「备份与快照」里撤销）");
+            _status($"已折叠 {count} 条失效托盘图标记录（可在「备份与还原」里撤销）");
         }
         catch (Exception ex)
         {
@@ -401,7 +399,7 @@ public sealed class TaskbarViewModel : ObservableObject, IModuleActivation
 
         if (MessageBox.Show(Application.Current.MainWindow,
                 $"将删除 {missing.Count} 条指向已不存在文件的托盘图标记录。\n\n" +
-                "删除是整键删除（含图标缓存），删除前会保存注册表快照，可以在「备份与快照」里撤销。",
+                "删除是整键删除（含图标缓存），删除前会保存注册表快照，可以在「备份与还原」里撤销。",
                 "WinKit", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel) != MessageBoxResult.OK)
             return;
 

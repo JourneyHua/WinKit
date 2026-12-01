@@ -1,6 +1,5 @@
 using System.Reflection;
 using System.Windows;
-using WinKit.Core;
 using WinKit.Services;
 using WinKit.ViewModels;
 

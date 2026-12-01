@@ -277,6 +277,7 @@ public sealed class RegistryAuditViewModel : ObservableObject, IModule
                 : $"已扫描 {result.Scanned} 项";
 
             ApplyFilter();
+            SetError("");
             _status($"{category.Title}：扫描完成");
         }
         catch (Exception ex)
@@ -301,18 +302,17 @@ public sealed class RegistryAuditViewModel : ObservableObject, IModule
     private void ApplyFilter()
     {
         Items.Clear();
-        var keyword = _searchText.Trim().ToLowerInvariant();
+        var keyword = _searchText.Trim();
 
         var query = _all
             .Where(i => !_onlyInvalid || i.IsInvalid)
             .Where(i => keyword.Length == 0
-                        || i.Name.ToLowerInvariant().Contains(keyword)
-                        || i.Detail.ToLowerInvariant().Contains(keyword))
+                        || i.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase)
+                        || i.Detail.Contains(keyword, StringComparison.OrdinalIgnoreCase))
             .OrderByDescending(i => i.IsInvalid)
             .ThenBy(i => i.Name, StringComparer.CurrentCulture);
 
         foreach (var item in query) Items.Add(item);
-        OnPropertyChanged(nameof(Items.Count));
         UpdateSummary();
     }
 

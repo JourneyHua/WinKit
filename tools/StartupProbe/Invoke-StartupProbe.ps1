@@ -374,11 +374,12 @@ try {
     if ([string]::IsNullOrWhiteSpace($ReportPath)) {
         $ReportPath = Join-Path $PSScriptRoot ('../../dist/startup-probe/' + [guid]::NewGuid().ToString('N') + '/report.json')
     }
-    $ReportPath = [IO.Path]::GetFullPath($ReportPath)
+    # Resolve relative paths against the PowerShell location; .NET alone would use the process directory.
+    $ReportPath = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ReportPath))
     $report.ReportPath = $ReportPath
     if ($env:OS -ne 'Windows_NT') { throw 'This probe requires Windows and an interactive desktop.' }
     if ([string]::IsNullOrWhiteSpace($ExecutablePath)) { throw 'ExecutablePath is required. Use -Help for usage.' }
-    $expectedPath = [IO.Path]::GetFullPath($ExecutablePath)
+    $expectedPath = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ExecutablePath))
     $report.ExecutablePath = $expectedPath
     if (-not [IO.File]::Exists($expectedPath)) { throw ('Executable not found: ' + $expectedPath) }
     if ([IO.Path]::GetExtension($expectedPath) -ine '.exe') { throw 'ExecutablePath must identify an EXE.' }

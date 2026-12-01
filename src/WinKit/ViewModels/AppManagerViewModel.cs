@@ -1,5 +1,4 @@
 using System.Collections.ObjectModel;
-using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Threading;
@@ -24,8 +23,8 @@ public sealed class AppManagerViewModel : ObservableObject, IModule, IModuleActi
     private string _searchText = "";
     private string _runtimeSearchText = "";
     private string _toolSearchText = "";
-    private string _sourceFilter = "all"; // all | desktop | store
-    private string _subView = "apps"; // apps | runtimes | tools | uninstall
+    private string _sourceFilter = "all"; // all | desktop | store | scoop
+    private string _subView = "apps"; // apps | runtimes | tools | uninstall | npm
     private bool _onlyUpdatable;
     private bool _onlyMissingRuntimes;
     private bool _onlyUninstalledTools;

@@ -205,14 +205,8 @@ public sealed class NetworkViewModel : ObservableObject, IModule
 
     private void OpenHosts()
     {
-        try
-        {
-            Native.OpenPath(System.IO.Path.Combine(Environment.SystemDirectory, "drivers", "etc", "hosts"));
-        }
-        catch (Exception ex)
-        {
-            _status($"打开 hosts 失败：{ex.Message}");
-        }
+        if (!Native.OpenPath(System.IO.Path.Combine(Environment.SystemDirectory, "drivers", "etc", "hosts")))
+            _status("无法打开 hosts 文件");
     }
 
     private void CopyDns()
@@ -236,14 +230,7 @@ public sealed class NetworkViewModel : ObservableObject, IModule
 
     private void Open(string target)
     {
-        try
-        {
-            Native.OpenPath(target);
-        }
-        catch (Exception ex)
-        {
-            _status($"打开失败：{ex.Message}");
-        }
+        if (!Native.OpenPath(target)) _status($"无法打开：{target}");
     }
 
     private string _errorText = "";
@@ -260,4 +247,5 @@ public sealed class NetworkViewModel : ObservableObject, IModule
 
     public bool HasError => !string.IsNullOrWhiteSpace(_errorText);
 
-    public void SetError(string? message) => ErrorText = message ?? "";}
+    public void SetError(string? message) => ErrorText = message ?? "";
+}

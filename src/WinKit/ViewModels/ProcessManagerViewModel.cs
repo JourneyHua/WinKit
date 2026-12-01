@@ -220,7 +220,6 @@ public sealed class ProcessManagerViewModel : ObservableObject, IModule
             }
 
             ErrorText = error ?? "";
-            SummaryText = ProcessService.Summarize(items);
             ApplyFilter();
 
             _status($"进程：{items.Count} 个");

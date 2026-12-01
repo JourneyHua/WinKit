@@ -13,7 +13,6 @@
 
             <core:BoolToVisibilityConverter x:Key="BoolToVis" />
             <core:EmptyToVisibilityConverter x:Key="EmptyToVis" />
-            <core:BoolToTextConverter x:Key="BoolToText" />
 
             <DataTemplate DataType="{x:Type vm:ContextMenuViewModel}">
                 <views:ContextMenuView />

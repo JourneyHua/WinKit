@@ -1,11 +1,11 @@
 # WinKit 系统管家
 
-Windows 11 上的一站式轻量系统管家：**体检与维护（一键体检报告 + 每周自动维护）**、**系统概览**、**异常与端口（持续监测与本地历史）**、**安全处置与恢复**、**语言与 AI Agent**、**磁盘健康**、**环境变量与 PATH**、**右键菜单**、**此电脑显示项**、**资源管理器左侧导航栏与任务栏/通知区域**、**应用管理（卸载/更新/运行库/系统工具库/卸载残留清理，含 Scoop 与 npm 全局包）**、**驱动管理（备份卸载与更新）**、**启动与服务（自启/服务/计划任务）**、**系统清理（缓存清理与大文件扫描）**、**系统调优与百宝箱（Win11 开关/端口诊断/深层面板直达）**、**文件占用解锁**、**文件与文件夹对比**、**重复文件检测**、**默认打开方式**、**事件日志诊断**、**Windows 更新管理**、**网络诊断**、**注册表体检**。
+Windows 11 上的一站式轻量系统管家：**体检与维护（一键体检报告 + 每周自动维护）**、**系统概览**、**异常与端口（持续监测与本地历史）**、**安全处置与恢复**、**语言与 AI Agent**、**磁盘健康**、**环境变量与 PATH**、**右键菜单**、**此电脑显示项**、**资源管理器左侧导航栏与任务栏/通知区域**、**应用管理（卸载/更新/运行库/系统工具库/卸载残留清理，含 Scoop 与 npm 全局包）**、**驱动管理（备份卸载与更新）**、**启动与服务（自启/服务/计划任务）**、**系统清理（缓存清理与大文件扫描）**、**系统调优与百宝箱（Win11 开关/端口诊断/深层面板直达）**、**文件占用解锁**、**文件与文件夹对比**、**重复文件检测**、**默认打开方式**、**事件日志诊断**、**Windows 更新管理**、**网络诊断**、**注册表管理**、**系统还原点**、**进程管理**、**SMART 属性**、**备份与还原**。
 支持快照的注册表与轻量文件改动会先保存备份，驱动卸载前自动导出驱动包；结束进程、缓存清理及外部安装/卸载不属于快照撤销范围。不装后台服务；持续监测随 WinKit 进程运行，可选的托盘驻留与登录启动默认关闭。
 
 仓库：https://github.com/JourneyHua/WinKit
 
-本轮审查的 R01–R45 已全部处理并合并到本地 master；逐项处理、验证证据和真实平台验收边界见 [项目审查完成记录](PROJECT_REVIEW.md)。
+本轮审查的 R01–R45 已全部处理并合并到 master；逐项处理、验证证据和真实平台验收边界见 [项目审查完成记录](PROJECT_REVIEW.md)。
 
 ## 能力边界（先读这段，避免预期落空）
 
@@ -70,14 +70,14 @@ Windows 11 上的一站式轻量系统管家：**体检与维护（一键体检�
 
 ## 各模块怎么用
 
-- **全表头点击排序**：所有数据表格（右键菜单、应用管理、常用运行库、驱动管理、注册表体检、备份与还原、事件日志、网络诊断）均支持点击任意列头切换升序 `▲` / 降序 `▼` 排序；软件大小与快照大小按真实字节数排序，安装日期与快照时间按真实时间排序。
-- **一键定位注册表 (`regedit`)**：在右键菜单、导航栏固定项、应用管理、注册表体检中，均支持右键菜单或快捷按钮一键打开系统 `regedit.exe` 并自动展开定位到对应注册表项。
+- **全表头点击排序**：所有数据表格（右键菜单、应用管理、常用运行库、驱动管理、注册表管理、备份与还原、事件日志、网络诊断）均支持点击列头（「操作」列与系统清理的「扫描状态」列除外）切换升序 `▲` / 降序 `▼` 排序；软件大小与快照大小按真实字节数排序，安装日期与快照时间按真实时间排序。
+- **一键定位注册表 (`regedit`)**：在右键菜单、导航栏固定项、应用管理、启动与服务、系统调优、注册表管理中，均支持右键菜单或快捷按钮一键打开系统 `regedit.exe` 并自动展开定位到对应注册表项。
 
 ### 界面与外观
 
-- **分组导航**：27 个模块按「体检与安全 / 系统设置 / 应用与驱动 / 资源管理器 / 文件与磁盘 / 网络与诊断」分为 6 组，默认只展开当前模块所在的组，点组标题可折叠/展开并记住状态。
+- **分组导航**：27 个模块按「体检与安全 / 应用与驱动 / 资源管理器 / 系统设置 / 文件与磁盘 / 网络与诊断」分为 6 组，默认只展开当前模块所在的组，点组标题可折叠/展开并记住状态。
 - **图标**：EXE、窗口、任务栏、侧栏与托盘使用统一的蓝色 W 应用图标；ICO 包含 16–256 px 的九种尺寸。各模块继续使用系统自带的 Segoe Fluent Icons 字形。
-- **深色模式**：浅色 / 深色 / 跟随系统三档，左下角齿轮按钮切换，所有页面与表格同步换色。实现上所有画刷引用都是 `DynamicResource`，切换时整体替换配色字典——XAML 里的画刷会被 WPF 自动冻结，运行时改 `Color` 会抛异常，所以只能换字典。
+- **深色模式**：浅色 / 深色 / 跟随系统三档，在左下角「设置」按钮里切换，所有页面与表格同步换色。实现上所有画刷引用都是 `DynamicResource`，切换时整体替换配色字典——XAML 里的画刷会被 WPF 自动冻结，运行时改 `Color` 会抛异常，所以只能换字典。
 - **表格密度**：紧凑（行高 30）/ 舒适（行高 34）两档，默认紧凑。
 - **记住窗口状态**：位置、大小、最大化、主题、密度与导航组状态存 `%LOCALAPPDATA%\WinKit\ui.json`；多屏拔插导致窗口跑到屏幕外时自动回落到居中。**每次正常启动都进入「系统概览」**，不恢复上次页面。
 - **空状态 / 加载态 / 错误条**：数据为空、正在扫描、扫描失败三种情况各有明确提示，不再是一片空白只靠底部一行灰字。
@@ -108,10 +108,10 @@ Windows 11 上的一站式轻量系统管家：**体检与维护（一键体检�
 
 ### 磁盘健康
 
-- 通过 PowerShell 取 `Get-PhysicalDisk` 与 `Get-StorageReliabilityCounter`：型号、介质类型（SSD/HDD）、健康状态、序列号、**S.M.A.R.T. 预测失败位**、**SSD 磨损度**、温度、通电时长、读写错误计数。
+- 通过 PowerShell 取 `Get-PhysicalDisk` 与 `Get-StorageReliabilityCounter`：型号、介质类型（SSD/HDD）、健康状态、序列号、**SSD 磨损度**、温度、通电时长、读写错误计数；**S.M.A.R.T. 预测失败位**另从 WMI `MSStorageDriver_FailurePredictStatus` 读取。
 - 各卷单独列出容量与占用，超过 85% 标黄、95% 标红。
 - 数据源需要管理员权限；读不到时如实显示「不可用」并给出原因，不猜也不崩。
-- 判定逻辑：SMART 预测失败或磨损 ≥90% 判「异常」，磨损 ≥80% 或温度 ≥70 °C 判「注意」。
+- 判定逻辑：SMART 预测失败、磨损 ≥90% 或健康状态为 Unhealthy 判「异常」；磨损 ≥80%、温度 ≥70 °C 或健康状态为 Warning 判「注意」；只有明确读到未预测故障才显示「未见预警」，否则显示「未知」。
 
 ### 系统还原点
 
@@ -139,11 +139,11 @@ Windows 11 上的一站式轻量系统管家：**体检与维护（一键体检�
 
 ### 环境变量与 PATH
 
-- 列出当前用户与系统两套环境变量，支持搜索、新增、编辑、删除；写入走快照，可撤销。
+- 列出当前用户与系统两套环境变量，支持搜索、编辑、删除，新增只针对当前用户变量；写入走快照，可撤销。
 - **PATH 可视化编辑**：每条路径单独一行并标记「目录不存在」，支持添加、移除、上移/下移。编辑仅修改草稿，点击「应用 PATH 更改」并确认后才写入。
 - **用户/系统分别留稿**：本次运行中，刷新列表、更新其它变量或切换作用域都会保留未应用的 PATH 草稿；「放弃草稿」需确认，只丢弃当前作用域的草稿并读取最新值。
 - **外部冲突不覆盖**：应用确认前后都会比对读取时的原始 PATH；若已被其它程序更改，保留草稿、禁用应用，并提示先放弃草稿读取最新值后重新编辑。
-- PATH 只改字符串，不删除目录；写入时去重、去空、保留其余顺序与原有值类型。系统 PATH 的写入需要管理员权限。
+- PATH 只改字符串，不删除目录；写入时先去掉每段两端的空白和引号，再去重、去空，保留其余顺序与原有值类型。系统 PATH 的写入需要管理员权限。
 - 写入后广播环境变量变更；新进程可读取新值，已经运行的程序通常需要重启。
 
 ### 系统概览（只读采集）
@@ -176,13 +176,13 @@ Windows 11 上的一站式轻量系统管家：**体检与维护（一键体检�
 
 - 删除或移动文件时提示“文件正在被使用”，在这里粘贴路径（或点「选择文件」）→「查询占用」，用系统自带的 **Restart Manager** 查出占用进程，显示 PID、类型（桌面程序/后台服务/资源管理器）、启动时间与程序路径。
 - 支持单个「结束」或「结束全部占用进程」，结束前会二次确认；系统关键进程（PID 0/4）不可结束。
-- 若运行环境连不上 Restart Manager 服务（受限会话/沙箱里会返回错误码 29），会自动退回到「已加载模块扫描」：至少能定位把该 DLL/EXE 装进进程的程序，并额外做一次独占打开测试，告诉你文件到底有没有被锁。
+- 若 Restart Manager 查询失败（例如受限会话/沙箱里返回错误码 29），会自动退回到「已加载模块扫描」：至少能定位把该 DLL/EXE 装进进程的程序；找不到这类进程时，再用独占打开测试告诉你文件到底有没有被锁。
 
 ### 文件与文件夹对比
 
-- 左右各选一个**文件夹**（递归或只看顶层），或选同类型的**两个文件**，点「开始对比」。
-- 默认按「大小 + 最后写入时间」比较，几万个文件也很快；勾选「比对内容哈希」后，对参数完全相同的文件再算 SHA-256，能识别**大小和时间都相同但内容被改过**的情况。每侧单独报告扫描、跳过与失败数；遇到重解析点或读取失败会列出未知项并标记覆盖不完整，不把无法读取误报成仅存在于另一侧。
-- 结果按差异分类：内容不同、仅左侧、仅右侧、左侧较新、右侧较新；「只看差异」可过滤掉相同项。
+- 左右各选一个**文件夹**（递归或只看顶层），或在两侧路径框直接填入**两个文件**的路径（「…」按钮只选文件夹；两侧须同为文件或同为文件夹），点「开始对比」。
+- 默认按「大小 + 最后写入时间」比较，几万个文件也很快；勾选「比对内容哈希」后，对大小相同的文件再算 SHA-256，能识别**大小和时间都相同但内容被改过**的情况。每侧单独报告扫描、跳过与失败数；遇到重解析点或读取失败会列出未知项并标记覆盖不完整，不把无法读取误报成仅存在于另一侧。
+- 结果按差异分类：内容不同、仅左侧、仅右侧、左侧较新、右侧较新；「隐藏相同项」可过滤掉相同项。
 - **结果绑定本次范围**：对比中锁定路径与比较选项；更改路径、递归或哈希选项后清空旧结果。每行定位/复制只使用产出该结果时捕获的路径，不会把旧行套到新输入上。
 - 每行可一键定位到左侧/右侧资源管理器并选中，或复制路径。
 - 典型用途：校验备份是否完整、对比两份配置目录、确认「更新后的程序目录」到底动了哪些文件。
@@ -198,7 +198,7 @@ Windows 11 上的一站式轻量系统管家：**体检与维护（一键体检�
 
 ### 默认打开方式
 
-- 列出本机所有扩展名（实测约 700 个）及其关联程序：扩展名、来源（用户指定 / 系统默认）、关联程序名、ProgID、打开命令。
+- 列出本机所有扩展名（实测约 700 个）及其关联程序：扩展名、来源（用户指定 / 当前用户 / 系统默认）、关联程序名、ProgID、打开命令。
 - 支持按扩展名 / ProgID / 程序名搜索，可只看「用户指定」的项。
 - **为什么不能直接改**：Windows 8 起 `UserChoice` 带哈希签名，直接写注册表会被系统判定篡改并自动重置，所以本工具不硬改关联，只做三件事：
   1. **更改**：跳到系统「默认应用」里该扩展名的设置页（官方支持的唯一可靠路径）；
@@ -207,7 +207,7 @@ Windows 11 上的一站式轻量系统管家：**体检与维护（一键体检�
 
 ### 事件日志诊断
 
-- 拉取 `System` 与 `Application` 两个日志里近 **7 天 / 30 天** 的「错误 + 严重」事件，按 **来源 + 事件 ID + 级别** 归并成一行，显示出现次数、首次/最后时间与示例数据。
+- 拉取 `System` 与 `Application` 两个日志里近 **7 天 / 30 天** 的「错误 + 严重」事件，按 **日志 + 来源 + 事件 ID + 级别** 归并成一行，显示出现次数、首次/最后时间与示例数据。
 - 自动分类：蓝屏/意外关机、应用崩溃、更新失败、磁盘/存储、电源/启动、网络、安全、服务启动失败、证书/加密、COM 组件、性能计数器。
 - 支持复制单条详情、一键打开系统「事件查看器」。
 - 实现上调用系统自带 `wevtutil qe ... /f:xml`，不引入 EventLog NuGet 包。本页仍只读取 `System` / `Application`；「异常与端口」另行读取受权限与审计设置限制的 `Security` / RDP 登录事件，不能把读取失败当作没有事件。
@@ -216,7 +216,7 @@ Windows 11 上的一站式轻量系统管家：**体检与维护（一键体检�
 
 - **已安装补丁**：优先读 CBS 包仓库（`Component Based Servicing\Packages`，Win11 的补丁登记在这里），再兜底读 `Uninstall` 登记项；显示 KB 编号、类别、安装时间。全程本地读取，不联网。
 - **暂停 / 恢复更新**：写 USO 的 `PauseUpdatesStartTime` / `PauseUpdatesExpiryTime`，提供 7 / 14 / 35 天三档，改前自动快照，随时可撤销。
-- **清理更新下载缓存**：临时停止 `wuauserv` → 清空 `C:\Windows\SoftwareDistribution\Download` → 重新启动服务，报告删除文件数与释放空间。
+- **清理更新下载缓存**：`wuauserv` 正在运行时先临时停止（原本已停止的保持停止）→ 删除 `C:\Windows\SoftwareDistribution\Download` 下的文件（子目录保留）→ 恢复原本运行的服务，报告删除文件数与释放空间；无法确认服务已停止时不清理。
 - 顶部状态行显示暂停状态、服务启动类型、缓存体积、是否待重启；检测到组策略配置时会提示「部分开关可能被策略接管」。
 
 ### 网络诊断
@@ -236,7 +236,7 @@ Windows 11 上的一站式轻量系统管家：**体检与维护（一键体检�
   - 清单里 `<ItemType Type="*">` / `Directory` / `Directory\Background` / `Drive` 就是作用域，左侧域树据此分组。
   - **驱动器会继承「文件夹」作用域的项**：VS Code、PowerRename 只声明了 `Directory`，却照样出现在驱动器右键里。所以驱动器分组 = 声明 `Drive` 的 + 被继承的文件夹项，后者在「继承」列标注。
   - 读不到清单的包单独归入「作用域未确认」并置灰，不假装它一定在菜单里。
-  - **两层屏蔽**：勾掉或点「屏蔽」= ① 把该软件所有 `IExplorerCommand` 的 CLSID 写进 `Shell Extensions\Blocked`；② 遍历该软件合并的全部版本包，将 `PackagedCom\Package\...\Class\{CLSID}` 改名为 `.WinKitDisabled`（状态列显示「已屏蔽·深度」）。
+  - **两层屏蔽**：勾选「屏蔽」列或点行内「屏蔽」= ① 把该软件所有 `IExplorerCommand` 的 CLSID 写进 `Shell Extensions\Blocked`；② 遍历该软件合并的全部版本包，将 `PackagedCom\Package\...\Class\{CLSID}` 改名为 `.WinKitDisabled`（状态列显示「已屏蔽·深度」）。
   - 行内「卸载」调用软件自己的卸载程序；卸载后每 3 秒轮询、最多 10 分钟，页内残留卡显示等待、结果或失败。可主动点「复查残留」，按需「定位注册表」或「打开残留目录」；「重新扫描」用于刷新菜单列表，不代替残留复查。
   - 内置项（打开、复制、粘贴、重命名、共享、发送到、属性、显示更多选项）由 Windows 硬编码，无可移除接口。
 - **经典菜单（显示更多选项）**：8 个位置域——文件、文件夹、文件夹空白处、驱动器、桌面空白处、库、发送到、新建。
@@ -244,7 +244,7 @@ Windows 11 上的一站式轻量系统管家：**体检与维护（一键体检�
   - 「改名」= 写 `MUIVerb`，只改显示名
   - 「复制路径」或表格行右键菜单 = 一键复制注册表路径或命令路径
   - 「删除」= 真删注册表项或发送到快捷方式，但删前自动快照，可撤销
-  - 默认视图是「仅第三方 + 高频四域」，减少系统内置项的干扰
+  - 默认开启「仅第三方」筛选，减少系统内置项的干扰；8 个作用域全部列出
 - **发送到**：本质是快捷方式文件，禁用 = 移到 `%APPDATA%\WinKit\SendToBackup`；启用、禁用、删除均包含轻量文件快照，可通过「撤销上一步」或「备份与还原」恢复。
 - **新建**：禁用 = 把 `ShellNew` 键改名，数据保留
 
@@ -264,8 +264,8 @@ Windows 11 上的一站式轻量系统管家：**体检与维护（一键体检�
 - **顽固节点（会自动重建）**：有些软件（典型是 WPS 云盘）每次启动都换一个新 GUID 重新钉上去，所以按单个 ID 关永远关不完。
   这里按显示名把同族 GUID 归组，一次性删掉全部注册项（此电脑 + 导航栏），并能定位/结束重建它的后台进程（如 `wpscloudsvr.exe`）。
   注意：结束进程只影响该软件的后台组件，别去结束你自己正在用的主程序。
-- **快速访问固定项**：可增（选文件夹）、删（取消固定）、调顺序（「应用新顺序」会先全部取消再按列表重钉，过程几秒）
-  - 顺序重建在后台线程执行，界面不会假死；若有项目未能恢复固定，会弹出清单告诉你具体哪几个需要手动重钉，而不是默默当作成功。
+- **快速访问固定项**：可增（选文件夹）、删（取消固定）、调顺序（「应用新顺序」只临时取消并重钉需要移动的文件夹，已按新顺序排好的前段不动，过程几秒）
+  - 顺序重建在后台线程执行，界面不会假死；若有项目未能恢复固定，页内状态会列出具体哪几个需要手动重钉，而不是默默当作成功。
 - 「最近使用」的条目只能读，取消固定请用资源管理器右键
 - 四个导航窗格开关直接写 `Explorer\Advanced`
 
@@ -303,13 +303,13 @@ Windows 11 上的一站式轻量系统管家：**体检与维护（一键体检�
   - 「处理整个文件夹」默认收起，需输入文件夹名确认。这不是卸载；若 Windows 提示永久删除，应取消。处理结果会在页面反馈，记录保存在 `%LOCALAPPDATA%\WinKit\UninstallLogs\`。
 - **软件更新（基于 `winget` 与 `scoop`）**：
   - 点「检查更新」同时比对两类来源：`winget`（调用 Windows 11 内置包管理器）与 `scoop`（读本地 bucket 清单，离线）。列表中直观显示 `当前版本 → 最新版本`。
-  - 支持单软件「更新」与顶栏「一键更新全部」，winget 默认后台静默升级并在状态栏实时显示进度（需要交互的安装器自动切换为交互模式）；Scoop 包走 `scoop update <name>`。
+  - 支持单软件「更新」与顶栏「一键更新全部」，winget 默认后台静默升级并在状态栏实时显示进度（命令带 `--disable-interactivity`，失败时不会自动改为交互安装）；Scoop 包走 `scoop update <name>`。
 - **常用运行库体检与安装**：
-  - 顶部一键切换「常用运行库体检与安装」子视图，本地毫秒级检测四大类共 21 项核心运行库：
+  - 顶部一键切换「常用运行库体检与安装」子视图，本地毫秒级检测四大类共 23 项核心运行库（另列出已安装的其它 Windows App Runtime 版本或架构）：
     - **Visual C++ 运行库**：VC++ 2005 / 2008 / 2010 / 2012 / 2013 / 2015–2022（x86 与 x64 独立检测）
     - **.NET 运行时**：.NET Framework 3.5 (2.0/3.0)、.NET Framework 4.8+、.NET Desktop Runtime 6 / 8 / 9 / 10 (x64)
     - **游戏与多媒体组件**：DirectX 9.0c (June 2010 Runtime)、Microsoft XNA Framework 4.0、OpenAL 音频库
-    - **现代桌面组件**：Microsoft Edge WebView2 Runtime、Windows App Runtime (WinUI 3)
+    - **现代桌面组件**：Microsoft Edge WebView2 Runtime、Windows App Runtime 1.6 x64 (WinUI 3)
   - 缺失项红色高亮标注，支持单项「安装 / 修复」或顶栏「一键补齐缺失运行库」，全部调用系统内置 `winget` 或 `DISM` 官方源安装。
 - **常用系统工具库**：
   - 精选五大类共 22 款纯净无广告高口碑系统增强与装机必备工具：
@@ -343,14 +343,14 @@ Windows 11 上的一站式轻量系统管家：**体检与维护（一键体检�
 
 ### 启动与服务（自启、后台服务与计划任务）
 
-- **开机启动项**：汇总当前用户与系统全局 `Run` / `RunOnce`（含 `WOW6432Node`）及开始菜单「启动」文件夹，接入 Windows 原生 `StartupApproved` 机制实现**无损启用/禁用切换**（改前自动记录注册表快照），并支持打开目录、定位注册表与删除失效项。
+- **开机启动项**：汇总当前用户 `Run` / `RunOnce`、系统全局 `Run`（含 `WOW6432Node`）及开始菜单「启动」文件夹，接入 Windows 原生 `StartupApproved` 机制实现**无损启用/禁用切换**（改前自动记录注册表快照），并支持打开目录、定位注册表与删除启动项（删前快照，可撤销）。
 - **后台服务**：枚举 Win32 服务（默认过滤微软系统核心服务，支持切换查看全部），展示运行状态与启动类型，支持一键「启动 / 停止」及修改自启类型（自动 / 手动 / 禁用，修改前自动保存注册表快照）。
 - **计划任务**：枚举非微软系统内置的第三方定时计划任务，支持一键「启用 / 禁用」与「立即运行」。
 
 ### 系统清理（垃圾缓存清理与大文件扫描）
 
-- **垃圾与缓存清理**：默认勾选系统临时文件 (`%TEMP%`、`C:\Windows\Temp`)、Windows Update 下载缓存、程序崩溃转储 (`CrashDumps` / `Minidump` / `WER`)、显卡着色器缓存、CBS 日志与缩略图缓存；并提供回收站清空、最近文档快捷方式与开发包缓存（NuGet / npm / pip）等可选清理项，支持一键调用 `DISM /StartComponentCleanup` 清理 WinSxS 旧组件存储。扫描分别保留已扫描、跳过、失败和不存在的路径；访问不全时体积/数量标为未知或至少值，不把查询失败的回收站当成空。
-- **大文件扫描**：支持按用户目录或任意磁盘分区扫描 `> 100 MB` 的大文件，扫描过程中仅维护最大的 300 个候选，按真实字节数排序；可主动取消，切换页面后已发起的扫描继续。支持定位文件、复制路径；自动回收入口关闭，需在资源管理器核查后手动处理。
+- **垃圾与缓存清理**：默认勾选系统临时文件 (`%TEMP%`、`C:\Windows\Temp`)、显卡着色器缓存与缩略图缓存；Windows Update 下载缓存、程序崩溃转储 (`CrashDumps` / `Minidump` / `WER`)、CBS 与 DISM 日志、回收站清空、最近文档快捷方式与开发包缓存（NuGet / npm / pip）为可选清理项，支持一键调用 `DISM /StartComponentCleanup` 清理 WinSxS 旧组件存储。扫描分别保留已扫描、跳过、失败和不存在的路径；访问不全时体积/数量标为未知或至少值，不把查询失败的回收站当成空。
+- **大文件扫描**：支持按用户目录或任意磁盘分区扫描 `≥ 100 MB` 的大文件，扫描过程中仅维护最大的 300 个候选，按真实字节数排序；可主动取消，切换页面后已发起的扫描继续。支持定位文件、复制路径；自动回收入口关闭，需在资源管理器核查后手动处理。
 
 ### 系统调优与百宝箱
 
@@ -360,7 +360,7 @@ Windows 11 上的一站式轻量系统管家：**体检与维护（一键体检�
 
 ### 注册表管理
 
-按分类定向扫描，不做全表遍历（单类 3000 条上限，超限会标注结果可能不完整）：
+按分类定向扫描，不做全表遍历（文件关联与策略树最多扫描 3000 项，CLSID 最多 15000 项，超限会标注结果可能不完整）：
 
 | 分类 | 内容 | 可清理 |
 |---|---|---|
@@ -368,7 +368,7 @@ Windows 11 上的一站式轻量系统管家：**体检与维护（一键体检�
 | 右键菜单 | 各域条目汇总，管理请到右键菜单页 | 否 |
 | 文件关联 | `.ext → ProgID → 打开命令` | 否（只报告） |
 | 卸载信息 | 卸载程序已失效的记录 | 是 |
-| 失效残留 | CLSID 的 InprocServer32 指向的 DLL 不存在 | 是 |
+| 失效残留 | CLSID 的 InprocServer32 / LocalServer32 指向的文件不存在 | 是 |
 | 策略与限制 | Policies 树，只展示 | 否 |
 | 环境变量 / PATH | PATH 里已不存在的目录 | 是（只从 PATH 移除该条） |
 
@@ -400,7 +400,7 @@ Windows 11 上的一站式轻量系统管家：**体检与维护（一键体检�
 
 SDK 装在用户目录（避免 UAC）：`%USERPROFILE%\dotnet-sdk\dotnet.exe`，或直接用你机器上任意 `dotnet`（.NET 10 SDK）。
 
-以下命令从仓库根目录运行；构建与探针各自的副作用见命令注释和对应说明。
+以下命令从仓库根目录运行；构建与探针各自的副作用见命令注释和对应说明。Probe 自测、RecoveryProbe、RegistryRemainingProbe、NavigationProbe、ReportProbe、UpdateProbe、UpdateInstallerProbe 等会在 `%TEMP%` 下建立专用夹具，需要测试进程可写的 TEMP；改用隔离 TEMP 目录得到的通过不能替代默认环境的通过证据。
 
 ```powershell
 # 编译
@@ -434,7 +434,6 @@ dotnet run --project tools/Probe -- --selftest
 dotnet run --project tools/Probe -- --journal-selftest
 
 # UI 设置损坏/默认值/有效偏好回归：只写专用临时目录，不改真实 ui.json 或注册表
-# 需要测试进程可写的 TEMP；隔离目录通过不能替代默认环境的通过证据
 dotnet run --project tools/Probe -- --ui-settings-selftest
 
 # 文件原子恢复/备份枚举：仅专用文件夹具，读取 ACL 并验证现有 ADS/创建时间保留，不写真实用户文件或注册表
@@ -444,6 +443,9 @@ dotnet run --project tools/RecoveryProbe -c Release
 
 # 自测异常清理：故意抛错后核对 finally 清除专用 GUID 文件及 HKCU 夹具
 dotnet run --project tools/Probe -- --selftest-cleanup-selftest
+
+# 文件对比与磁盘健康解析回归：只用独立临时夹具和合成磁盘 JSON，不读取真实磁盘健康或修改注册表
+dotnet run --project tools/Probe -- --diff-disk-selftest
 
 # 应用图标只读校验（需 Python + Pillow）：ICO 各尺寸、Windows 原生加载及项目资源声明
 python tools/Generate-AppIcon.py --verify-only
@@ -463,20 +465,35 @@ dotnet run --project tools/MonitorProbe -c Release
 dotnet run --project tools/ProcessProbe -c Release
 dotnet run --project tools/EnvironmentProbe -c Release
 dotnet run --project tools/RemediationProbe -c Release
+dotnet run --project tools/NetworkMutationProbe -c Release
+dotnet run --project tools/SecurityBackupMutationProbe -c Release
+dotnet run --project tools/JournalPrewriteProbe -c Release
 
-# 先构建主应用的 Release，再运行导航生命周期与报告缓存专项
+# 先构建主应用的 Release，再运行引用其 DLL 的导航生命周期、报告缓存与右键菜单写入拒绝回滚专项
 dotnet build src/WinKit/WinKit.csproj -c Release
 dotnet run --project tools/NavigationProbe -c Release
 dotnet run --project tools/ReportProbe -c Release
+dotnet run --project tools/MutationSetterProbe -c Release
+# 产品 DLL + WPF 集成夹具：TEMP、CLI 目录、包和产物都留在工具目录内，详见 tools/IntegrationProbe/README.md
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/IntegrationProbe/Run.ps1
 
 # 更新协议与下载：使用已发布的自包含 EXE 作为只读夹具
 dotnet run --project tools/UpdateProbe -- --fixture dist/publish/WinKit.exe
 
 # Windows 文件替换事务：仅写入探针自己的临时目录，不执行夹具
 dotnet run --project tools/UpdateInstallerProbe -- --fixture dist/publish/WinKit.exe
+
+# 启动探针脚本回归：标签校验只用隔离文件夹具；身份策略只加载纯策略函数，不启动应用或改 token
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/StartupProbe/Test-ArtifactIntegrity.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/StartupProbe/Test-StartupIdentity.ps1
+# 有时限的进程等待（PowerShell 7.4+）：只启动系统 PowerShell 子进程，报告留在 tools/StartupProbe/artifacts/bounded-<id>
+pwsh -NoProfile -File tools/StartupProbe/Test-BoundedProcess.ps1
 ```
 
-`build.cmd` 在 `dist/` 生成 `WinKit-v<版本>-win-x64.exe` 与 `WinKit-v<版本>-win-x64.update.json`。这是内置更新使用的默认 EXE 和配套元数据；普通 solution build 与 Probe 仍使用框架依赖构建，避免项目引用受自包含设置影响。
+`build.cmd` 在 `dist/` 生成 `WinKit-v<版本>-win-x64.exe` 与 `WinKit-v<版本>-win-x64.update.json`，并把普通启动检查报告写入 `dist/WinKit-v<版本>-startup.json`。前两者是内置更新使用的默认 EXE 和配套元数据；普通 solution build 与 Probe 仍使用框架依赖构建，避免项目引用受自包含设置影响。
+
+Probe 自测会在低完整性级别（受限令牌/沙箱）下自动跳过写入类用例并标注 `SKIP`，只读用例照常执行；
+要覆盖快照写入与撤销，请在正常桌面会话（中完整性以上）运行。
 
 ### 本地输出盘点与清理
 
@@ -527,7 +544,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/StartupProbe/Invoke-St
 
 ### 备用构建：压缩自包含版和不带运行时版
 
-在装有 .NET 10 SDK、x64 Desktop Runtime 和 PowerShell 7.4+ 的 Windows 上，运行 `pwsh -File ./build-variants.ps1`。脚本从同一份源码构建两个单文件 EXE，在实际窗口里跑动效自检，并打印精确字节数和 SHA-256；默认输出到 `dist/variants/`。同版本重复构建可用 `-OutputDirectory` 指定新目录，不会覆盖已有 EXE。
+在装有 .NET 10 SDK、x64 Desktop Runtime 和 PowerShell 7.4+ 的 Windows 上，运行 `pwsh -File ./build-variants.ps1`。脚本从同一份源码构建两个单文件 EXE，在实际窗口里跑动效自检，并打印精确字节数和 SHA-256；默认输出到 `dist/variants/`。每个变体还会设为中完整性标签并做无参数普通启动检查，报告写入 `<输出目录>/<变体>-startup.json`；动效自检的进程信息、输出和 `motion.log` 保留在 `<变体>-smoke-<id>` 目录。`-SkipMotionSmoke` 跳过动效自检，`-MotionSmokeTimeoutSeconds`（1–600，默认 90）调整等待上限。同版本重复构建可用 `-OutputDirectory` 指定新目录，不会覆盖已有 EXE。
 
 | 文件名后缀 | 什么时候选 |
 | --- | --- |
@@ -538,16 +555,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/StartupProbe/Invoke-St
 
 更新元数据使用 UTF-8 JSON，固定字段为 `schemaVersion: 1`、字符串 `version`（如 `1.12.0`）、`rid: "win-x64"`、`fileName`（完整 EXE 文件名）、`sha256`（64 位十六进制 SHA-256）与 `size`（64 位整数，EXE 字节数）。哈希和大小都由最终上传的 EXE 计算，发布说明由 GitHub Release 正文提供。标签必须为 `v<项目版本>`，CI 会核对标签、项目版本以及 EXE 的 ProductVersion/FileVersion，并拒绝包含额外散件的发布目录。
 
-自测会在低完整性级别（受限令牌/沙箱）下自动跳过写入类用例并标注 `SKIP`，只读用例照常执行；
-要覆盖快照写入与撤销，请在正常桌面会话（中完整性以上）运行。
-
 ### CI 质量门槛
 
 `build-and-release` 统一处理 `master` 推送、面向 `master` 的 pull request、`v*` 标签及手动构建检查；同一分支或 PR 的新运行取消旧检查；同一标签的发布运行避免并行，并保留正在执行的发布。同一提交推送 `master` 时只自动启动这一条工作流。普通 `master` 推送只生成 `WinKit-v<版本>-win-x64-framework-dependent.exe`，界面 smoke 夹具也不包含运行时；下载后需要 .NET 10 Desktop Runtime（Windows x64），不生成自动更新元数据。`package-variants` 仅保留手动触发，用于单独验证两个可选 EXE；标签发布及主工作流的手动预检仍包含自包含默认包和两个变体。
 
 `v*` 标签或主工作流手动指定现有 `release_tag` 时会创建/更新对应 Release；手动留空则只构建验收，不发布。重跑已有标签的发布会按工作流正文及自动提交说明重新生成发布说明，覆盖网页手工编辑的内容。主构建限时 45 分钟；以工作流断言和本次运行日志为准，以下不是当前工作树已通过测试的声明。
 
-1. **服务层自测**：`tools/Probe --selftest`、`--ui-settings-selftest`、`--recovery-selftest`、`--selftest-cleanup-selftest` 与 npm、软件快照、结果集、注册表剩余审查、导航生命周期、报告缓存专项返回非零即失败；另检查有时限的进程等待与工作区清理隔离夹具。用例数随代码变化，不固定为某个总数。上述自测参数属于 Probe，不是 `WinKit.exe` 的参数。
+1. **服务层自测**：`tools/Probe --selftest`、`--diff-disk-selftest`、`--ui-settings-selftest`、`--recovery-selftest`、`--selftest-cleanup-selftest` 与 npm、软件快照、结果集、注册表剩余审查、导航生命周期、报告缓存专项，暴露面、监测、进程、环境变量、处置、网络写入、右键菜单写入回滚、安全处置/备份写入与快照预写日志夹具，以及在专用 TEMP 下引用 Release 产品 DLL 的 IntegrationProbe 与 PerformanceProbe，返回非零即失败；另检查产物完整性标签、启动身份策略、有时限的进程等待与工作区清理隔离夹具。用例数随代码变化，不固定为某个总数。上述自测参数属于 Probe，不是 `WinKit.exe` 的参数。
 2. **界面离屏自检**：从同一源码生成隔离的布局夹具，运行 `asInvoker`、win-x64 单 EXE；普通 `master` 推送使用框架依赖格式，其余构建使用自包含格式。夹具仅在源码副本中替换截图辅助实现，并按包格式选择更新界面验收路径，绝不发布。Release 使用未经该替换的正式 EXE，并单独验收嵌入清单与默认普通启动。布局夹具检查进程退出码、`SMOKE OK`、模块渲染数量达到工作流要求及关键模块数据、空态/错误原因。另检查列宽拖动、子视图隐藏、应用操作列未挤压或横向溢出、拖放放行、非模态导航/可撤销反馈，以及 15 页错误提示均不遮挡操作按钮。
 3. **更新协议与替换事务**：普通 `master` 推送运行无需 EXE 的 `--preferences-only` 偏好、时钟和文件锁回归；界面夹具还验证框架依赖下载被生产校验拒绝、缓存清空、不能重启且窗口与 PATH 草稿保留。完整协议、成功就绪后的界面交互和替换事务在 PR、标签及手动构建中使用自包含 EXE 验证。更新探针检查正式版筛选、来源及重定向限制、24 小时节流、流式进度、取消/失败清理、版本与自包含单文件校验，并拒绝同版本的框架依赖 EXE；事务探针验证原路径替换、占用、取消、硬链接/目录重解析点防护、失败时保留原文件与成功后的临时保护清理。
 4. **发布清单与普通启动核对**：直接读取 exe 中嵌入的清单，要求 `level="asInvoker"`，拒绝 `level="requireAdministrator"`；最终命名的 EXE 还必须无参数、默认环境通过真实主窗口交互和正常关闭检查，并核对进程 SID 与完整性。这用于验证启动权限模型，不用于保证 SmartScreen 行为。
@@ -564,10 +578,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/StartupProbe/Invoke-St
 - `elevation: ... navigation=nonmodal` / `ux-interactions: ... result=OK`：浏览走正常的非模态导航路径，并检查权限说明与可撤销反馈状态。
 - `ux-backup` / `ux-path` / `ux-diff` / `ux-close`：分别验证完整恢复预览与内容变化拒绝、分作用域草稿和冲突保留、结果与比较范围绑定，以及操作完成后安全关闭。
 - `ux-update: ... result=OK`：在真实更新面板操作按钮，验证手动检查失败重试、更新说明、下载取消/重试/校验、操作忙碌保护、助手就绪后才允许关闭，以及 PATH 草稿丢弃提醒；网络边界使用隔离夹具。
-- `ux-errors: pages=15 buttons=unobstructed result=OK`：逐页显示真实错误提示，检查其不遮挡任何可见操作按钮，并保留截图。
+- `ux-errors: pages=15 buttons=unobstructed result=OK`：逐页显示真实错误提示，检查其不遮挡任何可见操作按钮；本地 `--smoke` 同时保存截图，CI 布局夹具只记录尺寸。
 - `theme: ... visual=True result=OK`：在同一真实窗口验证浅色/深色背景与已创建文本的前景同步切换。
 
-失败时可查看上传的 `smoke-log` artifact，其中包括 `smoke-out/smoke.log`、各模块及错误状态的 PNG 截图，以及标准输出/错误；权限相关写入与真实桌面操作仍需在相应桌面权限下验证。
+失败时可查看上传的 `smoke-log` artifact，其中包括 `smoke-out/smoke.log`、`ci/text-smoke/fixture.json` 以及标准输出/错误，不含截图；权限相关写入与真实桌面操作仍需在相应桌面权限下验证。
 
 ### 权限模型（asInvoker + 按需提权）
 
@@ -584,15 +598,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/StartupProbe/Invoke-St
 
 ```
 src/WinKit/
-  Core/        注册表封装、快照引擎（注册表 + 轻量文件）、Win32 调用、快捷方式与 KnownFolder 解析、MVVM 基建
+  Core/        注册表封装、快照引擎（注册表 + 轻量文件）、Win32 调用、快捷方式与 KnownFolder 解析、MVVM 基建、
+               系统写入安全门、界面动效、值转换器与 Shell STA 读取
   Services/    体检报告与定期维护、系统概览、磁盘健康、SMART 原始属性、系统还原点、进程管理、环境变量、
                右键菜单、一级新菜单、此电脑、导航栏、顽固节点、任务栏与通知区域、应用管理（含 Scoop）、
                卸载残留扫描、驱动管理、启动与服务、系统清理、系统调优、文件占用、文件对比、重复文件、
                默认打开方式、事件日志、Windows 更新、网络诊断、注册表体检、异常与端口证据、安全处置与恢复
     Monitoring/、Anomaly/、DiagnosticHistory/  只读采集协调、异常规则、加密历史与脱敏导出
     Development/ 开发工具目录、来源核验与本机/来宾/登记远端目标
-  ViewModels/  27 个导航模块 + 卸载残留清理 / 任务栏两个子视图 + 壳
-  Views/       27 个模块 UserControl、2 个子视图与对话框
+  ViewModels/  27 个导航模块 + 卸载残留清理 / npm 全局包 / 任务栏 / WinKit 自更新四个子视图 + 壳
+  Views/       27 个模块 UserControl、4 个子视图与 3 个对话框
+  Assets/      应用图标（ICO/PNG）与预览图
   Themes/      颜色与控件样式
 tools/Probe/   只读探测 + 写入自测
 tools/ExposureProbe/、MonitorProbe/、ProcessProbe/、EnvironmentProbe/、RemediationProbe/
@@ -602,14 +618,14 @@ tools/ExposureProbe/、MonitorProbe/、ProcessProbe/、EnvironmentProbe/、Remed
 ## 已知限制
 
 1. 一级菜单的 PackagedCom 项采用 `Shell Extensions\Blocked` + `PackagedCom\Package\...\Class` 改名两层屏蔽；若应用更新版本，Windows 会重新注册新版本的包，届时重新屏蔽一次即可
-2. 快速访问排序靠「全部取消后重钉」，期间列表会短暂清空
+2. 快速访问排序要临时取消固定再重钉：已按新顺序排好的前段不动，其余文件夹会短暂从列表消失，再按新顺序重新固定
 3. `NoDrives` 写完后资源管理器要重启才会刷新显示（「此电脑」页有一键重启资源管理器）；写的是策略键，个别系统还要注销才彻底生效
 4. 驱动器隐藏只作用于当前用户
 5. 文件占用解锁依赖 Restart Manager 服务；在受限会话/沙箱里会退回到「已加载模块扫描」，只能定位 DLL/EXE 类占用
 6. 事件日志页只读 `System` / `Application`；异常与端口另读 `Security` / RDP 登录事件。权限、审计配置与数量上限都会影响覆盖率，不会自动开启审计，也不能把无结果视为没有登录行为
 7. 网络诊断会主动发包；软件/运行库/驱动的检查更新、下载和安装也可能需要网络或受企业策略限制，本地枚举与快照不依赖这些在线来源
 8. **任务栏只能取消固定，不能固定、不能排序**：Windows 11 取消了「固定到任务栏」的公开入口（开始菜单快捷方式与 `shell:AppsFolder` 里的应用，右键都只有「固定到开始屏幕」），没有固定入口也就无从重排
-9. 取消固定走 shell verb，但**成败只看快捷方式是否真的消失**（监听固定项目录的文件变化，最长等 1.5 秒），不看返回值——verb 的返回值在部分系统上不可靠
+9. 取消固定走 shell verb，但**成败只看快捷方式是否真的消失**（监听固定项目录的文件变化，每个 verb 最长等 2 秒，超时后再复查文件），不看返回值——verb 的返回值在部分系统上不可靠
 10. 通知区域图标只能改显隐（`IsPromoted`），**不能调顺序**：顺序由系统内部的 `UIOrderList` 哈希决定，算法未公开
 11. 卸载残留扫描是启发式的：完全同名判「确定」，只包含软件名的判「可能」。发布者名相同（如 `The Quark Authors`）、缓存目录、第三方工具里出现的同名片段都会落到「可能」一栏，需要人工勾选
 12. 默认扫描深度 3 层（约 1.4 万个目录、4 秒左右）；装得很深的残留（`scoop\persist\<app>` 这类）必须用「深度扫描」，那是递归全扫，耗时按分钟计

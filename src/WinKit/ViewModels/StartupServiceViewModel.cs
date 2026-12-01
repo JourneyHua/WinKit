@@ -1,5 +1,4 @@
 using System.Collections.ObjectModel;
-using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using WinKit.Core;
@@ -99,7 +98,6 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
                 _ = LoadTasksAsync();
                 return;
             }
-            ApplyFilter();
         }
     }
 
@@ -315,6 +313,7 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
         try
         {
             RunGlobalWrite(() => _service.SetStartupEnabled(item, enabled));
+            SetError("");
             _status($"{(enabled ? "已启用" : "已禁用")}开机自启：{item.Name}");
             ApplyFilter();
         }
@@ -375,6 +374,7 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
         try
         {
             RunGlobalWrite(() => _service.DeleteStartupItem(item));
+            SetError("");
             _allStartups.Remove(item);
             Startups.Remove(item);
             ApplyFilter();
@@ -446,12 +446,13 @@ public sealed class StartupServiceViewModel : ObservableObject, IModule
 
         if (picked is null) return;
 
-        var newType = picked.StartsWith("自动") ? 2 : picked.StartsWith("手动") ? 3 : 4;
+        var newType = picked.StartsWith("自动", StringComparison.Ordinal) ? 2 : picked.StartsWith("手动", StringComparison.Ordinal) ? 3 : 4;
         if (newType == item.StartType || IsBusy || !MutationGuard.CanWrite(this)) return;
 
         try
         {
             RunGlobalWrite(() => _service.SetServiceStartType(item, newType));
+            SetError("");
             _status($"已将「{item.DisplayName}」设为：{item.StartTypeText}");
         }
         catch (Exception ex)

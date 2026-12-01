@@ -8,6 +8,7 @@ public sealed record RegisteredToolPath(string TargetId, string ToolId, string P
 public sealed class DevelopmentPathRegistry
 {
     private readonly string _path;
+    private static readonly JsonSerializerOptions IndentedJsonOptions = new() { WriteIndented = true };
     public DevelopmentPathRegistry(string? path = null) => _path = path ?? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WinKit", "environment-paths.json");
     public IReadOnlyList<RegisteredToolPath> Load()
     {
@@ -33,7 +34,7 @@ public sealed class DevelopmentPathRegistry
         ValidateUnique(items);
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(_path))!);
         var temp = _path + ".tmp";
-        File.WriteAllText(temp, JsonSerializer.Serialize(items, new JsonSerializerOptions { WriteIndented = true }));
+        File.WriteAllText(temp, JsonSerializer.Serialize(items, IndentedJsonOptions));
         File.Move(temp, _path, true);
     }
     private static void ValidateUnique(IEnumerable<RegisteredToolPath> items)

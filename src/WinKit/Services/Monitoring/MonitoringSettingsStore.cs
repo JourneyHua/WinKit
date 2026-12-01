@@ -43,7 +43,7 @@ public sealed class MonitoringUserDataProtector : IMonitoringDataProtector
             // Explicitly clear unmanaged plaintext before releasing allocations.
             if (input.Data != 0) { Marshal.Copy(new byte[input.Size], 0, input.Data, input.Size); Marshal.FreeHGlobal(input.Data); }
             if (entropy.Data != 0) Marshal.FreeHGlobal(entropy.Data);
-            if (output.Data != 0) LocalFree(output.Data);
+            if (output.Data != 0) { if (!protect && output.Size > 0) Marshal.Copy(new byte[output.Size], 0, output.Data, output.Size); LocalFree(output.Data); }
             if (description != 0) LocalFree(description);
         }
     }

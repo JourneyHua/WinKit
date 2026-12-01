@@ -47,7 +47,7 @@ public sealed class AppUpdateViewModel : ObservableObject, IDisposable
         var version = currentVersion ?? typeof(AppUpdateViewModel).Assembly.GetName().Version ?? new Version(1, 0, 0);
         _currentVersion = new Version(version.Major, version.Minor, Math.Max(0, version.Build));
         CheckCommand = new RelayCommand(() => _ = CheckAsync(true), () => !IsWorking);
-        DownloadCommand = new RelayCommand(() => _ = DownloadAsync(), () => _release is not null && _download is null && !IsWorking);
+        DownloadCommand = new RelayCommand(() => _ = DownloadAsync(), () => CanDownload);
         RestartCommand = new RelayCommand(() => _ = RestartAsync(), CanRestart);
         CancelCommand = new RelayCommand(Cancel, () => CanCancel);
         EntryCommand = new RelayCommand(TogglePanel, () => !IsPreparing);
@@ -122,7 +122,7 @@ public sealed class AppUpdateViewModel : ObservableObject, IDisposable
         set
         {
             try { _service.AutomaticChecksEnabled = value; _automaticChecksEnabled = value; OnPropertyChanged(); }
-            catch (Exception ex) { ErrorText = "无法保存更新偏好：" + ex.Message; IsPanelOpen = true; }
+            catch (Exception ex) { ErrorText = "无法保存更新偏好：" + ex.Message; IsPanelOpen = true; OnPropertyChanged(); } // 保存失败时让复选框回到实际值
         }
     }
     public string Title => _release is null ? "WinKit 更新" : $"WinKit {_release.VersionText} 可更新";
@@ -259,7 +259,7 @@ public sealed class AppUpdateViewModel : ObservableObject, IDisposable
             var progress = new Progress<AppUpdateProgress>(value =>
             {
                 if (_closed || !_isDownloading) return;
-                DownloadPercent = value.TotalBytes > 0 ? Math.Clamp(value.BytesReceived * 100d / value.TotalBytes, 0, 100) : 0;
+                DownloadPercent = value.Percent;
                 ProgressText = $"{FormatSize(value.BytesReceived)} / {FormatSize(value.TotalBytes)}";
                 OnPropertyChanged(nameof(EntryText));
             });

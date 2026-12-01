@@ -16,7 +16,7 @@ internal static class SystemResultUxFixture
     {
         var root = Path.Combine(fixtureRoot, "system-result-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
-        VerifyCache(check, root);
+        VerifyCache(check);
         VerifyTaskBackup(check, root);
         VerifyRestoreRead(check);
         VerifyRestoreViewModel(check);
@@ -25,7 +25,7 @@ internal static class SystemResultUxFixture
         VerifyWriteGuards(check, root);
     }
 
-    private static void VerifyCache(Action<bool, string> check, string root)
+    private static void VerifyCache(Action<bool, string> check)
     {
         var calls = new List<string>();
         var cleanCalls = 0;

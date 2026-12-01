@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.IO;
 using System.Security.AccessControl;
 using System.Text;
@@ -54,9 +53,9 @@ public partial class App : Application
             return;
         }
 
-        // 这里以前没有 else 分支：随手传一个不认识的开关——最典型的是把 tools/Probe 的
-        // --selftest 当成 WinKit.exe 的参数——不会报错，会静默启动完整 GUI 并弹 UAC，
-        // 让人以为工具坏了或是自测跑起来了。宁可明确拒绝，也不要糊里糊涂跑起来。
+        // 不认识的开关明确拒绝：最典型的是把 tools/Probe 的 --selftest 当成 WinKit.exe 的参数。
+        // 不拒绝的话不会报错，而是静默启动完整 GUI，让人以为工具坏了或是自测跑起来了；
+        // 所以输出用法并以退出码 2 结束，宁可明确拒绝，也不要糊里糊涂跑起来。
         var badSwitches = arguments
             .Where(a => a.StartsWith("-", StringComparison.Ordinal) && !KnownSwitches.Contains(a))
             .ToList();
@@ -1223,11 +1222,6 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// 列宽布局自检：把每个列的实际宽度、表头文字宽度、DataGrid 视口宽度都打出来。
-    /// 光看截图只能判断"右边被切了"，看不出是哪一列吃掉太多宽度，
-    /// 也算不出"还要收多少才不出现横向滚动条"。
-    /// </summary>
-    /// <summary>
     /// 找到当前真正显示着的 DataGrid。子视图叠放时隐藏的表格还在可视树里，
     /// 用 FindDescendant 会拿到第一个（可能是隐藏的），量出来的列宽毫无意义。
     /// </summary>
@@ -1248,6 +1242,11 @@ public partial class App : Application
         return null;
     }
 
+    /// <summary>
+    /// 列宽布局自检：把每个列的实际宽度、表头文字宽度、DataGrid 视口宽度都打出来。
+    /// 光看截图只能判断"右边被切了"，看不出是哪一列吃掉太多宽度，
+    /// 也算不出"还要收多少才不出现横向滚动条"。
+    /// </summary>
     private static string ColumnLayoutCheck(DependencyObject root)
     {
         // 子视图是叠在一起的，隐藏的那些 DataGrid 仍然留在可视树里，

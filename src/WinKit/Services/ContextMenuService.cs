@@ -328,7 +328,6 @@ public sealed class ContextMenuService
         entry.RegistryPath = target;
         entry.CommandPath = target;
         entry.HiveText = enabled ? "用户文件夹" : "已移入备份";
-        Native.NotifyAssociationsChanged();
     }
 
     private void ToggleShellNew(MenuEntry entry, bool enabled)
@@ -359,13 +358,24 @@ public sealed class ContextMenuService
         });
     }
 
-    private static void MoveKey(HiveKind hive, string from, string to)
+    /// <summary>
+    /// 注册表没有原生重命名：捕获整棵树 → 写到新路径 → 删旧路径。
+    /// 快照节点存的是绝对路径，子键必须一起换前缀，否则还原会因父子路径不一致被拒绝。
+    /// 旧路径删不掉时抛出，交给日志自动回滚，不能留下新旧两份却报成功。
+    /// </summary>
+    internal static void MoveKey(HiveKind hive, string from, string to)
     {
         var snapshot = SnapshotEngine.Capture(hive, from);
-        snapshot.SubKey = to;
+        Rebase(snapshot);
         snapshot.Existed = true;
         SnapshotEngine.Restore(snapshot);
-        Reg.DeleteTree(RegPath.Of(hive, from));
+        Reg.DeleteTreeOrThrow(RegPath.Of(hive, from));
+
+        void Rebase(SnapshotKey node)
+        {
+            node.SubKey = to + node.SubKey[from.Length..];
+            foreach (var child in node.Children) Rebase(child);
+        }
     }
 
     public void Delete(MenuEntry entry)
@@ -387,7 +397,7 @@ public sealed class ContextMenuService
                     new[] { entry.RegistryPath, activeFile, backupFile });
                 break;
             case MenuEntryKind.ShellNew:
-                // ShellNew 的 Id 是 "{hive}:new:{ext}"，不能走 ParseId（会得到 "new:.txt" 这种不存在的键）
+                // ShellNew 的 Id 是 "{hive}:new:{ext}"：ParseId 只用来取 hive，它给出的键路径（"new:.txt"）不存在，要按扩展名重拼
                 var (newHive, _) = ParseId(entry.Id);
                 var newActive = $@"Software\Classes\{entry.KeyName}\ShellNew";
                 var newDisabled = newActive + ".WinKitDisabled";
@@ -397,14 +407,14 @@ public sealed class ContextMenuService
                     (newHive, newDisabled)
                 }, () =>
                 {
-                    Reg.DeleteTree(RegPath.Of(newHive, newActive));
-                    Reg.DeleteTree(RegPath.Of(newHive, newDisabled));
+                    Reg.DeleteTreeOrThrow(RegPath.Of(newHive, newActive));
+                    Reg.DeleteTreeOrThrow(RegPath.Of(newHive, newDisabled));
                 });
                 break;
             default:
                 var (hive, subKey) = ParseId(entry.Id);
                 _journal.Record($"删除菜单项：{entry.DisplayName}", new[] { (hive, subKey) },
-                    () => Reg.DeleteTree(RegPath.Of(hive, subKey)));
+                    () => Reg.DeleteTreeOrThrow(RegPath.Of(hive, subKey)));
                 break;
         }
 
@@ -577,7 +587,7 @@ public sealed class ContextMenuService
         var lower = path.ToLowerInvariant();
 
         if (lower.Contains(@"\windows\system32") || lower.Contains(@"\windows\syswow64") ||
-            lower.StartsWith(@"c:\windows\") || lower.Contains(@"\windows\explorer"))
+            lower.StartsWith(@"c:\windows\", StringComparison.Ordinal) || lower.Contains(@"\windows\explorer"))
             return "Windows";
 
         foreach (var marker in new[] { @"\program files (x86)\", @"\program files\", @"\programdata\" })

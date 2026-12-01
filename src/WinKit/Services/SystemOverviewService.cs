@@ -11,7 +11,7 @@ public sealed class OverviewItem
     public string Value { get; init; } = "";
     public string Detail { get; init; } = "";
 
-    /// <summary>ok / warn / bad / 空（普通信息）</summary>
+    /// <summary>ok / warn / bad / unknown（未能确认）/ 空（普通信息）</summary>
     public string Level { get; init; } = "";
 
     public string LevelText => Level switch
@@ -278,7 +278,6 @@ public sealed class SystemOverviewService
             Level = secureBoot == 1 ? "ok" : secureBoot == 0 ? "warn" : "unknown"
         });
 
-        // 系统盘剩余空间告警已在存储卡片里，这里补一条内存压力
         return new OverviewCard { Title = "健康与安全", Subtitle = "重启、防护与启动安全", Items = items };
     }
 

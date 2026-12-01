@@ -142,6 +142,7 @@ internal static class Program
         vm.DeleteBackupCommand.Execute(row);
         Check(File.Exists(path) && host.Changes.Count == 0, "Backup canceled delete keeps fixture file and does not acquire busy");
         MessageBox.Response = () => MessageBoxResult.OK;
+        vm.Backups.Add(row); // The fake refresh above emptied the list; re-add so the removal is observable.
         vm.DeleteBackupCommand.Execute(row);
         Check(!File.Exists(path) && !vm.Backups.Contains(row) && !host.Busy && !BackupBusy(vm) && host.Changes.SequenceEqual(new[] { true, false }), "Backup deletes only fixture file inside complete global busy lifecycle");
         journal.IsOperationActive = true;

@@ -20,7 +20,7 @@
 - IntegrationProbe 使用已编译产品 DLL 和隔离夹具；运行方法见其 README。
 - PerformanceProbe 会打开真实 WPF 窗口并读取本机数据，比较前须核对程序集哈希与探针契约。
 - StartupProbe 是无参数正常启动；监测、历史、更新检查和 UI 设置沿用当前用户配置。
-- Probe 的 `--selftest` / `--journal-selftest` / `--selftest-cleanup-selftest` 包含专用 HKCU 键写入；`--ui-settings-selftest`、`--recovery-selftest` 与独立 RecoveryProbe 仅用专用文件夹具。
+- Probe 的 `--selftest` / `--journal-selftest` / `--selftest-cleanup-selftest` 包含专用 HKCU 键写入；`--ui-settings-selftest`、`--recovery-selftest`、`--diff-disk-selftest` 与独立 RecoveryProbe 仅用专用文件夹具。
 - `WinKit.exe --maintain` 会真实清理文件，不作为构建或回归检查。
 - 真实系统、注册表、安装卸载或安全配置操作仅在任务明确授权的环境运行；普通浏览不等于无落盘。
 - 不修改主机/用户持久 TEMP、权限、设置或安全策略来掩盖验收失败。

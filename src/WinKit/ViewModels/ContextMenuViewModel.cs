@@ -506,6 +506,11 @@ public sealed class ContextMenuViewModel : ObservableObject, IModule, IModuleAct
     private void ToggleBlock(NewMenuItem? item)
     {
         if (item is null || !EnsureCanMutate()) return;
+        if (Native.RequireAdmin("屏蔽或恢复一级菜单项") is { } adminNeeded)
+        {
+            SetError(adminNeeded);
+            return;
+        }
 
         var target = !item.IsBlocked;
         try
@@ -619,7 +624,8 @@ public sealed class ContextMenuViewModel : ObservableObject, IModule, IModuleAct
         {
             var still = await Task.Run(() => _uninstall.FindStillRegistered(watching.Clsids));
             if (_disposed || generation != _watchGeneration) return;
-            if (still.Count == 0)
+            // 页面加载或复查进行中时 ReportResidualAsync 会直接跳过：先保持监测，下一轮再报告，免得停止监测后报告丢失。
+            if (still.Count == 0 && !IsLoading)
             {
                 StopWatch();
                 await ReportResidualAsync(watching);
@@ -655,8 +661,9 @@ public sealed class ContextMenuViewModel : ObservableObject, IModule, IModuleAct
             {
                 var found = _uninstall.CheckResidual(item.DisplayName, item.Location, item.Clsids);
                 var folder = found.Any(i => i.StartsWith("安装目录仍然存在且非空：", StringComparison.Ordinal));
-                var registry = _uninstall.FindStillRegistered(item.Clsids).Count > 0
-                               || item.Clsids.Any(ContextMenuService.IsBlocked);
+                // CheckResidual 已查过 PackagedCom 登记和屏蔽列表（UninstallService 中的这两条文案），直接按结果判断，不再重复扫描注册表。
+                var registry = found.Any(i => i.Contains("登记在 PackagedCom 里", StringComparison.Ordinal)
+                                              || i.StartsWith("屏蔽列表里还留着", StringComparison.Ordinal));
                 return (issues: found, hasFolder: folder, hasRegistry: registry);
             });
             if (_disposed) return;
@@ -805,7 +812,7 @@ public sealed class ContextMenuViewModel : ObservableObject, IModule, IModuleAct
             Rollback(item, blocked);
             return;
         }
-        if (Native.RequireAdmin("修改「新建」菜单") is { } adminNeeded)
+        if (Native.RequireAdmin("屏蔽或恢复一级菜单项") is { } adminNeeded)
         {
             Rollback(item, blocked);
             SetError(adminNeeded);

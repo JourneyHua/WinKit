@@ -272,7 +272,7 @@ internal static class Program
                 handles = after.Handles - before.Handles, gen0 = after.Gen0 - before.Gen0, gen1 = after.Gen1 - before.Gen1, gen2 = after.Gen2 - before.Gen2 },
             currentModule = _vm.SelectedNav?.Key, subView = model?.GetType().GetProperty("SubView")?.GetValue(model), counts,
             status = _vm.StatusText, summary = model?.GetType().GetProperty("SummaryText")?.GetValue(model),
-            error = model?.GetType().GetProperty("ErrorMessage")?.GetValue(model),
+            error = model?.GetType().GetProperty("ErrorText")?.GetValue(model),
             hwndCreated = new WindowInteropHelper(_window).Handle != IntPtr.Zero, views, grids,
             automaticUpdaterStarted = false, heartbeatMaxDelayMs = HeartbeatDelays.Count == 0 ? 0 : HeartbeatDelays.Max() });
         Console.WriteLine($"{name}: ready={elapsedMs:F1}ms call={callMs:F1}ms private={after.PrivateBytes / 1048576.0:F1}MiB working={after.WorkingSetBytes / 1048576.0:F1}MiB alloc={(after.TotalAllocatedBytes - before.TotalAllocatedBytes) / 1048576.0:F1}MiB cpu={after.CpuMs - before.CpuMs:F1}ms handles={after.Handles}");

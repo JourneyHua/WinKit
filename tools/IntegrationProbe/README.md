@@ -20,7 +20,7 @@ dotnet build tools/IntegrationProbe/IntegrationProbe.csproj -c Release "-p:WinKi
 dotnet tools/IntegrationProbe/bin/Release/net10.0-windows/IntegrationProbe.dll --assembly-dir $assemblyDir --output-dir tools/IntegrationProbe/artifacts
 ```
 
-The default artifact is `artifacts/integration-report.json`; screenshots are disabled unless `--capture-screenshot` is supplied directly to the probe. An optional screenshot contains the arranged WPF client area, excluding native title-bar chrome.
+`Run.ps1` writes `tools/IntegrationProbe/artifacts/integration-report.json` by default; run directly without `--output-dir`, the probe writes `integration-results/integration-report.json` next to `IntegrationProbe.dll`. Screenshots are disabled unless `--capture-screenshot` is supplied directly to the probe. An optional screenshot contains the arranged WPF client area, excluding native title-bar chrome.
 
 ## Coverage and safety
 

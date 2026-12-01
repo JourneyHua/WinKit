@@ -247,8 +247,6 @@ public sealed class SystemRestoreViewModel : ObservableObject, IModule
             return;
         }
 
-        if (IsBusy) return;
-
         if (ProtectionStateKnown && !_protectionEnabled)
         {
             SetError("该卷系统保护未开启：请打开系统保护设置确认");
@@ -401,18 +399,19 @@ public sealed class SystemRestoreViewModel : ObservableObject, IModule
             return;
         }
 
-        if (IsBusy) return;
-
         if (!enable)
         {
             var confirm = MessageBox.Show(
-                "关闭系统保护会**删除该驱动器上已有的全部还原点**，并停止后续自动创建。\n\n确定关闭吗？",
+                "关闭系统保护会删除该驱动器上已有的全部还原点，并停止后续自动创建。\n\n确定关闭吗？",
                 "关闭系统保护",
                 MessageBoxButton.OKCancel,
                 MessageBoxImage.Warning, MessageBoxResult.Cancel);
 
             if (confirm != MessageBoxResult.OK) return;
         }
+
+        // 确认框期间可能已开始其他操作，真正写入前复查。
+        if (IsBusy) return;
 
         IsBusy = true;
         try

@@ -91,7 +91,7 @@ public sealed class DiagnosticsViewModel : ObservableObject, IModule, IDisposabl
     public DiagnosticIssue? SelectedGuidance => SelectedAlert is { } alert ? DiagnosticGuidance.ForAlert(alert) : null;
     public int SelectedTabIndex { get => _selectedTabIndex; set => Set(ref _selectedTabIndex, value); }
     public NetworkConnectionItem? SelectedConnection { get => _selectedConnection; set { if (Set(ref _selectedConnection, value)) AllowSourceCommand.RaiseCanExecuteChanged(); } }
-    public string SelectedEvidence => SelectedAlert is null ? "选择告警查看原始采集证据与时间。" : $"{SelectedAlert.Title}\n首次 {SelectedAlert.FirstSeen:yyyy-MM-dd HH:mm:ss} · 最近 {SelectedAlert.LastSeen:yyyy-MM-dd HH:mm:ss}\n{SelectedAlert.Detail}\n" + string.Join("\n", SelectedAlert.Evidence);
+    public string SelectedEvidence => SelectedAlert is null ? "选择告警查看原始采集证据与时间。" : $"{SelectedAlert.Title}\n首次 {SelectedAlert.FirstSeen.ToLocalTime():yyyy-MM-dd HH:mm:ss} · 最近 {SelectedAlert.LastSeen.ToLocalTime():yyyy-MM-dd HH:mm:ss}\n{SelectedAlert.Detail}\n" + string.Join("\n", SelectedAlert.Evidence);
     public IReadOnlyList<DiagnosticIssue> PriorityIssues => _priorityIssues;
     public IReadOnlyList<DiagnosticIssue> AllPriorityIssues => _allPriorityIssues;
     public bool HasPriorityIssues => AllPriorityIssues.Count > 0;
@@ -116,8 +116,8 @@ public sealed class DiagnosticsViewModel : ObservableObject, IModule, IDisposabl
         : Snapshot.Collectors.Count == 0 ? "等待首次采集 · 状态尚未知"
         : UnavailableSourceCount > 0 ? $"{UnavailableSourceCount} 个采集源不可用/过期 · 保留最近证据"
         : Snapshot.Alerts.Any(a => a.IsStale) ? "部分证据已过期 · 当前状态待重新确认"
-        : CoverageGapCount > 0 ? $"{CoverageGapCount} 项采集覆盖缺口 · 最近更新 {Snapshot.CapturedAt:HH:mm:ss}"
-        : $"只读监测 · 最近更新 {Snapshot.CapturedAt:HH:mm:ss}";
+        : CoverageGapCount > 0 ? $"{CoverageGapCount} 项采集覆盖缺口 · 最近更新 {Snapshot.CapturedAt.ToLocalTime():HH:mm:ss}"
+        : $"只读监测 · 最近更新 {Snapshot.CapturedAt.ToLocalTime():HH:mm:ss}";
     public string Summary => !MonitoringEnabled ? "持续监测已关闭" : Snapshot.Collectors.Count == 0 ? "正在初始化监测…"
         : $"{ActiveWarningCount} 项未静音警告（{AllPriorityIssues.Count} 类） · {Snapshot.Alerts.Count(a => a.Severity == AnomalySeverity.Information)} 条信息观察 · {UnavailableSourceCount} 个采集源不可用/过期";
     public string CommitHeadroom => Snapshot.System?.CommitAvailableBytes is long n ? $"系统提交余量 {ThisPcService.FormatSize(n)}" : "系统提交余量尚不可用";
@@ -311,7 +311,7 @@ public sealed class DiagnosticsViewModel : ObservableObject, IModule, IDisposabl
     private async Task ExportAsync()
     {
         if (_monitor is null || IsWorking) return;
-        var dialog = new Microsoft.Win32.SaveFileDialog { Filter = "脱敏 JSONL|*.jsonl", FileName = $"WinKit-Monitor-{DateTime.Now:yyyyMMdd-HHmmss}.jsonl", OverwritePrompt = true };
+        var dialog = new Microsoft.Win32.SaveFileDialog { Filter = "脱敏 JSONL|*.jsonl", FileName = $"WinKit-Monitor-{DateTime.Now:yyyyMMdd-HHmmss}.jsonl", OverwritePrompt = false };
         if (dialog.ShowDialog() != true) return;
         if (File.Exists(dialog.FileName)) { Message = "为保护已有文件，请选择一个新文件名。"; return; }
         IsWorking = true;

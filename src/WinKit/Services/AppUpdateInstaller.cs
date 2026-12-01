@@ -1,9 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Globalization;
 using System.IO;
 using System.IO.Pipes;
-using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using static WinKit.Services.AppUpdateInstallerNative;
@@ -371,7 +369,6 @@ public sealed class AppUpdateInstaller
                 {
                     AppUpdateInstallerMessage? message;
                     try { message = await incoming.ConfigureAwait(false); } catch (IOException) { message = null; }
-                    if (message?.Kind == "cancel") return false;
                     if (message is not null) return false;
                     incoming = null; // committed Dispose closes the pipe; only the fixed process handle now governs exit
                 }
@@ -421,7 +418,6 @@ public sealed class AppUpdateInstaller
             updated ? "complete" : code is "verification-failed" ? code : "replace-failed" }) start.ArgumentList.Add(value);
         // This process inherited the original token, so its direct child has exactly the original identity/elevation.
         using var child = Process.Start(start) ?? throw new IOException("更新已结束，但无法重新启动 WinKit。");
-        await Task.CompletedTask.ConfigureAwait(false);
     }
 
     internal static string MessageForCode(string code) => code switch

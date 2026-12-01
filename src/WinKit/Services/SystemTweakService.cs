@@ -299,7 +299,11 @@ public sealed class SystemTweakService
     {
         // 身份先于端口快照：查询期间新出现或复用 PID 的进程不能借用旧端口记录被结束。
         var identities = await Task.Run(ReadPortProcessSnapshot);
-        var (_, stdout, _) = await AppManagerService.RunProcessAsync("netstat.exe", "-ano", TimeSpan.FromSeconds(15));
+        var (code, stdout, err) = await AppManagerService.RunProcessAsync(
+            "netstat.exe", "-ano", TimeSpan.FromSeconds(15), AppManagerService.GetOemEncoding());
+        // 失败或超时的输出可能不完整，不能当作「共 0 条」或完整端口表展示。
+        if (code != 0)
+            throw new InvalidOperationException(string.IsNullOrWhiteSpace(err) ? $"netstat 退出码 {code}" : err.Trim());
         return await Task.Run(() => ParseNetstatOutput(stdout, identities));
     }
 
@@ -404,7 +408,8 @@ public sealed class SystemTweakService
 
     public async Task<(bool Success, string Message)> RunNetworkRepairCommandAsync(string title, string fileName, string args)
     {
-        var (code, output, err) = await AppManagerService.RunProcessAsync(fileName, args, TimeSpan.FromSeconds(20));
+        var (code, output, err) = await AppManagerService.RunProcessAsync(
+            fileName, args, TimeSpan.FromSeconds(20), AppManagerService.GetOemEncoding());
         if (code == 0)
             return (true, $"{title} 执行成功");
 

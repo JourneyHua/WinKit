@@ -520,7 +520,8 @@ internal static class Program
             Check("系统概览每项都有标签与值",
                 overviewCards.SelectMany(c => c.Items).All(i => !string.IsNullOrWhiteSpace(i.Label) && !string.IsNullOrWhiteSpace(i.Value)));
             Check("系统概览不把 Windows 11 显示成 Windows 10",
-                overviewCards[0].Items.Any(i => !i.Value.Contains("Windows 10")));
+                !OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000)
+                || overviewCards[0].Items.All(i => !i.Value.Contains("Windows 10")));
 
             var updateState = new WindowsUpdateService(journal).LoadState();
             Check("Windows 更新状态可读", updateState.ServiceStateText.Length > 0);
@@ -809,7 +810,7 @@ internal static class Program
                     && scopedScan.Items.Any(item => item.Path == sibling && item.CanClean)
                     && scopedScan.Items.All(item => item.Path != installedSubfolder));
                 Check("文件关联类残留不可清理（UserChoice 有哈希签名）",
-                    scanResult.Items.Where(i => i.Kind == ResidualKind.FileAssociation).All(i => !i.CanClean));
+                    !new ResidualItem { Kind = ResidualKind.FileAssociation }.CanClean);
                 Check("清理动作不碰文件关联",
                     new ResidualScanService()
                         .Scan(new ResidualScanRequest
@@ -1802,7 +1803,11 @@ internal static class Program
         }
         finally
         {
-            Reg.DeleteTree(RegPath.Hkcu(registryRoot));
+            if (!Reg.DeleteTree(RegPath.Hkcu(registryRoot)))
+            {
+                failures++;
+                Console.WriteLine("  FAIL  注册表夹具清理：HKCU\\" + registryRoot);
+            }
             try { Directory.Delete(workDir, true); }
             catch (Exception ex)
             {

@@ -232,7 +232,7 @@ internal static class Program
         VerifyBusyAndNavigation();
         PopulateOverviewFixtures(overview: (OverviewViewModel)_vm.CurrentViewModel!);
 
-        RenderAndInspect("overview", width:1024, height:680, screenshotPath:null);
+        RenderAndInspect("overview", width:1024, height:680);
         Check(MeasuredClientSizeFits(_window, 1024, 680), "overview content arranged inside 1024x680 outer window");
         if (_captureScreenshot)
         {
@@ -258,9 +258,9 @@ internal static class Program
             Navigate(key);
             if (key == "devtools")
                 Check(_vm.CurrentViewModel is EnvironmentManagerViewModel environment && GetField<bool>(environment, "_initialized"), "EnvironmentManager fixture prevents real local/remote scan");
-            RenderAndInspect(key, layoutWidth, layoutHeight, null);
+            RenderAndInspect(key, layoutWidth, layoutHeight);
             Check(MeasuredClientSizeFits(_window, layoutWidth, layoutHeight), key + " content arranged inside " + layoutWidth + "x" + layoutHeight + " outer window (requested 1280x820)");
-            RenderAndInspect(key, 1024, 680, null);
+            RenderAndInspect(key, 1024, 680);
             Check(MeasuredClientSizeFits(_window, 1024, 680), key + " content arranged inside minimum 1024x680 outer window");
         }
     }
@@ -481,7 +481,7 @@ internal static class Program
         Check(_vm.SelectedNav == item && _vm.CurrentViewModel == item.ViewModel, "navigates to " + key);
     }
 
-    private static void RenderAndInspect(string page, double width, double height, string? screenshotPath)
+    private static void RenderAndInspect(string page, double width, double height)
     {
         _window.Width = width; _window.Height = height;
         _window.UpdateLayout(); DrainDispatcher(); _window.UpdateLayout();
@@ -522,7 +522,6 @@ internal static class Program
             ScrollViewports = elements.OfType<ScrollViewer>().Where(s => s.ActualHeight > 0).Select(s => new { s.ActualWidth, s.ActualHeight, s.ViewportHeight, s.ScrollableHeight, s.ScrollableWidth }).ToArray()
         });
         if (page == "overview") InspectOverviewVisibility(view, width, height);
-        if (screenshotPath is not null) SaveScreenshot(root, screenshotPath);
     }
 
     private static void InspectDiagnosticGuidance(UserControl view)
@@ -607,11 +606,6 @@ internal static class Program
         Check(reachableTitles == overview.Cards.Count, "every expanded hardware card is reachable by scrolling at " + width + "x" + height);
         details.IsExpanded = false; scroll.ScrollToTop(); DrainDispatcher(); _window.UpdateLayout();
         LayoutMeasurements.Add(new { Page = "overview-priority-visibility", RequestedWindowWidth = width, RequestedWindowHeight = height, WindowWidth = _window.ActualWidth, WindowHeight = _window.ActualHeight, PriorityIssues = issues.Items.Count, HardwareCards = overview.Cards.Count, DetailsCollapsed = !details.IsExpanded });
-    }
-
-    private static IEnumerable<DependencyObject> Ancestors(DependencyObject element)
-    {
-        for (var parent = VisualTreeHelper.GetParent(element); parent is not null; parent = VisualTreeHelper.GetParent(parent)) yield return parent;
     }
 
     private static void SaveScreenshot(FrameworkElement element, string path)

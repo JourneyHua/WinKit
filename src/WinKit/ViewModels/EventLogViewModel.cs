@@ -189,13 +189,6 @@ public sealed class EventLogViewModel : ObservableObject, IModule
 
     private void OpenEventViewer()
     {
-        try
-        {
-            Native.OpenPath("eventvwr.msc");
-        }
-        catch (Exception ex)
-        {
-            _status($"打开失败：{ex.Message}");
-        }
+        if (!Native.OpenPath("eventvwr.msc")) _status("无法打开事件查看器");
     }
 }

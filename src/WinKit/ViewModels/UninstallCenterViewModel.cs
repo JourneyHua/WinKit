@@ -631,7 +631,7 @@ public sealed class UninstallCenterViewModel : ObservableObject
             ArchivePath = _archiveStatusFile;
             OpenArchiveCommand.RaiseCanExecuteChanged();
             foreach (var item in completed) item.IsSelected = false;
-            var archiveNote = string.IsNullOrEmpty(ArchivePath) ? "未能保存清理记录。" : "可在「清理记录」查看详情。";
+            var archiveNote = string.IsNullOrEmpty(ArchivePath) ? "未能保存清理记录。" : "可在「清理存档」查看详情。";
             CleanupFeedback = failures.Count == 0 ? $"已处理 {completed.Count} 项。{archiveNote}"
                 : $"已处理 {completed.Count} 项；{failures.Count} 项未完成。{archiveNote}\n" + string.Join("\n", failures.Take(3));
             _status($"已处理 {completed.Count} 项，{failures.Count} 项未完成");
@@ -713,6 +713,9 @@ public sealed class UninstallCenterViewModel : ObservableObject
         }
     }
 
+    // 管理员进程不能按裸文件名启动：CreateProcess 会先搜索程序所在目录和当前目录。
+    private static readonly string ScExe = ExposureCommandRunner.SystemExecutable("sc.exe");
+
     private bool TryStopService(ResidualItem item, out string error)
     {
         error = "";
@@ -727,7 +730,7 @@ public sealed class UninstallCenterViewModel : ObservableObject
         try
         {
             // sc.exe 使用 OEM 代码页；只相信成功查询中的明确状态字段，不能搜索服务名等任意文本。
-            var output = RunProcess("sc.exe", $"query \"{name}\"", out var code);
+            var output = RunProcess(ScExe, $"query \"{name}\"", out var code);
             var state = UninstallService.ParseServiceQueryState(code, output);
             if (state == 1 /* STOPPED */) return true;
             if (state != 4 /* RUNNING */)
@@ -736,10 +739,10 @@ public sealed class UninstallCenterViewModel : ObservableObject
                 return false;
             }
 
-            RunProcess("sc.exe", $"stop \"{name}\"", out _);
+            RunProcess(ScExe, $"stop \"{name}\"", out _);
             for (var i = 0; i < 20; i++)
             {
-                var next = RunProcess("sc.exe", $"query \"{name}\"", out var queryCode);
+                var next = RunProcess(ScExe, $"query \"{name}\"", out var queryCode);
                 var nextState = UninstallService.ParseServiceQueryState(queryCode, next);
                 if (nextState == 1 /* STOPPED */) return true;
                 if (nextState is not (3 /* STOP_PENDING */ or 4 /* RUNNING */))
@@ -1037,7 +1040,7 @@ public sealed class UninstallCenterViewModel : ObservableObject
 
     /// <summary>
     /// 同步版控制台调用，只为「ChangeJournal 的 action 委托必须是同步 Action」这个约束而存在。
-    /// 实现直接复用 <see cref="AppManagerService.RunProcessAsync"/>：OEM 代码页解码、
+    /// 实现直接复用 <see cref="AppManagerService.RunProcessAsync(string, string, TimeSpan, Encoding)"/>：OEM 代码页解码、
     /// 超时真的杀进程这些细节都在那边，不再各写一份。它内部用了 ConfigureAwait(false)，
     /// 所以在 UI 线程上 GetResult() 也不会和等待 dispatcher 的续体互等死锁。
     /// </summary>

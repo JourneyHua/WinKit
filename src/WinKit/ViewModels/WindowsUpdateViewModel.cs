@@ -112,7 +112,6 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
 
             var note = _service.PolicyNote();
             NoteText = string.Join("；", new[] { note, state.Note }.Where(text => !string.IsNullOrWhiteSpace(text)));
-            OnPropertyChanged(nameof(HasNote));
 
             _status("更新状态已刷新");
 
@@ -120,10 +119,9 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
             Installed.Clear();
             foreach (var item in installed) Installed.Add(item);
 
-            if (error is not null)
+            if (!string.IsNullOrWhiteSpace(error))
             {
-                NoteText = error;
-                OnPropertyChanged(nameof(HasNote));
+                NoteText = string.IsNullOrWhiteSpace(NoteText) ? error : $"{NoteText}；{error}";
             }
         }
         catch (Exception ex)
@@ -155,6 +153,7 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
         try
         {
             RunGlobalWrite(() => _service.Pause(days));
+            SetError("");
             _status($"已暂停 Windows 更新 {days} 天");
             Refresh();
         }
@@ -176,6 +175,7 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
         try
         {
             RunGlobalWrite(() => _service.Resume());
+            SetError("");
             _status("已恢复 Windows 更新");
             Refresh();
         }
@@ -246,6 +246,11 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
         }
 
         if (IsBusy) return;
+        if (!MutationGuard.CanWrite(this))
+        {
+            SetError("重启服务失败：其他系统操作正在进行，请等待完成后重试");
+            return;
+        }
 
         IsBusy = true;
         _status("正在重启 Windows 更新服务…");
@@ -257,21 +262,25 @@ public sealed class WindowsUpdateViewModel : ObservableObject, IModule
             var (stopOk, stopMsg) = await Task.Run(() => _service.RunService("wuauserv", "stop"));
             if (!stopOk)
             {
+                // 不提前 return：停止失败也要走到方法末尾的 Refresh()，让状态行反映服务的实际状态。
                 SetError($"重启服务失败（停止阶段）：{stopMsg}");
-                return;
-            }
-            var (startOk, startMsg) = await Task.Run(() => _service.RunService("wuauserv", "start"));
-
-            if (startOk)
-            {
-                _status("已重启 Windows 更新服务");
             }
             else
             {
-                _status($"重启服务失败：{startMsg}");
-                MessageBox.Show(
-                    $"重启 Windows 更新服务失败：\n\n{startMsg}\n\n停止阶段：{(stopOk ? "成功" : stopMsg)}",
-                    "WinKit", MessageBoxButton.OK, MessageBoxImage.Warning);
+                var (startOk, startMsg) = await Task.Run(() => _service.RunService("wuauserv", "start"));
+
+                if (startOk)
+                {
+                    SetError("");
+                    _status("已重启 Windows 更新服务");
+                }
+                else
+                {
+                    _status($"重启服务失败：{startMsg}");
+                    MessageBox.Show(
+                        $"重启 Windows 更新服务失败：\n\n{startMsg}\n\n停止阶段：成功",
+                        "WinKit", MessageBoxButton.OK, MessageBoxImage.Warning);
+                }
             }
         }
         catch (Exception ex)

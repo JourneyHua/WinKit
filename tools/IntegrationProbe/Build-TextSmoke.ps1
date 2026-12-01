@@ -63,7 +63,7 @@ $evidence = [ordered]@{
     packageKind = $PackageKind
     updateUiMode = $updateUiMode
     isolatedFixture = $true
-    modifiedSourceAreas = if ($PackageKind -eq "framework-dependent") { @("App.Capture", "App.UpdateUiInvocation") } else { @("App.Capture") }
+    modifiedSourceAreas = @(if ($PackageKind -eq "framework-dependent") { "App.Capture", "App.UpdateUiInvocation" } else { "App.Capture" })
     fixtureSha256 = (Get-FileHash -LiteralPath $executable -Algorithm SHA256).Hash.ToLowerInvariant()
     releaseBinaryModified = $false
 }

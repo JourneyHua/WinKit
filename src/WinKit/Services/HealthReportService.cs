@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.IO;
-using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -235,7 +234,7 @@ public sealed class HealthReportService
                 Label = group.Category,
                 Value = $"{group.Provider} #{group.EventId} · {group.CountText}",
                 Detail = $"最后出现 {group.LastText}",
-                // 事件量大的分类不代表本机有病，只把“蓝屏/应用崩溃/更新失败”当成注意项
+                // 事件量大的分类不代表本机有病：蓝屏/意外关机记为异常，应用崩溃/更新失败/磁盘存储记为注意，其余只列出
                 Level = group.Category is "蓝屏 / 意外关机" ? "bad"
                     : group.Category is "应用崩溃" or "更新失败" or "磁盘 / 存储" ? "warn"
                     : ""
@@ -305,11 +304,12 @@ public sealed class HealthReportService
             Level = state.CacheSizeKnown ? "" : "unknown"
         });
 
+        var pendingReboot = service.PendingReboot();
         items.Add(new ReportItem
         {
             Label = "待重启",
-            Value = service.PendingReboot() ? "有挂起的重启" : "无",
-            Level = service.PendingReboot() ? "warn" : "ok"
+            Value = pendingReboot ? "有挂起的重启" : "无",
+            Level = pendingReboot ? "warn" : "ok"
         });
 
         var policy = service.PolicyNote();

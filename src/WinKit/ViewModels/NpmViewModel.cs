@@ -317,7 +317,6 @@ public sealed class NpmViewModel : ObservableObject, IModule
     {
         if (IsLoading || IsMutating || !MutationGuard.CanWrite(this)) return;
         IsMutating = true;
-        var notifyBusy = true;
         try
         {
             _setMutationBusy(true);
@@ -359,11 +358,8 @@ public sealed class NpmViewModel : ObservableObject, IModule
         finally
         {
             IsMutating = false;
-            if (notifyBusy)
-            {
-                try { _setMutationBusy(false); }
-                catch (Exception ex) { _status("恢复导航状态失败：" + ex.Message); }
-            }
+            try { _setMutationBusy(false); }
+            catch (Exception ex) { _status("恢复导航状态失败：" + ex.Message); }
         }
     }
 

@@ -46,7 +46,7 @@ public sealed class AnomalyRuleEngine
             if (candidates.TryGetValue(id, out var previous))
                 alert = alert with { Severity = (AnomalySeverity)Math.Max((int)severity, (int)previous.Severity),
                     Evidence = previous.Evidence.Concat(alert.Evidence).Distinct().Take(16).ToArray(),
-                    Detail = previous.Detail + "；" + detail };
+                    Detail = previous.Detail == detail ? detail : previous.Detail + "；" + detail };
             candidates[id] = alert;
         }
 
@@ -164,11 +164,14 @@ public sealed class AnomalyRuleEngine
                     $"{settings.LoginWindowSeconds} 秒窗口内 {group.Count()} 条 4625；失败也可能是错误配置或用户输错密码。", ExposureSources.Logins,
                     [$"source={first.SourceAddress}; account={first.Account}; count={group.Count()}; first={first.TimeCreated:O}; last={group.Max(e => e.TimeCreated):O}"]);
             }
+            // Key each failure once instead of rebuilding both keys for every success/failure pair.
+            var failuresByKey = remote.Where(e => e.EventId == 4625).ToLookup(e => LoginKey(e), StringComparer.Ordinal);
             foreach (var success in remote.Where(e => e.EventId == 4624 && e.TimeCreated >= now.AddSeconds(-settings.LoginCorrelationSeconds)))
             {
-                var failures = remote.Where(e => e.EventId == 4625 && LoginKey(e) == LoginKey(success) && e.TimeCreated <= success.TimeCreated && e.TimeCreated >= success.TimeCreated.AddSeconds(-settings.LoginWindowSeconds)).ToArray();
+                var successKey = LoginKey(success);
+                var failures = failuresByKey[successKey].Where(e => e.TimeCreated <= success.TimeCreated && e.TimeCreated >= success.TimeCreated.AddSeconds(-settings.LoginWindowSeconds)).ToArray();
                 if (failures.Length < settings.LoginFailureCount) continue;
-                Add("login.success-after-failures", Hash(LoginKey(success)), AnomalySeverity.Warning, "多次失败后出现同来源同账户成功登录",
+                Add("login.success-after-failures", Hash(successKey), AnomalySeverity.Warning, "多次失败后出现同来源同账户成功登录",
                     "这是日志的时间关联，不是入侵结论，也不能据此认定与进程资源异常存在因果关系。", ExposureSources.Logins,
                     [$"source={success.SourceAddress}; account={success.Account}; precedingFailures={failures.Length}; success={success.TimeCreated:O}; logonType={success.LogonType}"]);
             }
@@ -205,7 +208,7 @@ public sealed class AnomalyRuleEngine
         // Failure preserves the last established anomaly without refreshing its observation timestamp.
         foreach (var old in _active.Values.Where(a => snapshot.StateFor(a.Source) is { IsStale: true }
             || ExposureSources.All.Contains(a.Source) && !snapshot.IsSourceFresh(a.Source) || MetricUnknown(a)))
-            if (!candidates.ContainsKey(old.Id)) candidates[old.Id] = old with { IsStale = true, IsMuted = settings.MuteUntil > now || settings.MutedRules.Any(r => r == old.Id || old.Id.StartsWith(r + ":", StringComparison.OrdinalIgnoreCase)) };
+            if (!candidates.ContainsKey(old.Id)) candidates[old.Id] = old with { IsStale = true, IsMuted = settings.MuteUntil > now || settings.MutedRules.Any(r => string.Equals(r, old.Id, StringComparison.OrdinalIgnoreCase) || old.Id.StartsWith(r + ":", StringComparison.OrdinalIgnoreCase)) };
         var notifications = new List<AnomalyAlert>();
         foreach (var pair in candidates.ToArray())
         {

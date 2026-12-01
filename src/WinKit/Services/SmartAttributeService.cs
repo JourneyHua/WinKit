@@ -49,7 +49,9 @@ public sealed class SmartDiskItem
 /// </summary>
 public sealed class SmartAttributeService
 {
+    // Windows PowerShell 5.1 写重定向输出默认用 OEM 代码页（中文系统为 936），而 RunProcessAsync 按 UTF-8 解码；脚本先切成无 BOM 的 UTF-8。
     private const string Script = """
+        try { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) } catch { }
         $ErrorActionPreference = 'SilentlyContinue'
         $disks = @(Get-CimInstance -ClassName Win32_DiskDrive | ForEach-Object {
             [pscustomobject]@{ index = [int]$_.Index; model = [string]$_.Model; pnp = [string]$_.PNPDeviceID }

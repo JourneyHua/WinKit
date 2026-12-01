@@ -80,6 +80,10 @@ internal static class Program
         Require(connected.Connected && connected.Ssid == "office" && connected.Signal == "92%", "connected Wi-Fi fields must match exact keys");
         Require(chinese.Connected && chinese.Ssid == "办公室", "Chinese Wi-Fi state must remain supported");
         Require(!NetworkDiagnosticService.ParseWifiOutput("State : not connected").Connected, "unknown state must not become connected");
+        var zhRates = NetworkDiagnosticService.ParseWifiOutput("状态 : 已连接\n通道 : 36\n接收速率(Mbps) : 866\n传输速率 (Mbps) : 433");
+        Require(zhRates.Channel == "36" && zhRates.ReceiveRate == "866 Mbps" && zhRates.TransmitRate == "433 Mbps", "Chinese Wi-Fi channel and rates must use netsh keys");
+        var enRates = NetworkDiagnosticService.ParseWifiOutput("State : connected\nChannel : 149\nReceive rate (Mbps) : 1201\nTransmit rate (Mbps) : 960");
+        Require(enRates.Channel == "149" && enRates.ReceiveRate == "1201 Mbps" && enRates.TransmitRate == "960 Mbps", "English Wi-Fi channel and rates must use netsh keys");
         Require(EventLogService.Categorize("Windows Error Reporting", "1001") == "应用崩溃", "WER 1001 is not by itself a blue screen");
         Require(EventLogService.Categorize("Microsoft-Windows-WER-SystemErrorReporting", "1001") == "蓝屏 / 意外关机", "system bugcheck provider must retain blue-screen classification");
         Require(EventLogService.Categorize("UnrelatedProvider", "1000") == "其它", "event IDs are provider-scoped");
@@ -95,7 +99,7 @@ internal static class Program
         Require(markdown.Contains("## ℹ️ fixture") && !report.SummaryText.Contains("全部检查项正常"), "unassessed items must not claim all checks passed");
         using var json = JsonDocument.Parse(HealthReportService.ToJson(report));
         Require(json.RootElement.GetProperty("Sections")[0].GetProperty("Items")[0].GetProperty("Value").GetString() == "<script>&value", "JSON must preserve the original value");
-        return new { wifiStates = 4, eventProviders = 3, escapedExportCells = 3, realMachineActions = 0 };
+        return new { wifiStates = 4, wifiRateLocales = 2, eventProviders = 3, escapedExportCells = 3, realMachineActions = 0 };
     }
 
     private static object UpdateLifecycleFixtures()

@@ -4,9 +4,7 @@
              FontFamily="Microsoft YaHei UI, Segoe UI"
              AllowDrop="True"
              PreviewDragOver="OnDragOver"
-             PreviewDrop="OnDrop"
-             DragOver="OnDragOver"
-             Drop="OnDrop">
+             PreviewDrop="OnDrop">
 
     <Grid>
         <Grid.ColumnDefinitions>
@@ -14,7 +12,7 @@
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
 
-        <!-- 左列：识别目标 + 卸载入口 + 强制删除 -->
+        <!-- 左列：识别目标 + 卸载入口 + 处理整个文件夹 + 清理存档 -->
         <ScrollViewer Grid.Column="0" VerticalScrollBarVisibility="Auto" Margin="0,0,12,0">
             <StackPanel>
 

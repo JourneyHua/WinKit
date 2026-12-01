@@ -161,7 +161,7 @@ public sealed class StartupServiceManager
     public string ServiceQueryError { get; private set; } = "";
 
     public StartupServiceManager(ChangeJournal journal)
-        : this(journal, (exe, args, timeout) => AppManagerService.RunProcessAsync(exe, args, timeout), Task.Delay) { }
+        : this(journal, (exe, args, timeout) => AppManagerService.RunProcessAsync(exe, args, timeout, AppManagerService.GetOemEncoding()), Task.Delay) { }
 
     internal StartupServiceManager(ChangeJournal journal,
         Func<string, string, TimeSpan, Task<(int Code, string Output, string? Error)>> runProcess, Func<TimeSpan, Task> delay)
@@ -544,7 +544,7 @@ public sealed class StartupServiceManager
         var target = start ? ServiceRunState.Running : ServiceRunState.Stopped;
         var before = await QueryServiceStateAsync(item.ServiceName, TimeSpan.FromSeconds(3));
         item.State = before.State;
-        if (!item.CanToggle) return (false, $"服务状态未就绪，未执行操作：{before.Error}{item.StateText}");
+        if (!item.CanToggle) return (false, $"服务状态未就绪，未执行操作：{(before.Error.Length == 0 ? "" : before.Error + "；")}{item.StateText}");
         if (item.State == target) return (true, $"已确认服务状态：{item.DisplayName}（{item.StateText}）");
         var verb = start ? "start" : "stop";
         try
@@ -651,7 +651,8 @@ public sealed class StartupServiceManager
         var flag = enable ? "/ENABLE" : "/DISABLE";
         return SetTaskEnabledCoreAsync(task, enable, ResolveTaskDefinitionFile(task.FullPath),
             () => AppManagerService.RunProcessAsync(
-                "schtasks.exe", $"/Change /TN \"{task.FullPath}\" {flag}", TimeSpan.FromSeconds(15)));
+                "schtasks.exe", $"/Change /TN \"{task.FullPath}\" {flag}", TimeSpan.FromSeconds(15),
+                AppManagerService.GetOemEncoding()));
     }
 
     private async Task<(bool Success, string Message)> SetTaskEnabledCoreAsync(
@@ -722,7 +723,8 @@ public sealed class StartupServiceManager
     public async Task<(bool Success, string Message)> RunTaskNowAsync(ScheduledTaskItem task)
     {
         var (code, output, err) = await AppManagerService.RunProcessAsync(
-            "schtasks.exe", $"/Run /TN \"{task.FullPath}\"", TimeSpan.FromSeconds(15));
+            "schtasks.exe", $"/Run /TN \"{task.FullPath}\"", TimeSpan.FromSeconds(15),
+            AppManagerService.GetOemEncoding());
 
         return code == 0
             ? (true, $"已触发立即运行：{task.TaskName}")
@@ -738,12 +740,18 @@ public sealed class StartupServiceManager
         {
             var info = FileVersionInfo.GetVersionInfo(exePath);
             var company = info.CompanyName?.Trim() ?? "";
-            if (string.IsNullOrWhiteSpace(company))
-                company = Path.GetFileNameWithoutExtension(exePath);
+            if (!string.IsNullOrWhiteSpace(company))
+            {
+                // 写明了别家公司的文件，放在 Windows 目录里也不是微软组件：
+                // DriverStore 和 System32 里常有 Intel、Realtek 等厂商的服务程序。
+                return (company, company.Contains("Microsoft", StringComparison.OrdinalIgnoreCase));
+            }
 
-            var isMs = company.Contains("Microsoft", StringComparison.OrdinalIgnoreCase)
-                       || exePath.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.Windows), StringComparison.OrdinalIgnoreCase);
-            return (company, isMs);
+            // 没有公司名时才参考位置；DriverStore 存放的是各厂商驱动包，不按位置算作微软。
+            var name = Path.GetFileNameWithoutExtension(exePath);
+            var isMs = name.Contains("Microsoft", StringComparison.OrdinalIgnoreCase)
+                       || IsUnderWindowsOutsideDriverStore(exePath);
+            return (name, isMs);
         }
         catch (Exception)
         {
@@ -765,14 +773,13 @@ public sealed class StartupServiceManager
             var inSystemDir = exePath.StartsWith(system32 + "\\", StringComparison.OrdinalIgnoreCase)
                               || exePath.StartsWith(sysWow64 + "\\", StringComparison.OrdinalIgnoreCase);
 
-            if (inSystemDir &&
-                (Path.GetFileName(exePath).Equals("svchost.exe", StringComparison.OrdinalIgnoreCase)
-                 || File.Exists(exePath)))
-            {
+            if (inSystemDir && Path.GetFileName(exePath).Equals("svchost.exe", StringComparison.OrdinalIgnoreCase))
                 return ("Microsoft Windows", true);
-            }
 
-            return InspectBinaryPublisher(exePath);
+            // 系统目录里的其它服务程序也要看文件自身的公司名，NVIDIA、Intel、Realtek
+            // 等厂商的服务就装在 System32\DriverStore 下，按位置判定会被“仅看第三方”藏起来。
+            var (publisher, isMs) = InspectBinaryPublisher(exePath);
+            return inSystemDir && isMs ? ("Microsoft Windows", true) : (publisher, isMs);
         }
 
         // 解析不出 exe 路径时（ImagePath 用变量/引号异常），退回原始 ImagePath 判定
@@ -783,5 +790,15 @@ public sealed class StartupServiceManager
         }
 
         return ("未知", false);
+    }
+
+    private static bool IsUnderWindowsOutsideDriverStore(string path)
+    {
+        var winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        if (string.IsNullOrWhiteSpace(winDir)) return false;
+
+        var driverStore = Path.Combine(winDir, "System32", "DriverStore") + "\\";
+        return path.StartsWith(winDir.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)
+               && !path.StartsWith(driverStore, StringComparison.OrdinalIgnoreCase);
     }
 }

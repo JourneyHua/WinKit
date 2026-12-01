@@ -197,7 +197,7 @@ try {
                     $candidate.Refresh()
                     $imagePath = $candidate.MainModule.FileName
                     if (-not [string]::Equals([System.IO.Path]::GetFullPath($imagePath), $target, [StringComparison]::OrdinalIgnoreCase)) { continue }
-                    if ($candidate.StartTime.ToUniversalTime() -lt [DateTime]::Parse($report.ProcessStartedUtc).ToUniversalTime()) { continue }
+                    if ($candidate.StartTime.ToUniversalTime() -lt ([DateTime]$report.ProcessStartedUtc).ToUniversalTime()) { continue }
                     if ($candidate.MainWindowTitle -cne $windowTitle -or $candidate.MainWindowHandle -eq [IntPtr]::Zero) { continue }
 
                     $candidateVersion = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($imagePath).ProductVersion.Split('+')[0]

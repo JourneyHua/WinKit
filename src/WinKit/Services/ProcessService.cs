@@ -101,8 +101,12 @@ public sealed class ProcessService
                 var identity = ProcessTargetIdentity.Capture(process);
                 var issues = new List<string>();
                 var name = TryReadString(() => process.ProcessName, $"进程 {pid}", "进程名", issues);
-                var description = TryReadString(() => process.MainModule?.FileVersionInfo.FileDescription, "", "描述", issues);
-                var company = TryReadString(() => process.MainModule?.FileVersionInfo.CompanyName, "", "公司", issues);
+                // MainModule 每次访问都会重新枚举模块；版本资源只读一次，读不到时描述和公司都记为缺失。
+                FileVersionInfo? version = null;
+                try { version = process.MainModule?.FileVersionInfo; }
+                catch (Exception) { issues.Add("描述"); issues.Add("公司"); }
+                var description = version?.FileDescription ?? "";
+                var company = version?.CompanyName ?? "";
                 var executablePath = identity.ExecutablePath;
                 if (string.IsNullOrWhiteSpace(executablePath)) issues.Add("映像路径");
                 var workingSet = TryReadValue(() => process.WorkingSet64, "内存", issues);

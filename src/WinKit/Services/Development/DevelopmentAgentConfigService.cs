@@ -18,6 +18,8 @@ public sealed class AgentConfigService
     private readonly Dictionary<string, string> _localPaths = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _restorePreviews = new(StringComparer.OrdinalIgnoreCase);
     private readonly string _home;
+    private static readonly JsonSerializerOptions CaseInsensitiveJsonOptions = new() { PropertyNameCaseInsensitive = true };
+    private static readonly JsonSerializerOptions IndentedJsonOptions = new() { WriteIndented = true };
     public AgentConfigService(IEnvironmentCommandRunner? runner = null, string? home = null)
     { _runner = runner ?? new DevelopmentCommandRunner(); _targets = new(_runner); _home = Path.GetFullPath(home ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)); }
     public static IReadOnlyList<ConfigSpec> Specs { get; } = Array.AsReadOnly(new[]
@@ -75,7 +77,7 @@ public sealed class AgentConfigService
         var result = await _runner.RunAsync(EnvironmentTransport.Script(target, script, TimeSpan.FromSeconds(12)), ct).ConfigureAwait(false);
         try
         {
-            var rows = JsonSerializer.Deserialize<List<RemoteConfig>>(result.StandardOutput, new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? [];
+            var rows = JsonSerializer.Deserialize<List<RemoteConfig>>(result.StandardOutput, CaseInsensitiveJsonOptions) ?? [];
             return new(target, rows.Select(x => new AgentConfigItem(x.Id, Specs.FirstOrDefault(s => s.Id == x.Id)?.Agent ?? x.Id, x.Path, x.Exists, x.Sensitive,
                 x.Mcp ?? [], x.Plugins ?? [], "远程仅元数据；不会返回配置值")).ToArray(), result.Success ? "远程只清单；备份恢复请使用目标原生工具，当前未提供远程配置写入。" : "远程清单不完整：" + result.Failure);
         }
@@ -141,7 +143,7 @@ public sealed class AgentConfigService
         }
         var full = Path.GetFullPath(destination);
         if (_localPaths.Values.Any(x => string.Equals(x, full, StringComparison.OrdinalIgnoreCase))) throw new InvalidOperationException("备份不能覆盖配置本身。");
-        var json = JsonSerializer.Serialize(new ConfigBackup(2, DateTimeOffset.UtcNow, files), new JsonSerializerOptions { WriteIndented = true });
+        var json = JsonSerializer.Serialize(new ConfigBackup(2, DateTimeOffset.UtcNow, files), IndentedJsonOptions);
         if (IsReparse(full)) throw new InvalidOperationException("备份目标不能经过链接目录。");
         await using (var stream = new FileStream(full, FileMode.CreateNew, FileAccess.Write, FileShare.None))
         await using (var writer = new StreamWriter(stream, Encoding.UTF8)) { await writer.WriteAsync(json.AsMemory(), ct).ConfigureAwait(false); }
@@ -152,7 +154,7 @@ public sealed class AgentConfigService
         if (new FileInfo(backupPath).Length > 8 * 1024 * 1024) throw new InvalidDataException("备份超过 8 MiB。");
         var text = await File.ReadAllTextAsync(backupPath, ct).ConfigureAwait(false);
         var backup = JsonSerializer.Deserialize<ConfigBackup>(text) ?? throw new InvalidDataException("备份无效。");
-        if (backup.SchemaVersion != 2 || backup.Files.Count != 1) throw new InvalidDataException("仅支持本模块 v2 单配置脱敏备份。");
+        if (backup.SchemaVersion != 2 || backup.Files is not { Count: 1 } || backup.Files[0]?.Content is null) throw new InvalidDataException("仅支持本模块 v2 单配置脱敏备份。");
         var spec = Specs.SingleOrDefault(s => s.Id == backup.Files[0].SpecId);
         if (spec is null || spec.Credential || !_localPaths.TryGetValue(spec.Id, out var path) || !IsJson(path) || IsReparse(path)) throw new InvalidDataException("请先检测本机配置，目标必须是非认证 JSON 配置。");
         _ = MergeRestore(null, backup.Files[0].Content);
@@ -167,7 +169,7 @@ public sealed class AgentConfigService
         var backup = JsonSerializer.Deserialize<ConfigBackup>(text) ?? throw new InvalidDataException("备份无效。");
         var fullBackupPath = Path.GetFullPath(backupPath);
         if (!_restorePreviews.Remove(fullBackupPath, out var previewHash) || previewHash != Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))) throw new InvalidDataException("备份尚未预览或内容已变化；请重新预览确认。");
-        if (backup.SchemaVersion != 2 || backup.Files.Count != 1 || backup.Files.Select(x => x.SpecId).Distinct().Count() != backup.Files.Count) throw new InvalidDataException("备份版本/条目无效。");
+        if (backup.SchemaVersion != 2 || backup.Files is not { Count: 1 } || backup.Files[0]?.Content is null || backup.Files.Select(x => x.SpecId).Distinct().Count() != backup.Files.Count) throw new InvalidDataException("备份版本/条目无效。");
         var operations = new List<(string Path, JsonNode Content)>();
         foreach (var file in backup.Files)
         {
@@ -183,7 +185,7 @@ public sealed class AgentConfigService
         {
             ct.ThrowIfCancellationRequested(); Directory.CreateDirectory(Path.GetDirectoryName(op.Path)!);
             var temp = op.Path + ".winkit-" + Guid.NewGuid().ToString("N") + ".tmp";
-            await File.WriteAllTextAsync(temp, op.Content.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), ct).ConfigureAwait(false);
+            await File.WriteAllTextAsync(temp, op.Content.ToJsonString(IndentedJsonOptions), ct).ConfigureAwait(false);
             if (File.Exists(op.Path)) File.Replace(temp, op.Path, null); else File.Move(temp, op.Path);
             written++;
         }

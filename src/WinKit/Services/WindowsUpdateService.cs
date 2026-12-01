@@ -36,15 +36,14 @@ public sealed class WindowsUpdateState
 }
 
 /// <summary>
-/// Windows 更新管理：只读列出最近补丁/待安装更新、暂停与恢复、清理下载缓存、重启更新服务。
-/// 全部走系统接口（Microsoft.Update.Session + USO 注册表 + net/wuauserv），不下载第三方补丁。
+/// Windows 更新管理：只读列出已安装补丁、暂停与恢复、清理下载缓存、重启更新服务。
+/// 全部走系统接口（CBS/Uninstall 注册表，读不到时离线查询 Microsoft.Update.Session；USO 注册表；sc.exe 控制 wuauserv），不下载第三方补丁。
 /// </summary>
 public sealed class WindowsUpdateService
 {
     private const string UsoKey = @"SOFTWARE\Microsoft\WindowsUpdate\UX\Settings";
     private const string UsoKeyHkcu = @"Software\Microsoft\WindowsUpdate\UX\Settings";
     private const string WuPolicyKey = @"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate";
-    private const string WuKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update";
     internal static string DownloadFolder { get; } = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.Windows), "SoftwareDistribution", "Download");
 

@@ -6,7 +6,7 @@
 
 注册表、快照和进程启动使用内存边界替身；注册表写入、快照恢复、真实进程启动、提权、通知系统和打开 GUI 均拒绝执行。实际调用产品读取、判断、状态确认及 ViewModel 排队加载代码，不执行真实清理、服务启动/停止、任务启禁用、安装或卸载。
 
-ClsidFixtures 只在进程 TEMP 写一个 exists.dll 文本占位文件，不加载该文件。快照替身仅提供可比较的内存树序列化证据，不能代替真实备份/恢复验收。不调用启动文件夹枚举、Shell OpenWith、产品真实写入回调或完整应用。真实 UI、SCM、系统区域语言、注册表权限和通知区异常由集成验收另行覆盖。
+ClsidFixtures 只在进程 TEMP 下本次运行的唯一子目录（WinKit-RegistryRemaining-<GUID>）写一个 exists.dll 文本占位文件，不加载该文件；结束时在 finally 中删除该子目录，删除失败只打印 WARN，不改变断言结果。快照替身仅提供可比较的内存树序列化证据，不能代替真实备份/恢复验收。不调用启动文件夹枚举、Shell OpenWith、产品真实写入回调或完整应用。真实 UI、SCM、系统区域语言、注册表权限和通知区异常由集成验收另行覆盖。
 
 ## 运行
 
@@ -21,7 +21,7 @@ $env:TMP = $fixtureRoot
 dotnet tools/RegistryRemainingProbe/bin/Release/net10.0-windows/RegistryRemainingProbe.dll
 ~~~
 
-TEMP/TMP 仅设置在该测试 shell 及其子进程，未改用户/机器持久设置。保留夹具和日志供复核，不自动删除。
+TEMP/TMP 仅设置在该测试 shell 及其子进程，未改用户/机器持久设置。该 shell 创建的夹具根目录和日志保留供复核，不自动删除；探针自建的唯一子目录在结束时删除。
 
 ## 最终回归结果
 

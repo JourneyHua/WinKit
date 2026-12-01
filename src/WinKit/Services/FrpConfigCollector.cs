@@ -13,6 +13,8 @@ internal sealed class FrpConfigCollector
 
     internal async Task<(IReadOnlyList<FrpTunnelItem> Items, IReadOnlyList<string> Issues)> CaptureAsync(CancellationToken cancellationToken)
     {
+        // Name enumeration needs no process access; skip the PowerShell/CIM query when no frpc.exe is running.
+        if (!AnyFrpcProcess()) return ([], []);
         // The fixed read-only query is not logged. Command lines stay private and are never returned as evidence.
         const string script = "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $ErrorActionPreference='Stop'; "
             + "@(Get-CimInstance Win32_Process -Filter \"Name='frpc.exe'\" | Select-Object -First 17 | ForEach-Object { "
@@ -84,6 +86,15 @@ internal sealed class FrpConfigCollector
             }
         }
         return (tunnels.ToArray(), issues.Distinct(StringComparer.Ordinal).ToArray());
+    }
+
+    private static bool AnyFrpcProcess()
+    {
+        Process[] processes;
+        try { processes = Process.GetProcessesByName("frpc"); }
+        catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception) { return true; }
+        foreach (var process in processes) process.Dispose();
+        return processes.Length > 0;
     }
 
     private static async Task<byte[]> ReadLocalConfigAsync(string path, CancellationToken cancellationToken)

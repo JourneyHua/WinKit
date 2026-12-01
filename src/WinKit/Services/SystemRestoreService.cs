@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -177,7 +176,9 @@ public sealed class SystemRestoreService
     public (bool Ok, string Message) Create(string description)
     {
         var desc = string.IsNullOrWhiteSpace(description) ? "WinKit 手动创建" : description.Trim();
-        var safe = desc.Replace("'", "''");
+        // PowerShell 把 ' 与 ‘ ’ ‚ ‛ 都当作单引号，单引号字符串里这几种字符都要成对写。
+        var safe = desc.Replace("'", "''").Replace("\u2018", "\u2018\u2018").Replace("\u2019", "\u2019\u2019")
+            .Replace("\u201A", "\u201A\u201A").Replace("\u201B", "\u201B\u201B");
 
         // 用 $$""" 而不是 $"""：脚本里有 PowerShell 变量 $_，单个 $ 会被 C# 当成插值起点；
         // 两个 $ 之后插值必须写 {{…}}，脚本里的 { } $ 全部原样保留。
@@ -274,7 +275,10 @@ public sealed class SystemRestoreService
     /// </summary>
     private static (int Code, string Output, string? Error) Run(string script, TimeSpan timeout)
     {
-        var escaped = script.Replace("\"", "\\\"");
+        // Windows PowerShell 5.1 写重定向输出默认用 OEM 代码页（中文系统为 936），而这里按 UTF-8 解码；
+        // 先切成无 BOM 的 UTF-8，还原点说明和系统错误信息里的中文才不会乱码。
+        var utf8Script = "try { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) } catch { }\n" + script;
+        var escaped = utf8Script.Replace("\"", "\\\"");
         var args = $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"{escaped}\"";
 
         try

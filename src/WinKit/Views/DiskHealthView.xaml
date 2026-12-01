@@ -119,7 +119,7 @@
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
-                        <DataGridTemplateColumn Header="标卷" Width="1.2*" MinWidth="100" SortMemberPath="Label">
+                        <DataGridTemplateColumn Header="卷标" Width="1.2*" MinWidth="100" SortMemberPath="Label">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
                                     <TextBlock Text="{Binding Label}" Style="{StaticResource CellMuted}" />

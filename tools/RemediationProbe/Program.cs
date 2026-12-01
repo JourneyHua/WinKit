@@ -67,8 +67,8 @@ internal static partial class Program
         foreach (var token in new[] { "-EncodedCommand", "-User 'SYSTEM'", "-AtStartup", "StartWhenAvailable", "-PolicyStore ActiveStore", "RemoteAddress", "Local or established peer protected" }) Check(add.Contains(token), token);
         foreach (var script in new[] { recover, expiry })
         {
-            foreach (var token in new[] { "WinKit.ManualBlock.", "WinKit.ManualExpiry.", "Ownership mismatch", "Task ownership mismatch", "RemoteAddress", "-Direction", "-Action" })
-                if (token is not ("-Direction" or "-Action")) Check(script.Contains(token), "own cleanup " + token);
+            foreach (var token in new[] { "WinKit.ManualBlock.", "WinKit.ManualExpiry.", "Ownership mismatch", "Task ownership mismatch", "RemoteAddress" })
+                Check(script.Contains(token), "own cleanup " + token);
             Check(!script.Contains("-Group 'WinKit.ManualRemediation' | Remove", StringComparison.Ordinal), "no group-wide removal");
         }
         Check(recover.Contains("Task changed"), "manual recovery checks exact encoded task");

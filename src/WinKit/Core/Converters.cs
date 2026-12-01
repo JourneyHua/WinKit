@@ -39,15 +39,3 @@ public sealed class EmptyToVisibilityConverter : IValueConverter
     public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
         => throw new NotSupportedException();
 }
-
-public sealed class BoolToTextConverter : IValueConverter
-{
-    public string TrueText { get; set; } = "开";
-    public string FalseText { get; set; } = "关";
-
-    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
-        => value is bool b && b ? TrueText : FalseText;
-
-    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
-        => value is string s && s == TrueText;
-}

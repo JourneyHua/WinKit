@@ -55,9 +55,6 @@ public sealed class OperationSnapshot
 
     [JsonIgnore]
     public string? SavedFilePath { get; set; }
-
-    [JsonIgnore]
-    public string LocalTimeText => TimestampUtc.ToLocalTime().ToString("MM-dd HH:mm:ss");
 }
 
 public static class SnapshotEngine

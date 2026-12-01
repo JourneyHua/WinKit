@@ -190,13 +190,6 @@ public sealed class OverviewViewModel : ObservableObject, IModule, IDisposable
 
     private void Open(string target)
     {
-        try
-        {
-            Native.OpenPath(target);
-        }
-        catch (Exception ex)
-        {
-            _status($"打开失败：{ex.Message}");
-        }
+        if (!Native.OpenPath(target)) _status($"无法打开：{target}");
     }
 }

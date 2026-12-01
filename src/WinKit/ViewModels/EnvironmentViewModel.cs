@@ -397,8 +397,8 @@ public sealed class EnvironmentViewModel : ObservableObject, IModule
             _setBusy?.Invoke(true);
             try { _service.DeleteVariable(item.Scope, item.Name); }
             finally { _setBusy?.Invoke(false); }
-            _status($"已删除：{item.Name}");
             Refresh();
+            if (!HasError) _status($"已删除：{item.Name}");
         }
         catch (Exception ex)
         {

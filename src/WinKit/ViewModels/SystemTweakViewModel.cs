@@ -1,5 +1,4 @@
 using System.Collections.ObjectModel;
-using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using WinKit.Core;
@@ -328,6 +327,9 @@ public sealed class SystemTweakViewModel : ObservableObject, IModule
         if (confirmation is not null && MessageBox.Show(confirmation, title,
                 MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel) != MessageBoxResult.OK)
             return;
+
+        // 确认框期间可能已开始其他写入，真正执行前复查。
+        if (IsBusy || !MutationGuard.CanWrite(this)) return;
 
         IsBusy = true;
         SetError("");

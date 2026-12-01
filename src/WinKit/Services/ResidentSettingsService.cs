@@ -16,8 +16,6 @@ public static class ResidentSettingsService
         return string.Concat((char)34, executable, (char)34, " --resident");
     }
 
-    public static bool ApplyStartup(bool enabled) => ApplyStartup(enabled, out _);
-
     public static bool ApplyStartup(bool enabled, out string message)
     {
         message = "";

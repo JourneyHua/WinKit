@@ -58,7 +58,8 @@ public sealed class DevelopmentCommandRunner : IEnvironmentCommandRunner
 public static class EnvironmentTransport
 {
     public static string QuotePosix(string value) => "'" + value.Replace("'", "'\"'\"'") + "'";
-    public static string QuotePowerShell(string value) => "'" + value.Replace("'", "''") + "'";
+    // PowerShell also treats ‘ ’ ‚ ‛ as single quotes; each of them must be doubled inside a single-quoted string.
+    public static string QuotePowerShell(string value) => "'" + value.Replace("'", "''").Replace("\u2018", "\u2018\u2018").Replace("\u2019", "\u2019\u2019").Replace("\u201A", "\u201A\u201A").Replace("\u201B", "\u201B\u201B") + "'";
     public static string EncodePowerShell(string script) => Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
     public static string PowerShellPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
     public static bool IsSafeAddress(string value)

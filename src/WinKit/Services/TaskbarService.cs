@@ -59,6 +59,7 @@ public sealed class TrayIconItem : ObservableObject
         {
             if (value == _isPromoted) return;
             _isPromoted = value;
+            OnPropertyChanged();
             OnPropertyChanged(nameof(StatusText));
             OnPropertyChanged(nameof(VisibilityText));
             ToggleRequested?.Invoke(this, value);
@@ -271,7 +272,14 @@ public sealed class TaskbarService
                 Reg.SetInt(RegPath.Hkcu($@"{NotifyIconKey}\{item.KeyName}"), "IsPromoted", 0);
         });
 
-        foreach (var item in targets) item.IsPromoted = false;
+        // 已统一记入上面的快照；同步界面状态时摘掉勾选回调，避免逐条再写一次或被忙碌守卫回滚。
+        foreach (var item in targets)
+        {
+            var handler = item.ToggleRequested;
+            item.ToggleRequested = null;
+            try { item.IsPromoted = false; }
+            finally { item.ToggleRequested = handler; }
+        }
 
         BroadcastTraySettings();
         return targets.Count;

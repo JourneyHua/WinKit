@@ -40,7 +40,7 @@ internal sealed class AppUpdateInstallerTransaction : IDisposable
         var prefix = Path.Combine(Path.GetDirectoryName(_target)!, ".winkit-update-" + TransactionId);
         _stage = prefix + ".new"; _backup = prefix + ".original"; _displaced = prefix + ".previous";
         try { _old = OpenReadPinned(_target); _oldIdentity = Inspect(_old, _target); }
-        catch { _directories.Dispose(); throw; }
+        catch { _old?.Dispose(); _directories.Dispose(); throw; }
     }
 
     internal static async Task<AppUpdateInstallerTransaction> PrepareAsync(string target, string oldHash,

@@ -83,7 +83,6 @@ namespace WinKit.Services
         public bool IsAdministrator => false;
         public int ExecuteCalls;
         public Func<Task>? ExecuteWork;
-        public IReadOnlyList<RemediationRecoveryRecord> LoadRecoveries() => [];
         public RemediationRecoveryRead LoadRecoveryReport() => new([]);
         public Task<RemediationPlan> PreviewIpBlockAsync(string ip, TimeSpan duration, string[] sources, CancellationToken ct) => Task.FromResult(new RemediationPlan());
         public Task<RemediationPlan> PreviewServiceAsync(string name, bool restart, CancellationToken ct) => Task.FromResult(new RemediationPlan());

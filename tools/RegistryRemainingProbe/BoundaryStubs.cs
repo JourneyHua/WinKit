@@ -88,7 +88,6 @@ namespace WinKit.Core
         public static string ResolveIndirectString(string? p) => p ?? "";
         public static void NotifyAssociationsChanged() => throw new InvalidOperationException("Unexpected shell notification");
     }
-    public static class Shortcuts { public static (string Target,string Arguments) Read(string p) => ("",""); }
     public static class MutationGuard {public static bool CanWrite(object o)=>false;}
 }
 namespace WinKit.Services
@@ -98,6 +97,7 @@ namespace WinKit.Services
     {
         public static Func<string,string,TimeSpan,Task<(int,string,string?)>> Runner = (_,_,_) => throw new InvalidOperationException("Unexpected process");
         public static Task<(int ExitCode,string StdOut,string? StdErr)> RunProcessAsync(string e,string a,TimeSpan t,Encoding? encoding=null)=>Runner(e,a,t);
+        public static Encoding GetOemEncoding() => Encoding.UTF8;
     }
     public sealed class ContextMenuService
     {

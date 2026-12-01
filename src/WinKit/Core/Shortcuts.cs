@@ -98,42 +98,6 @@ public static class Shortcuts
         }
     }
 
-    /// <summary>取 .lnk 的备注/描述，用于识别 CLSID 链接指向什么。</summary>
-    public static string ResolveLinkDescription(string shortcutPath)
-    {
-        if (!File.Exists(shortcutPath)) return "";
-
-        object? shell = null;
-        object? shortcut = null;
-
-        try
-        {
-            var type = Type.GetTypeFromProgID("WScript.Shell");
-            if (type is null) return "";
-
-            shell = Activator.CreateInstance(type);
-            if (shell is null) return "";
-
-            shortcut = type.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell,
-                new object[] { shortcutPath });
-            if (shortcut is null) return "";
-
-            var desc = shortcut.GetType()
-                .InvokeMember("Description", BindingFlags.GetProperty, null, shortcut, null) as string;
-
-            return (desc ?? "").Trim();
-        }
-        catch (Exception)
-        {
-            return "";
-        }
-        finally
-        {
-            Release(shell);
-            Release(shortcut);
-        }
-    }
-
     /// <summary>
     /// 目标路径是否还存在。空目标路径（CLSID 链接）视为「未知」而非「失效」，
     /// 否则资源管理器、任务管理器这类系统项会被当成失效项删掉。

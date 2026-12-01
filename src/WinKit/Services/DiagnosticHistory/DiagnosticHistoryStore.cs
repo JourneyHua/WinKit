@@ -84,7 +84,6 @@ public sealed class DiagnosticHistoryStore
                 Write("alert", snapshot.CapturedAt, new AlertRecord(snapshot.CapturedAt, "Resolved", alert));
                 _lastAlerts.Remove(id);
             }
-            PruneCore(snapshot.CapturedAt);
         }
     }
     public IReadOnlyList<DiagnosticHistoryEvent> ReadRecentAlerts(int maximum = 200) => ReadRecentEvents(maximum).Events;
@@ -361,7 +360,7 @@ public sealed class DiagnosticHistoryStore
             MonitoringStorageSafety.CheckPath(file.FullName); var size = file.Length; file.Delete(); bytes -= size;
         }
     }
-    private static string KnownSource(string value) => value is "Processes" or "System" or "Exposure" or "Security" ? value : "Unknown";
+    private static string KnownSource(string value) => value is "Processes" or "System" or "Exposure" or "Security" || ExposureSources.All.Contains(value) ? value : "Unknown";
     private static string KnownProtocol(string value) => value.ToUpperInvariant() is "TCP" or "UDP" or "TCPV4" or "TCPV6" or "UDPV4" or "UDPV6" ? value.ToUpperInvariant() : "Unknown";
     private static string KnownLogonType(string value)
     {

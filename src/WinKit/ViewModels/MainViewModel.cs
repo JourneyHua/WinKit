@@ -26,7 +26,7 @@ public sealed class NavItem : ObservableObject
     public string Title { get; init; } = "";
     public string Subtitle { get; init; } = "";
     public string Group { get; init; } = "";
-    /// <summary>Segoe Fluent Icons 字形；字体缺失时界面回落到色点。</summary>
+    /// <summary>Segoe Fluent Icons 字形；字体缺失时侧栏不显示字形（见 ShowNavIcons）。</summary>
     public string Glyph { get; init; } = "";
     public System.Windows.Media.Brush AccentBrush { get; init; } = System.Windows.Media.Brushes.Gray;
     public Func<object> Factory { get; init; } = () => new object();
@@ -59,7 +59,7 @@ public sealed class NavItem : ObservableObject
     };
 }
 
-/// <summary>导航分组：默认只展开当前模块所在的组，避免 21 项把侧栏撑出滚动。</summary>
+/// <summary>导航分组：默认只展开当前模块所在的组，避免全部模块展开后把侧栏撑出滚动。</summary>
 public sealed class NavGroup : ObservableObject
 {
     private bool _isExpanded;
@@ -405,7 +405,6 @@ public sealed class MainViewModel : ObservableObject
         CancelCloseCommand = new RelayCommand(() => IsClosePending = false);
         ToggleGroupCommand = new RelayCommand(p => ToggleGroup(p as NavGroup));
         ClearNavSearchCommand = new RelayCommand(() => NavSearchText = "", () => HasNavSearchText);
-        ShowSettingsCommand = new RelayCommand(() => ShowSettingsRequested?.Invoke());
 
         Updater = new AppUpdateViewModel(
             new AppUpdateService(_saveSettings ? null : System.IO.Path.Combine(_journal.StorageDirectory, "updates")),
@@ -548,9 +547,6 @@ public sealed class MainViewModel : ObservableObject
         try { await session.DisposeAsync(); } catch { /* 关闭进程时只释放握手资源。 */ }
     }
 
-    /// <summary>由 MainWindow 订阅，弹出主题/密度浮层。</summary>
-    public event Action? ShowSettingsRequested;
-
     public ObservableCollection<NavItem> NavItems { get; }
 
     public ObservableCollection<NavGroup> NavGroups { get; } = new();
@@ -583,9 +579,7 @@ public sealed class MainViewModel : ObservableObject
     public bool IsNavSearchActive => !string.IsNullOrWhiteSpace(NavSearchText);
     public bool ShowNoNavResults => IsNavSearchActive && NavSearchResults.Count == 0;
 
-    public RelayCommand ShowSettingsCommand { get; }
-
-    /// <summary>按 Group 字段把 NavItems 归并成 5 个分组，顺序按首次出现。</summary>
+    /// <summary>按 Group 字段把 NavItems 归并成导航分组，顺序按首次出现。</summary>
     private void BuildGroups()
     {
         var order = new List<string>();
@@ -687,10 +681,6 @@ public sealed class MainViewModel : ObservableObject
             OnPropertyChanged(nameof(ShowElevationBanner));
             OnPropertyChanged(nameof(ShowRestartExplorer));
 
-            // 记住上次停留的模块
-            _settings.LastModuleKey = value.Key;
-            SaveSettings();
-
             // 切到别的组里的模块时，展开那个组
             var owner = NavGroups.FirstOrDefault(g => g.Items.Contains(value));
             if (owner is not null && !owner.IsExpanded) owner.IsExpanded = true;
@@ -739,7 +729,7 @@ public sealed class MainViewModel : ObservableObject
         private set => Set(ref _feedbackIsError, value);
     }
 
-    public bool ShowRestartExplorer => SelectedNav?.Key is "menu" or "thispc" or "nav" or "taskbar" or "tweaks";
+    public bool ShowRestartExplorer => SelectedNav?.Key is "menu" or "thispc" or "nav" or "tweaks";
 
     /// <summary>
     /// 当前进程是否已提权。主清单是 asInvoker，所以「没提权」是常态而不是异常。

@@ -16,7 +16,7 @@
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>WinKit 系统管家</Product>
     <Company>WinKit</Company>
-    <Description>Windows 11 体检与维护、系统概览、磁盘健康、环境变量、右键菜单、此电脑、导航栏与任务栏、应用管理（含 Scoop、npm 全局包与卸载残留清理）、驱动管理、启动与服务、系统清理、系统调优、文件占用解锁、文件与文件夹对比、重复文件检测、默认打开方式、事件日志诊断、Windows 更新、网络诊断与注册表体检工具</Description>
+    <Description>Windows 11 体检与维护、系统概览、异常与端口、安全处置与恢复、语言与 AI Agent、磁盘健康、SMART 属性、环境变量、右键菜单、此电脑、导航栏与任务栏、应用管理（含 Scoop、npm 全局包与卸载残留清理）、驱动管理、启动与服务、系统清理、系统调优、系统还原点、进程管理、文件占用解锁、文件与文件夹对比、重复文件检测、默认打开方式、事件日志诊断、Windows 更新、网络诊断、注册表管理与备份还原工具</Description>
     <SelfContained>false</SelfContained>
     <PublishSingleFile>false</PublishSingleFile>
     <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>

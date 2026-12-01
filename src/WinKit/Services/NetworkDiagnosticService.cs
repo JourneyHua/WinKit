@@ -76,7 +76,7 @@ public sealed class ProxyInfo
 
 /// <summary>
 /// 网络诊断：网卡/DNS/网关、延迟与丢包、DNS 解析耗时、Wi-Fi 信号、系统代理。
-/// 只有本模块会主动发包（Ping / DNS 解析），其余模块仍然全程不联网。
+/// 本模块会主动发包：Ping、TCP 443 连通性检查与 DNS 解析。
 /// </summary>
 public sealed class NetworkDiagnosticService
 {
@@ -324,9 +324,11 @@ public sealed class NetworkDiagnosticService
             var ssid = Read("SSID") ?? "";
             var signal = Read("信号") ?? Read("Signal") ?? "";
             var radio = Read("无线电类型") ?? Read("Radio type") ?? "";
-            var channel = Read("信道") ?? Read("Channel") ?? "";
-            var receive = Read("接收速率") ?? Read("Receive rate") ?? "";
-            var transmit = Read("传输速率") ?? Read("Transmit rate") ?? "";
+            // netsh 的速率键自带单位（中文 "接收速率(Mbps)" / "传输速率 (Mbps)"，英文 "Receive rate (Mbps)"），中文信道键是 "通道"
+            static string WithMbps(string? value) => string.IsNullOrWhiteSpace(value) ? "" : $"{value} Mbps";
+            var channel = Read("通道") ?? Read("信道") ?? Read("Channel") ?? "";
+            var receive = WithMbps(Read("接收速率(Mbps)") ?? Read("接收速率 (Mbps)") ?? Read("Receive rate (Mbps)"));
+            var transmit = WithMbps(Read("传输速率 (Mbps)") ?? Read("传输速率(Mbps)") ?? Read("Transmit rate (Mbps)"));
 
             return new WifiInfo
             {

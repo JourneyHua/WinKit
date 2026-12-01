@@ -1,7 +1,6 @@
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
 namespace WinKit.Services;
@@ -122,7 +121,7 @@ public sealed class RemediationRecoveryStore : IRemediationRecoveryStore
             if (!ok) throw new CryptographicException("恢复记录加密或验证失败，请使用创建记录的Windows账户");
             var result = new byte[output.Size]; Marshal.Copy(output.Data, result, 0, result.Length); return result;
         }
-        finally { for (var i = 0; i < bytes.Length; i++) Marshal.WriteByte(input.Data, i, 0); Marshal.FreeHGlobal(input.Data); if (output.Data != 0) LocalFree(output.Data); }
+        finally { for (var i = 0; i < bytes.Length; i++) Marshal.WriteByte(input.Data, i, 0); Marshal.FreeHGlobal(input.Data); if (output.Data != 0) { if (!encrypt) for (var i = 0; i < output.Size; i++) Marshal.WriteByte(output.Data, i, 0); LocalFree(output.Data); } }
     }
     [DllImport("crypt32.dll", CharSet = CharSet.Unicode, SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CryptProtectData(ref Blob input, string description, nint entropy, nint reserved, nint prompt, uint flags, out Blob output);

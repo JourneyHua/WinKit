@@ -64,7 +64,7 @@ public sealed class RemediationRecoveryRecord
     public string FrpcHash { get; set; } = "";
     public int FrpAdminPort { get; set; }
     public IReadOnlyDictionary<string, string> OtherTunnelStates { get; set; } = new Dictionary<string, string>();
-    public string StatusText => $"{CreatedAt:MM-dd HH:mm} · {Kind} · {State} · {Target}";
+    public string StatusText => $"{CreatedAt.ToLocalTime():MM-dd HH:mm} · {Kind} · {State} · {Target}";
     public bool CanRecover => State is RemediationState.Applied or RemediationState.RecoveryRequired or RemediationState.Failed;
 }
 

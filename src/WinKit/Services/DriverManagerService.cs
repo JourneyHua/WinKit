@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Text.Json;
@@ -133,7 +132,7 @@ public sealed class DriverManagerService
             {
                 StartInfo = new ProcessStartInfo
                 {
-                    FileName = "pnputil.exe",
+                    FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "pnputil.exe"),
                     Arguments = "/enum-drivers",
                     UseShellExecute = false,
                     RedirectStandardOutput = true,
@@ -398,7 +397,8 @@ public sealed class DriverManagerService
         var (code, output, err) = await AppManagerService.RunProcessAsync(
             "pnputil.exe",
             $"/add-driver {targetArg}",
-            TimeSpan.FromMinutes(3));
+            TimeSpan.FromMinutes(3),
+            GetPnpEncoding());
 
         var combined = $"{output}\n{err}".Trim();
         return code == 0
@@ -411,7 +411,8 @@ public sealed class DriverManagerService
         var (code, _, err) = await AppManagerService.RunProcessAsync(
             "pnputil.exe",
             "/scan-devices",
-            TimeSpan.FromSeconds(45));
+            TimeSpan.FromSeconds(45),
+            GetPnpEncoding());
 
         return code == 0
             ? (true, "已完成硬件改动扫描")
@@ -463,7 +464,7 @@ public sealed class DriverManagerService
     }
 
     /// <summary>
-    /// 通过 Windows Update COM 接口搜索微软官方 WHQL 驱动更新（IsInstalled=0 and Type='Driver'）。
+    /// 通过 Windows Update COM 接口搜索微软官方 WHQL 驱动更新（IsInstalled=0 and Type='Driver' and IsHidden=0）。
     /// </summary>
     public Task<(List<WindowsDriverUpdateItem> Updates, string? Error)> SearchWindowsDriverUpdatesAsync()
     {

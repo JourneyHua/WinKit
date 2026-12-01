@@ -20,8 +20,11 @@ public sealed class FileAssocItem
 
     public string DisplayText => string.IsNullOrWhiteSpace(FriendlyName) ? ProgId : FriendlyName;
 
+    private string? _searchBlob;
+
+    // 属性都是 init，生成后不变；筛选每次按键都会遍历全部扩展名，缓存避免重复拼接与转小写
     public string SearchBlob =>
-        $"{Extension} {ProgId} {FriendlyName} {Command}".ToLowerInvariant();
+        _searchBlob ??= $"{Extension} {ProgId} {FriendlyName} {Command}".ToLowerInvariant();
 }
 
 /// <summary>
@@ -44,7 +47,6 @@ public sealed class FileAssocService
     public List<FileAssocItem> Load()
     {
         var list = new List<FileAssocItem>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         // Include UserChoice-only extensions as well as Classes registrations.
         var extSet = new SortedSet<string>(Reg.SubKeyNames(RegPath.Hkcu(UserChoiceRoot)).Where(ext => ext.StartsWith('.')), StringComparer.OrdinalIgnoreCase);
@@ -60,8 +62,6 @@ public sealed class FileAssocService
 
         foreach (var ext in extSet)
         {
-            if (!seen.Add(ext)) continue;
-
             var (progId, isUserChoice, hive) = ResolveProgId(ext);
             if (string.IsNullOrWhiteSpace(progId)) continue;
 
@@ -193,7 +193,7 @@ public sealed class FileAssocService
         {
             var path = Environment.ExpandEnvironmentVariables(executable);
             // 裸命令、网络位置和不可访问路径都不能证明文件已不存在。
-            if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\") || path.Contains('%')) return null;
+            if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal) || path.Contains('%')) return null;
             var root = Path.GetPathRoot(path);
             if (string.IsNullOrEmpty(root) || !Directory.Exists(root) || new DriveInfo(root).DriveType == DriveType.Network) return null;
             try { _ = File.GetAttributes(path); return false; }

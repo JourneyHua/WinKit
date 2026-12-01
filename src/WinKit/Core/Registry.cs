@@ -142,7 +142,8 @@ public static class Reg
     public static string? GetString(RegPath path, string name = "")
     {
         using var key = Open(path, false);
-        return key?.GetValue(name) as string ?? key?.GetValue(name)?.ToString();
+        var value = key?.GetValue(name);
+        return value as string ?? value?.ToString();
     }
 
     /// <summary>读取字符串值，可选是否展开环境变量。</summary>

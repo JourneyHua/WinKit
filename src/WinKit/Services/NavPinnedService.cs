@@ -23,6 +23,7 @@ public sealed class PinnedFolderItem : ObservableObject
         {
             if (value == _isVisible) return;
             _isVisible = value;
+            OnPropertyChanged();
             OnPropertyChanged(nameof(StatusText));
             ToggleRequested?.Invoke(this, value);
         }

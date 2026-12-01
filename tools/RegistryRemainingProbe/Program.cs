@@ -12,7 +12,7 @@ static class Program
         if (ok) { _passed++; Console.WriteLine("PASS " + name); }
         else { _failed++; Console.WriteLine("FAIL " + name); }
     }
-    private static string State(int n, string label, string name = "Demo", string field = "STATE") => $"SERVICE_NAME: {name}\r\n {field} : {n} {label}\r\n".Replace("\\r\\n", "\r\n");
+    private static string State(int n, string label, string name = "Demo", string field = "STATE") => $"SERVICE_NAME: {name}\r\n {field} : {n} {label}\r\n";
     private static Task<(int, string, string?)> Reply(int code, string output, string? error = null) => Task.FromResult((code, output, error));
     private static readonly HiveKind Cu = HiveKind.CurrentUser, Lm = HiveKind.LocalMachine;
     private const string Classes = @"Software\Classes";
@@ -84,8 +84,19 @@ static class Program
     }
     private static void ClsidFixtures()
     {
-        var missing = Path.Combine(Path.GetTempPath(), "missing.dll");
-        var exists = Path.Combine(Path.GetTempPath(), "exists.dll");
+        var fixtureDirectory = Path.Combine(Path.GetTempPath(), "WinKit-RegistryRemaining-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(fixtureDirectory);
+        try { ClsidFixturesIn(fixtureDirectory); }
+        finally
+        {
+            try { Directory.Delete(fixtureDirectory, recursive: true); }
+            catch (Exception ex) { Console.WriteLine("WARN fixture cleanup failed " + fixtureDirectory + ": " + ex.Message); }
+        }
+    }
+    private static void ClsidFixturesIn(string fixtureDirectory)
+    {
+        var missing = Path.Combine(fixtureDirectory, "missing.dll");
+        var exists = Path.Combine(fixtureDirectory, "exists.dll");
         File.WriteAllText(exists, "fixture only");
         Reg.Reset(); SeedServer("{single}", "InprocServer32", missing);
         var one = Clsids().Items.Single();

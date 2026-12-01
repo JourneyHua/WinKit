@@ -19,9 +19,10 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..')).TrimEnd([char]92, [char]47)
 $prefix = $root + [IO.Path]::DirectorySeparatorChar
-$gitRoot = @(& git -C $root rev-parse --show-toplevel)
-if ($LASTEXITCODE -ne 0 -or $gitRoot.Count -ne 1 -or
-    [IO.Path]::GetFullPath($gitRoot[0]).TrimEnd([char]92, [char]47) -ine $root) {
+# --show-prefix is empty exactly at the work-tree root; unlike --show-toplevel it carries no
+# non-ASCII path text that a non-UTF-8 console code page would decode differently.
+$gitPrefix = @(& git -C $root rev-parse --show-prefix)
+if ($LASTEXITCODE -ne 0 -or $gitPrefix.Count -ne 1 -or $gitPrefix[0] -ne '') {
     throw 'The script must be inside the WinKit repository root.'
 }
 

@@ -54,8 +54,8 @@ public sealed class DiskHealthItem
         {
             if (PredictFailure == true) return "bad";
             if (Wear is >= 90 and <= 100) return "bad";
-            if (Wear is >= 80 and <= 100 || Temperature is >= 70) return "warn";
             if (HealthText == "2" || HealthText.Equals("Unhealthy", StringComparison.OrdinalIgnoreCase) || HealthText == "不正常") return "bad";
+            if (Wear is >= 80 and <= 100 || Temperature is >= 70) return "warn";
             if (HealthText == "1" || HealthText.Equals("Warning", StringComparison.OrdinalIgnoreCase) || HealthText == "警告") return "warn";
             return PredictFailure == false ? "ok" : "unknown";
         }
@@ -92,7 +92,9 @@ public sealed class VolumeHealthItem
 /// </summary>
 public sealed class DiskHealthService
 {
+    // Windows PowerShell 5.1 写重定向输出默认用 OEM 代码页（中文系统为 936），而 RunProcessAsync 按 UTF-8 解码；脚本先切成无 BOM 的 UTF-8。
     private const string Script = """
+        try { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) } catch { }
         $ErrorActionPreference = 'SilentlyContinue'
         $devices = @(Get-CimInstance -ClassName Win32_DiskDrive | ForEach-Object {
             [pscustomobject]@{ serial = [string]$_.SerialNumber; pnp = [string]$_.PNPDeviceID }

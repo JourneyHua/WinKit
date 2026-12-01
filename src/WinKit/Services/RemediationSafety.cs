@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
@@ -14,7 +13,8 @@ public static class RemediationSafety
     public static string RuleName(string id) => "WinKit.ManualBlock." + ValidId(id);
     public static string TaskName(string id) => "WinKit.ManualExpiry." + ValidId(id);
     public static string ValidId(string id) => Regex.IsMatch(id, "^[a-f0-9]{32}$", RegexOptions.CultureInvariant) ? id : throw new ArgumentException("无效恢复标识");
-    public static string QuotePowerShell(string value) => "'" + value.Replace("'", "''") + "'";
+    // PowerShell also treats ‘ ’ ‚ ‛ as single quotes; each of them must be doubled inside a single-quoted string.
+    public static string QuotePowerShell(string value) => "'" + value.Replace("'", "''").Replace("\u2018", "\u2018\u2018").Replace("\u2019", "\u2019\u2019").Replace("\u201A", "\u201A\u201A").Replace("\u201B", "\u201B\u201B") + "'";
     public static string Sha256(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
     public static string EncodedPowerShell(string script) => Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
     public static string PowerShellPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
@@ -88,14 +88,14 @@ public static class RemediationSafety
         var management = (managementSources ?? []).Select(value => ParseSourceIp(value)?.ToString() ?? throw new ArgumentException("无效管理IP")).ToArray();
         var rule = QuotePowerShell(RuleName(id)); var task = QuotePowerShell(TaskName(id));
         var encoded = EncodedPowerShell(ExpiryScript(id, ip, expiresAt)); var marker = QuotePowerShell(OwnershipMarker(id, ip));
-        return $"if([DateTimeOffset]::UtcNow -ge [DateTimeOffset]::Parse('{expiresAt:O}')){{throw 'Expired'}};" +
+        return $"if([DateTimeOffset]::UtcNow -ge [DateTimeOffset]::Parse('{expiresAt:O}',[Globalization.CultureInfo]::InvariantCulture)){{throw 'Expired'}};" +
             $"if((Get-NetFirewallRule -Name {rule} -ErrorAction SilentlyContinue) -or (Get-ScheduledTask -TaskName {task} -TaskPath '\\' -ErrorAction SilentlyContinue)){{throw 'Rule/task conflict'}};" +
             "$profiles=@(Get-NetFirewallProfile -ErrorAction Stop);if($profiles.Count -ne 3 -or @($profiles|Where-Object Enabled -ne $true).Count -gt 0){throw 'Firewall disabled'};" +
             $"$management=@({string.Join(",", management.Select(QuotePowerShell))});foreach($v in @($env:SSH_CLIENT,$env:SSH_CONNECTION)){{if($v){{$management+=($v -split ' ')[0]}}}};" +
             "$locals=@(Get-NetIPAddress -ErrorAction Stop|ForEach-Object IPAddress);$peers=@(Get-NetTCPConnection -State Established -ErrorAction Stop|ForEach-Object RemoteAddress);" +
             $"$target=[Net.IPAddress]::Parse({QuotePowerShell(ip)});foreach($v in @($locals)+@($peers)+@($management)){{if(([Net.IPAddress]::Parse($v.Split('%')[0])).MapToIPv6().Equals($target.MapToIPv6())){{throw 'Local or established peer protected'}}}};" +
             $"$a=New-ScheduledTaskAction -Execute {QuotePowerShell(PowerShellPath)} -Argument '-NoLogo -NoProfile -NonInteractive -EncodedCommand {encoded}';" +
-            $"$t=New-ScheduledTaskTrigger -Once -At ([DateTimeOffset]::Parse('{expiresAt.AddSeconds(5):O}').LocalDateTime);$boot=New-ScheduledTaskTrigger -AtStartup;" +
+            $"$t=New-ScheduledTaskTrigger -Once -At ([DateTimeOffset]::Parse('{expiresAt.AddSeconds(5):O}',[Globalization.CultureInfo]::InvariantCulture).LocalDateTime);$boot=New-ScheduledTaskTrigger -AtStartup;" +
             "$s=New-ScheduledTaskSettingsSet -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -RestartCount 48 -RestartInterval (New-TimeSpan -Minutes 5) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries;" +
             $"Register-ScheduledTask -TaskName {task} -TaskPath '\\' -Action $a -Trigger @($t,$boot) -Settings $s -User 'SYSTEM' -RunLevel Highest -Description {marker} | Out-Null;" +
             OwnedTaskCheck(id, ip, encoded) + "if(!$task -or !$task.Settings.StartWhenAvailable -or $task.Principal.RunLevel -ne 'Highest'){throw 'Expiry task verification failed'};" +

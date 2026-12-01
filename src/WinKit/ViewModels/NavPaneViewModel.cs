@@ -1,5 +1,4 @@
 using System.Collections.ObjectModel;
-using System.IO;
 using System.Windows;
 using WinKit.Core;
 using WinKit.Services;
@@ -119,7 +118,7 @@ public sealed class NavPaneViewModel : ObservableObject, IModule, IModuleActivat
     private void CopyPinnedPath(PinnedFolderItem? item)
     {
         if (item is null) return;
-        var text = $"{item.Hive}\\{item.RegistryPath}";
+        var text = item.RegistryPath;
         try
         {
             Clipboard.SetText(text);
@@ -134,7 +133,7 @@ public sealed class NavPaneViewModel : ObservableObject, IModule, IModuleActivat
     private void OpenPinnedRegedit(PinnedFolderItem? item)
     {
         if (item is null) return;
-        var path = $"{item.Hive}\\{item.RegistryPath}";
+        var path = item.RegistryPath;
         if (Native.OpenInRegedit(path))
             _status($"已在注册表编辑器中定位：{item.Clsid}");
         else
@@ -483,6 +482,12 @@ public sealed class NavPaneViewModel : ObservableObject, IModule, IModuleActivat
     private void PurgeStubborn(StubbornGroup? group)
     {
         if (group is null) return;
+        if (group.Entries.Any(e => e.Hive == HiveKind.LocalMachine)
+            && Native.RequireAdmin("彻底清理顽固节点") is { } adminNeeded)
+        {
+            LoadError = adminNeeded;
+            return;
+        }
 
         var result = MessageBox.Show(
             $"「{group.DisplayName}」一共注册了 {group.GuidCount} 个不同 GUID 的入口：\n" +
