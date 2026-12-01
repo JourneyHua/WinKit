@@ -388,8 +388,7 @@ jobs:
           } else {
             "ux-update: (?:fixture=self-contained )?manual=retry notes=shown download=cancel/retry/verified busy=guarded restart=ready-first drafts=warned result=OK"
           }
-          if ($log -notmatch $updatePattern
-            -or $log -match "ux-update: fixture=(?!$updateFixture )") {
+          if ($log -notmatch $updatePattern -or $log -match "ux-update: fixture=(?!$updateFixture )") {
             $failures += "更新界面没有验收所选包格式的预期结果"
           }
           if ($log -notmatch 'ux-errors: pages=15 buttons=unobstructed result=OK') {
