@@ -16,6 +16,12 @@ public sealed class ThisPcItem : ObservableObject
     public bool CanToggle { get; init; } = true;
     public string Note { get; init; } = "";
 
+    /// <summary>该项实际读写的注册表键（完整路径），供「复制注册表路径」使用。</summary>
+    public string SourcePath { get; init; } = "";
+
+    /// <summary>切换时要写 HKLM，需要管理员权限。</summary>
+    public bool NeedsAdmin { get; init; }
+
     public bool IsVisible
     {
         get => _isVisible;
@@ -45,47 +51,73 @@ public sealed class ThisPcService
 
     public ThisPcService(ChangeJournal journal) => _journal = journal;
 
-    public static readonly (string Guid, string Title)[] KnownFolders =
+    // 此电脑里的用户文件夹由 NameSpace 下的委托节点（Node）显示，节点指向 FolderDescriptions 里的“本地”已知文件夹（FolderId）。
+    // 两处任一隐藏即不显示：节点的 HiddenByDefault=1（新版 Windows 11 默认如此）、目标文件夹的 ThisPCPolicy=Hide（Windows 10 起）。
+    // 旧式委托节点（LegacyNode）指向旧 FOLDERID，Windows 用其 ThisPCPolicy=Hide 常驻隐藏，只从节点列表排除，不另给开关。
+    private static readonly (string Title, string FolderId, string Node, string? LegacyNode)[] UserFolders =
     {
-        ("{31C0DD25-9439-4F12-BF41-7FF4EDA38722}", "3D 对象"),
-        ("{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}", "桌面"),
-        ("{374DE290-123F-4565-9164-39C4925E467B}", "下载"),
-        ("{FDD39AD0-238F-46AF-ADB4-6C85480369C7}", "文档"),
-        ("{33E28130-4E1E-4676-835A-98395C3BC3BB}", "图片"),
-        ("{4BD8D571-6D19-48D3-BE97-422220080E43}", "音乐"),
-        ("{18989B1D-99B5-455B-841C-AB7C74E4DDFC}", "视频")
+        ("3D 对象", "{31C0DD25-9439-4F12-BF41-7FF4EDA38722}", "{0DB7E03F-FC29-4DC6-9020-FF41B59E513A}", null),
+        ("桌面", "{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}", "{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}", null),
+        ("下载", "{7d83ee9b-2244-4e70-b1f5-5393042af1e4}", "{088e3905-0323-4b02-9826-5d99428e115f}", "{374DE290-123F-4565-9164-39C4925E467B}"),
+        ("文档", "{f42ee2d3-909f-4907-8871-4c22fc0bf756}", "{d3162b92-9365-467a-956b-92703aca08af}", "{A8CDFF1C-4878-43be-B5FD-F8091C1C60D0}"),
+        ("图片", "{0ddd015d-b06c-45d5-8c4c-f59713854639}", "{24ad3ad4-a569-4530-98e1-ab02f9417aa8}", "{3ADD1653-EB32-4cb0-BBD7-DFA0ABB5ACCA}"),
+        ("音乐", "{a0c69a99-21c8-4671-8703-7934162fcf1d}", "{3dfdf296-dbec-4fb4-81d1-6a3438bcf4de}", "{1CF1260C-4DD0-4ebb-811F-33C572699FDE}"),
+        ("视频", "{35286a68-3c57-41a1-bbb1-0eae73d76c95}", "{f86fa3ab-70d2-4fc7-9c99-fcbf05467f3a}", "{A0953C92-50DC-43bf-BE83-3742FED03C9C}")
     };
 
     public List<ThisPcItem> LoadFolders()
     {
         var list = new List<ThisPcItem>();
 
-        foreach (var (guid, title) in KnownFolders)
+        foreach (var folder in UserFolders)
         {
-            var path = RegPath.Hklm($@"{FolderDescriptions}\{guid}\PropertyBag");
-            var policy = Reg.GetString(path, "ThisPCPolicy");
-            var hidden = string.Equals(policy, "Hide", StringComparison.OrdinalIgnoreCase);
+            // 节点没注册（如 Windows 11 已去掉的 3D 对象）时此电脑本来就不会显示，不给无效开关
+            var nodePath = RegPath.Hklm($@"{NameSpaceHklm}\{folder.Node}");
+            if (!Reg.Exists(nodePath)) continue;
+
+            var policy = Reg.GetString(RegPath.Hklm($@"{FolderDescriptions}\{folder.FolderId}\PropertyBag"), "ThisPCPolicy");
+            var policyHidden = string.Equals(policy, "Hide", StringComparison.OrdinalIgnoreCase);
+            var flagHidden = (Reg.GetInt(nodePath, "HiddenByDefault") ?? 0) == 1;
 
             list.Add(new ThisPcItem
             {
-                Id = "folder:" + guid,
-                Title = title,
+                Id = "folder:" + folder.FolderId,
+                Title = folder.Title,
                 Subtitle = "",
-                Detail = RegPath.Hklm($@"{FolderDescriptions}\{guid}").FullPath,
-                IsVisible = !hidden,
+                Detail = nodePath.FullPath,
+                SourcePath = nodePath.FullPath,
+                IsVisible = !policyHidden && !flagHidden,
                 CanToggle = true,
-                Note = hidden ? "通过 ThisPCPolicy=Hide 隐藏" : ""
+                NeedsAdmin = true,
+                Note = policyHidden ? "通过 ThisPCPolicy=Hide 隐藏"
+                    : flagHidden ? "Windows 默认隐藏（HiddenByDefault=1）"
+                    : ""
             });
         }
 
         return list;
     }
 
-    public void SetFolderVisible(string guid, bool visible)
+    public void SetFolderVisible(string folderId, bool visible)
     {
-        var subKey = $@"{FolderDescriptions}\{guid}\PropertyBag";
-        _journal.Record($"{(visible ? "显示" : "隐藏")}此电脑文件夹", new[] { (HiveKind.LocalMachine, subKey) },
-            () => Reg.SetString(RegPath.Hklm(subKey), "ThisPCPolicy", visible ? "Show" : "Hide"));
+        var index = Array.FindIndex(UserFolders, f => string.Equals(f.FolderId, folderId, StringComparison.OrdinalIgnoreCase));
+        if (index < 0) throw new ArgumentException($"未知的用户文件夹：{folderId}", nameof(folderId));
+        var folder = UserFolders[index];
+
+        var policyKey = $@"{FolderDescriptions}\{folder.FolderId}\PropertyBag";
+        var nodeKey = $@"{NameSpaceHklm}\{folder.Node}";
+        var nodePath = RegPath.Hklm(nodeKey);
+
+        // 两处写成同一状态：Windows 10 只认 ThisPCPolicy，新版 Windows 11 还看节点上的 HiddenByDefault（只改已有的值）
+        _journal.Record($"{(visible ? "显示" : "隐藏")}此电脑文件夹：{folder.Title}", new[]
+        {
+            (HiveKind.LocalMachine, policyKey),
+            (HiveKind.LocalMachine, nodeKey)
+        }, () =>
+        {
+            Reg.SetString(RegPath.Hklm(policyKey), "ThisPCPolicy", visible ? "Show" : "Hide");
+            if (Reg.HasValue(nodePath, "HiddenByDefault")) Reg.SetInt(nodePath, "HiddenByDefault", visible ? 0 : 1);
+        });
         Native.NotifyAssociationsChanged();
     }
 
@@ -117,8 +149,10 @@ public sealed class ThisPcService
         ["{BB06C0E4-D293-4f75-8A90-CB05B6477EEE}"] = "系统信息"
     };
 
-    private static readonly HashSet<string> ManagedFolderGuids = new(
-        KnownFolders.Select(f => f.Guid), StringComparer.OrdinalIgnoreCase);
+    // 用户文件夹的委托节点（含旧式节点）由上面的用户文件夹开关统一管理
+    private static readonly HashSet<string> ManagedFolderNodes = new(
+        UserFolders.SelectMany(f => f.LegacyNode is null ? new[] { f.Node } : new[] { f.Node, f.LegacyNode }),
+        StringComparer.OrdinalIgnoreCase);
 
     public List<ThisPcItem> LoadNodes() => LoadNodes(LoadNodeBackups().Select(b => (b.Clsid, b.Hive)));
 
@@ -135,27 +169,28 @@ public sealed class ThisPcService
                 // DelegateFolders 是内部容器，不是用户可感知的节点
                 if (!clsid.StartsWith('{')) continue;
 
-                // 用户文件夹由 ThisPCPolicy 管理，不在这里重复出现，避免两套开关互相打架
-                if (ManagedFolderGuids.Contains(clsid)) continue;
-
                 if (!seen.Add(clsid)) continue;
+
+                // 用户文件夹节点由上面的用户文件夹开关管理，不在这里重复出现，避免两套开关互相打架
+                if (ManagedFolderNodes.Contains(clsid)) continue;
+
                 var display = ResolveNodeName(clsid);
 
                 // HiddenByDefault=1 的节点虽然注册着，但资源管理器默认不显示
                 var hiddenByDefault = (Reg.GetInt(RegPath.Of(hive, $@"{root}\{clsid}"), "HiddenByDefault") ?? 0) == 1;
-                list.Add(BuildNode(clsid, display, !hiddenByDefault));
+                list.Add(BuildNode(clsid, display, hive, !hiddenByDefault));
             }
         }
 
-        // 之前被 WinKit 隐藏（键已删除）的节点也要列出来，否则用户永远没法在界面里恢复
+        // 之前被 WinKit 隐藏（键已删除）的节点也要列出来，否则用户永远没法在界面里恢复；
+        // 旧版本删过的用户文件夹节点同样只剩这里能原样恢复，恢复后自动回到用户文件夹列表
         foreach (var backup in backups)
         {
             if (!seen.Add(backup.Clsid)) continue;
-            if (ManagedFolderGuids.Contains(backup.Clsid)) continue;
 
             var display = ResolveNodeName(backup.Clsid);
 
-            list.Add(BuildNode(backup.Clsid, display, false, hidden: true));
+            list.Add(BuildNode(backup.Clsid, display, backup.Hive, false, hidden: true));
         }
 
         return list.OrderBy(i => i.IsSystem ? 1 : 0)
@@ -169,12 +204,31 @@ public sealed class ThisPcService
         return ContextMenuService.ResolveClsidName(clsid) ?? clsid;
     }
 
-    private ThisPcItem BuildNode(string clsid, string name, bool visible, bool hidden = false)
+    // 网盘等第三方命名空间常把通用外壳宿主（shell32.dll / windows.storage.dll）登记为模块，
+    // 所以模块在 Windows 目录下也不能据此判成系统节点。导航栏节点（NavPinnedService）共用这条规则。
+    private static readonly HashSet<string> GenericShellHosts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "shell32.dll", "windows.storage.dll"
+    };
+
+    internal static bool IsWindowsComponentModule(string? module)
+    {
+        if (string.IsNullOrWhiteSpace(module)) return false;
+        try
+        {
+            var path = Path.GetFullPath(Environment.ExpandEnvironmentVariables(module.Trim().Trim('"')));
+            var windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows).TrimEnd(Path.DirectorySeparatorChar);
+            return windows.Length > 0 && path.StartsWith(windows + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+                && !GenericShellHosts.Contains(Path.GetFileName(path));
+        }
+        catch (Exception) { return false; }
+    }
+
+    private ThisPcItem BuildNode(string clsid, string name, HiveKind hive, bool visible, bool hidden = false)
     {
         var module = ContextMenuService.ResolveClsidModule(clsid) ?? "";
-        var isSystem = KnownNodeNames.ContainsKey(clsid)
-                       || name.Equals("DelegateFolders", StringComparison.OrdinalIgnoreCase)
-                       || module.Contains(@"\windows\", StringComparison.OrdinalIgnoreCase);
+        var isSystem = KnownNodeNames.ContainsKey(clsid) || IsWindowsComponentModule(module);
+        var root = hive == HiveKind.LocalMachine ? NameSpaceHklm : NameSpaceHkcu;
 
         return new ThisPcItem
         {
@@ -182,6 +236,8 @@ public sealed class ThisPcService
             Title = name,
             Subtitle = isSystem ? "系统节点" : "第三方命名空间",
             Detail = clsid,
+            SourcePath = RegPath.Of(hive, $@"{root}\{clsid}").FullPath,
+            NeedsAdmin = hive == HiveKind.LocalMachine,
             IsVisible = visible,
             IsSystem = isSystem,
             CanToggle = true,
@@ -195,6 +251,11 @@ public sealed class ThisPcService
     {
         var hklmKey = $@"{NameSpaceHklm}\{clsid}";
         var hkcuKey = $@"{NameSpaceHkcu}\{clsid}";
+        var registeredKeys = new (HiveKind Hive, string SubKey)[]
+        {
+            (HiveKind.LocalMachine, hklmKey),
+            (HiveKind.CurrentUser, hkcuKey)
+        }.Where(key => Reg.Exists(RegPath.Of(key.Hive, key.SubKey))).ToArray();
 
         if (visible)
         {
@@ -205,11 +266,7 @@ public sealed class ThisPcService
             if (keyStillExists)
             {
                 // 隐藏时只是把 HiddenByDefault 置 1，键和原默认值都还在，清掉标志即可原样恢复
-                _journal.Record($"恢复此电脑节点：{clsid}", new[]
-                {
-                    (HiveKind.LocalMachine, hklmKey),
-                    (HiveKind.CurrentUser, hkcuKey)
-                }, () =>
+                _journal.Record($"恢复此电脑节点：{clsid}", registeredKeys, () =>
                 {
                     if (Reg.HasValue(hklmPath2, "HiddenByDefault")) Reg.SetInt(hklmPath2, "HiddenByDefault", 0);
                     if (Reg.HasValue(hkcuPath2, "HiddenByDefault")) Reg.SetInt(hkcuPath2, "HiddenByDefault", 0);
@@ -220,16 +277,17 @@ public sealed class ThisPcService
             }
 
             var backup = ReadNodeBackup(clsid);
-            _journal.Record($"恢复此电脑节点：{clsid}", new[]
-            {
-                (HiveKind.LocalMachine, hklmKey),
-                (HiveKind.CurrentUser, hkcuKey)
-            }, () =>
+            // 恢复会删掉备份文件，所以备份文件也进快照：撤销这次恢复时文件随键一起回来，节点仍留在列表里可再次恢复
+            var restoreKeys = backup is null
+                ? registeredKeys.Length > 0 ? registeredKeys : new[] { (HiveKind.CurrentUser, hkcuKey) }
+                : backup.Keys.Where(key => key.Existed)
+                    .Select(key => (key.Hive == "HKLM" ? HiveKind.LocalMachine : HiveKind.CurrentUser, key.SubKey)).ToArray();
+            _journal.Record($"恢复此电脑节点：{clsid}", restoreKeys, () =>
             {
                 if (backup is not null)
                 {
                     // 用隐藏前抓到的完整快照还原，保留原默认值（CLSID_xxx 名称引用）与 HiddenByDefault
-                    foreach (var key in backup.Keys) SnapshotEngine.Restore(key);
+                    foreach (var key in backup.Keys.Where(key => key.Existed)) SnapshotEngine.Restore(key);
                     DeleteNodeBackup(clsid);
                     return;
                 }
@@ -238,7 +296,7 @@ public sealed class ThisPcService
                 var hive = Reg.Exists(RegPath.Hklm(hklmKey)) ? HiveKind.LocalMachine : HiveKind.CurrentUser;
                 var target = hive == HiveKind.LocalMachine ? hklmKey : hkcuKey;
                 Reg.SetString(RegPath.Of(hive, target), "", clsid);
-            });
+            }, backup is null ? null : new[] { NodeBackupFile(clsid) });
         }
         else
         {
@@ -249,11 +307,7 @@ public sealed class ThisPcService
 
             if (hasHiddenFlag)
             {
-                _journal.Record($"隐藏此电脑节点：{clsid}", new[]
-                {
-                    (HiveKind.LocalMachine, hklmKey),
-                    (HiveKind.CurrentUser, hkcuKey)
-                }, () =>
+                _journal.Record($"隐藏此电脑节点：{clsid}", registeredKeys, () =>
                 {
                     if (Reg.HasValue(hklmPath, "HiddenByDefault")) Reg.SetInt(hklmPath, "HiddenByDefault", 1);
                     if (Reg.HasValue(hkcuPath, "HiddenByDefault")) Reg.SetInt(hkcuPath, "HiddenByDefault", 1);
@@ -266,23 +320,16 @@ public sealed class ThisPcService
                 {
                     Clsid = clsid,
                     Hive = Reg.Exists(hklmPath) ? HiveKind.LocalMachine : HiveKind.CurrentUser,
-                    Keys = new List<SnapshotKey>
-                    {
-                        SnapshotEngine.Capture(HiveKind.LocalMachine, hklmKey),
-                        SnapshotEngine.Capture(HiveKind.CurrentUser, hkcuKey)
-                    }
+                    Keys = registeredKeys.Select(key => SnapshotEngine.Capture(key.Hive, key.SubKey)).ToList()
                 };
 
-                _journal.Record($"隐藏此电脑节点：{clsid}", new[]
-                {
-                    (HiveKind.LocalMachine, hklmKey),
-                    (HiveKind.CurrentUser, hkcuKey)
-                }, () =>
+                // 备份文件也进快照：撤销隐藏时键回来、备份文件随之删除，列表不会多出一份过期备份。
+                // 备份写失败或删键失败都抛出，由快照自动回滚，不留下“键已删、却没有备份可恢复”的状态
+                _journal.Record($"隐藏此电脑节点：{clsid}", registeredKeys, () =>
                 {
                     WriteNodeBackup(backup);
-                    Reg.DeleteTree(hklmPath);
-                    Reg.DeleteTree(hkcuPath);
-                });
+                    foreach (var key in registeredKeys) Reg.DeleteTreeOrThrow(RegPath.Of(key.Hive, key.SubKey));
+                }, new[] { NodeBackupFile(clsid) });
             }
         }
 
@@ -310,9 +357,10 @@ public sealed class ThisPcService
             Directory.CreateDirectory(NodeBackupDirectory);
             File.WriteAllText(NodeBackupFile(backup.Clsid), JsonSerializer.Serialize(backup));
         }
-        catch (Exception)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // 备份失败不阻断隐藏，但恢复时会退回最小重建
+            // 没有备份就删键，节点会从列表里消失、界面里再也恢复不了，所以直接放弃这次隐藏
+            throw new IOException($"无法保存节点备份，未隐藏该节点：{ex.Message}", ex);
         }
     }
 
@@ -366,14 +414,20 @@ public sealed class ThisPcService
     public List<ThisPcItem> LoadDrives()
     {
         var list = new List<ThisPcItem>();
-        var noDrives = Reg.GetInt(RegPath.Hkcu(PoliciesExplorer), "NoDrives") ?? 0;
+
+        // 按位合并机器和用户的隐藏策略；由机器策略隐藏的盘只展示，不提供用户级开关。
+        var machinePolicy = RegPath.Hklm(PoliciesExplorer);
+        var machineNoDrives = Reg.GetInt(machinePolicy, "NoDrives") ?? 0;
+        var userPolicy = RegPath.Hkcu(PoliciesExplorer);
+        var userNoDrives = Reg.GetInt(userPolicy, "NoDrives") ?? 0;
+        var noDrives = machineNoDrives | userNoDrives;
 
         foreach (var drive in DriveInfo.GetDrives())
         {
             if (drive.Name.Length < 2) continue;
             var letter = drive.Name[0];
             if (letter < 'A' || letter > 'Z') continue;
-            if (drive.DriveType is not (DriveType.Fixed or DriveType.Removable or DriveType.Network)) continue;
+            if (drive.DriveType is not (DriveType.Fixed or DriveType.Removable or DriveType.Network or DriveType.CDRom)) continue;
 
             var bit = 1 << (letter - 'A');
             var hidden = (noDrives & bit) != 0;
@@ -399,9 +453,11 @@ public sealed class ThisPcService
                 Title = $"{letter}: {(string.IsNullOrWhiteSpace(label) ? TypeText(drive.DriveType) : label)}",
                 Subtitle = capacity,
                 Detail = $"NoDrives 位：0x{bit:X}",
+                SourcePath = ((machineNoDrives & bit) != 0 ? machinePolicy : userPolicy).FullPath,
                 IsVisible = !hidden,
-                CanToggle = true,
-                Note = hidden ? "已通过 NoDrives 隐藏" : ""
+                CanToggle = (machineNoDrives & bit) == 0,
+                Note = (machineNoDrives & bit) != 0 ? "由系统策略控制（HKLM NoDrives），这里不能修改"
+                    : hidden ? "已通过 NoDrives 隐藏" : ""
             });
         }
 
@@ -410,8 +466,12 @@ public sealed class ThisPcService
 
     public void SetDriveVisible(char letter, bool visible)
     {
-        var current = Reg.GetInt(RegPath.Hkcu(PoliciesExplorer), "NoDrives") ?? 0;
+        if (letter < 'A' || letter > 'Z') throw new ArgumentOutOfRangeException(nameof(letter));
         var bit = 1 << (letter - 'A');
+        if (((Reg.GetInt(RegPath.Hklm(PoliciesExplorer), "NoDrives") ?? 0) & bit) != 0)
+            throw new InvalidOperationException("该盘符由系统策略（HKLM NoDrives）隐藏，这里不能修改。");
+
+        var current = Reg.GetInt(RegPath.Hkcu(PoliciesExplorer), "NoDrives") ?? 0;
         var next = visible ? current & ~bit : current | bit;
 
         _journal.Record($"{(visible ? "显示" : "隐藏")}驱动器 {letter}:", new[] { (HiveKind.CurrentUser, PoliciesExplorer) },
@@ -429,6 +489,7 @@ public sealed class ThisPcService
         DriveType.Fixed => "本地磁盘",
         DriveType.Removable => "可移动磁盘",
         DriveType.Network => "网络驱动器",
+        DriveType.CDRom => "光驱",
         _ => "驱动器"
     };
 

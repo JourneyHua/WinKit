@@ -105,7 +105,7 @@ internal static class Program
         var vm = new BackupViewModel(journal, _ => { }, host.SetBusy, () => host.Busy);
         MutationGuard.Attach(vm, host.CanWrite);
         var path = Path.Combine(root, "fixture.json"); File.WriteAllText(path, "{}");
-        var row = new BackupRow { FilePath = path, Title = "fixture" }; vm.Backups.Add(row);
+        var row = new BackupRow { FilePath = path, Title = "fixture", IsAvailable = true }; vm.Backups.Add(row);
         void Preview(bool admin = false) { Set(vm, "_previewRow", row); Set(vm, "_preview", new BackupPreview("fixture", "fixture", "fixture-hash", admin)); }
         host.Busy = true;
         Check(vm.RefreshCommand.CanExecute(null) && vm.ViewDetailCommand.CanExecute(row) && vm.RestoreCommand.CanExecute(row), "Backup read and preview commands remain available during unrelated host busy");
@@ -145,6 +145,13 @@ internal static class Program
         vm.Backups.Add(row); // The fake refresh above emptied the list; re-add so the removal is observable.
         vm.DeleteBackupCommand.Execute(row);
         Check(!File.Exists(path) && !vm.Backups.Contains(row) && !host.Busy && !BackupBusy(vm) && host.Changes.SequenceEqual(new[] { true, false }), "Backup deletes only fixture file inside complete global busy lifecycle");
+        vm.OnDeactivated();
+        var previousLists = journal.ListCalls;
+        journal.RaiseChanged();
+        Check(journal.ListCalls == previousLists, "Backup hidden journal changes defer listing I/O");
+        vm.OnActivated(); await Until(() => !BackupBusy(vm));
+        Check(journal.ListCalls == previousLists + 1, "Backup activation reads deferred metadata once");
+        Check(!vm.ViewDetailCommand.CanExecute(new BackupRow { FilePath = path, IsAvailable = false }), "Backup cached unavailable rows disable preview without filesystem polling");
         journal.IsOperationActive = true;
         Check(!vm.RefreshCommand.CanExecute(null) && !vm.RollbackSessionCommand.CanExecute(null), "Backup still blocks conflicting reads and writes during journal operation");
     }

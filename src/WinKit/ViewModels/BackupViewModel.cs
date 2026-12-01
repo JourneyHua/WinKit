@@ -10,6 +10,7 @@ namespace WinKit.ViewModels;
 public sealed class BackupRow
 {
     public string FilePath { get; init; } = "";
+    public bool IsAvailable { get; init; }
     public string Title { get; init; } = "";
     public DateTime CreatedTime { get; init; }
     public string TimeText { get; init; } = "";
@@ -19,14 +20,15 @@ public sealed class BackupRow
     public string KeyCountText { get; init; } = "";
 }
 
-public sealed class BackupViewModel : ObservableObject, IModule
+public sealed class BackupViewModel : ObservableObject, IModule, IModuleActivation
 {
     private readonly ChangeJournal _journal;
     private readonly Action<string> _status;
     private readonly Action<bool>? _setBusy;
     private readonly Func<bool> _isGlobalBusy;
     private bool _isBusy;
-    private bool _refreshPending;
+    private bool _refreshPending = true;
+    private bool _isActive;
     private BackupRow? _selectedBackup;
     private BackupRow? _previewRow;
     private BackupPreview? _preview;
@@ -40,7 +42,7 @@ public sealed class BackupViewModel : ObservableObject, IModule
 
         Backups = new ObservableCollection<BackupRow>();
         RefreshCommand = new RelayCommand(Refresh, () => CanInteract);
-        RestoreCommand = new RelayCommand(p => Restore(p as BackupRow), CanUseRow);
+        RestoreCommand = new RelayCommand(p => ViewDetail(p as BackupRow), CanUseRow);
         ViewDetailCommand = new RelayCommand(p => ViewDetail(p as BackupRow), CanUseRow);
         DeleteBackupCommand = new RelayCommand(p => DeleteBackup(p as BackupRow), CanChangeRow);
         OpenFolderCommand = new RelayCommand(OpenFolder, () => CanInteract);
@@ -92,7 +94,7 @@ public sealed class BackupViewModel : ObservableObject, IModule
     private bool CanWrite => CanInteract && !_isGlobalBusy() && MutationGuard.CanWrite(this);
 
     private bool CanUseRow(object? parameter)
-        => CanInteract && parameter is BackupRow row && File.Exists(row.FilePath);
+        => CanInteract && parameter is BackupRow { IsAvailable: true };
 
     private bool CanChangeRow(object? parameter) => CanWrite && CanUseRow(parameter);
 
@@ -134,15 +136,23 @@ public sealed class BackupViewModel : ObservableObject, IModule
         ? $"本次运行有 {_journal.SessionCount} 次改动可回滚"
         : "本次运行尚无改动";
 
+    public void OnActivated()
+    {
+        _isActive = true;
+        RefreshPending();
+    }
+
+    public void OnDeactivated() => _isActive = false;
+
     public void Refresh() => OnUi(() =>
     {
-        _refreshPending = true;
-        RefreshPending();
+        _refreshPending = false;
+        _ = RefreshAsync();
     });
 
     private void RefreshPending()
     {
-        if (!_refreshPending || !CanInteract) return;
+        if (!_isActive || !_refreshPending || !CanInteract) return;
         _refreshPending = false;
         _ = RefreshAsync();
     }
@@ -154,12 +164,13 @@ public sealed class BackupViewModel : ObservableObject, IModule
             _refreshPending = true;
             return;
         }
+        _refreshPending = false;
         SetBusy(true);
         try
         {
             var journal = _journal;
 
-            // 单个快照最多可含两万个键或整个文件的 Base64，逐个读盘+反序列化放在 UI 线程会明显卡顿
+            // 只映射标题、计数与根清单；JSON reader 跳过值、子树与 Base64 载荷，不建立整份快照对象图。
             var result = await Task.Run(() =>
             {
                 var listing = journal.ListBackupsWithStatus();
@@ -173,16 +184,19 @@ public sealed class BackupViewModel : ObservableObject, IModule
 
                     try
                     {
-                        var snapshot = JsonSerializer.Deserialize<OperationSnapshot>(File.ReadAllText(file.FullName))
+                        using var stream = file.OpenRead();
+                        var snapshot = JsonSerializer.Deserialize<SnapshotMetadata>(stream)
                             ?? throw new InvalidDataException("快照内容为空");
-                        if (snapshot.Files is null || snapshot.Keys is null) throw new InvalidDataException("快照清单无效");
+                        if (snapshot.Files is null || snapshot.Keys is null || snapshot.SystemSettings is null) throw new InvalidDataException("快照清单无效");
                         title = snapshot.Title;
                         keyCount = snapshot.KeyCount;
-                        keyCountText = snapshot.Files.Count > 0 && snapshot.Keys.Count == 0
-                            ? $"{snapshot.Files.Count} 个文件"
-                            : snapshot.Files.Count > 0
-                                ? $"{snapshot.KeyCount} 项"
-                                : $"{snapshot.KeyCount} 个键";
+                        keyCountText = snapshot.SystemSettings.Count > 0
+                            ? $"{snapshot.KeyCount} 项（含 {snapshot.SystemSettings.Count} 个系统设置）"
+                            : snapshot.Files.Count > 0 && snapshot.Keys.Count == 0
+                                ? $"{snapshot.Files.Count} 个文件"
+                                : snapshot.Files.Count > 0
+                                    ? $"{snapshot.KeyCount} 项"
+                                    : $"{snapshot.KeyCount} 个键";
                     }
                     catch (Exception ex)
                     {
@@ -194,6 +208,7 @@ public sealed class BackupViewModel : ObservableObject, IModule
                         list.Add(new BackupRow
                         {
                             FilePath = file.FullName,
+                            IsAvailable = file.Exists,
                             Title = title,
                             CreatedTime = file.CreationTime,
                             TimeText = file.CreationTime.ToString("yyyy-MM-dd HH:mm:ss"),
@@ -222,6 +237,18 @@ public sealed class BackupViewModel : ObservableObject, IModule
         catch (Exception ex) { ReportError($"读取备份列表失败：{ex.Message}"); }
         finally { SetBusy(false); }
     }
+
+    private sealed class SnapshotMetadata
+    {
+        public string Title { get; set; } = "";
+        public int KeyCount { get; set; }
+        public List<PayloadMarker>? Keys { get; set; } = [];
+        public List<PayloadMarker>? Files { get; set; } = [];
+        public List<PayloadMarker>? SystemSettings { get; set; } = [];
+    }
+
+    // 未声明任何载荷属性：反序列化器只计数根项，跳过所有未映射的内容。
+    private sealed class PayloadMarker { }
 
     private async void ViewDetail(BackupRow? row)
     {
@@ -259,7 +286,7 @@ public sealed class BackupViewModel : ObservableObject, IModule
     {
         if (row is null || !CanChangeRow(row)) return;
 
-        var confirm = MessageBox.Show(
+        var confirm = MessageBox.Show(Application.Current?.MainWindow,
             $"确定删除快照「{row.Title}」（{row.TimeText}）吗？\n\n删除后将无法再通过该快照文件还原对应改动。",
             "删除快照记录", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
 
@@ -286,8 +313,6 @@ public sealed class BackupViewModel : ObservableObject, IModule
             finally { SetBusy(false); }
         }
     }
-
-    private void Restore(BackupRow? row) => ViewDetail(row);
 
     private async void ConfirmRestore()
     {
@@ -320,7 +345,7 @@ public sealed class BackupViewModel : ObservableObject, IModule
     {
         if (!RollbackSessionCommand.CanExecute(null)) return;
 
-        var result = MessageBox.Show(
+        var result = MessageBox.Show(Application.Current?.MainWindow,
             $"将按相反顺序撤销本次运行的全部 {_journal.SessionCount} 次改动，回到本次启动前的状态。确定继续吗？",
             "回滚本次会话",
             MessageBoxButton.OKCancel,
@@ -352,7 +377,7 @@ public sealed class BackupViewModel : ObservableObject, IModule
         try
         {
             Directory.CreateDirectory(BackupDirectory);
-            Native.OpenPath(BackupDirectory);
+            if (!Native.OpenPath(BackupDirectory)) ReportError($"无法打开：{BackupDirectory}");
         }
         catch (Exception ex)
         {

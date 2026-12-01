@@ -1,5 +1,4 @@
 using System.IO;
-using System.Runtime.InteropServices;
 using Microsoft.Win32;
 using WinKit.Core;
 
@@ -85,11 +84,9 @@ public sealed class EnvironmentService
     }
 
     /// <summary>读取某个作用域的 PATH 原始值（不展开环境变量，避免把 %SystemRoot% 变成绝对路径写回）。</summary>
-    public string GetRawPath(EnvScope scope) => GetRawPath(scope, RegViewKind.Default);
-
-    public string GetRawPath(EnvScope scope, RegViewKind view)
+    public string GetRawPath(EnvScope scope)
     {
-        var path = (scope == EnvScope.User ? RegPath.Hkcu(UserEnvKey) : RegPath.Hklm(MachineEnvKey)).WithView(view);
+        var path = scope == EnvScope.User ? RegPath.Hkcu(UserEnvKey) : RegPath.Hklm(MachineEnvKey);
         using var key = ReadVariableKey(path);
         var value = key?.GetValue("Path", null, RegistryValueOptions.DoNotExpandEnvironmentNames);
         return value switch
@@ -136,7 +133,7 @@ public sealed class EnvironmentService
         }
     }
 
-    /// <summary>用新的 PATH 内容覆盖（去重、去空），带快照。</summary>
+    /// <summary>用新的 PATH 内容覆盖（先去掉每段两端的空白和引号，再去重、去空，保留其余顺序），带快照。</summary>
     public void SetPath(EnvScope scope, IEnumerable<string> segments)
     {
         var cleaned = segments
@@ -245,9 +242,9 @@ public sealed class EnvironmentService
     {
         try
         {
-            SendMessageTimeout(new IntPtr(0xFFFF), 0x001A /* WM_SETTINGCHANGE */,
+            Native.SendMessageTimeout(new IntPtr(0xFFFF), 0x001A /* WM_SETTINGCHANGE */,
                 IntPtr.Zero, "Environment",
-                SendMessageTimeoutFlags.SMTO_ABORTIFHUNG, 3000, out _);
+                0x0002 /* SMTO_ABORTIFHUNG */, 3000, out _);
         }
         catch (Exception)
         {
@@ -255,15 +252,4 @@ public sealed class EnvironmentService
         }
     }
 
-    [Flags]
-    private enum SendMessageTimeoutFlags : uint
-    {
-        SMTO_NORMAL = 0x0000,
-        SMTO_ABORTIFHUNG = 0x0002
-    }
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern IntPtr SendMessageTimeout(
-        IntPtr hWnd, uint msg, IntPtr wParam, string lParam,
-        SendMessageTimeoutFlags flags, uint timeout, out IntPtr result);
 }

@@ -56,7 +56,17 @@
         </DataTemplate>
     </UserControl.Resources>
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="24,16,24,24">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <Border Grid.Row="0" Style="{StaticResource ErrorBar}" Margin="24,16,24,0"
+                Visibility="{Binding HasError, Converter={StaticResource BoolToVis}}">
+            <TextBlock Text="{Binding ErrorText}" Style="{StaticResource ErrorText}"
+                       AutomationProperties.LiveSetting="Polite" />
+        </Border>
+    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="24,16,24,24">
         <StackPanel>
             <Grid Margin="0,0,0,12">
                 <Grid.ColumnDefinitions>
@@ -83,7 +93,7 @@
                 <StackPanel>
                     <TextBlock Text="系统节点" Style="{StaticResource H2}" />
                     <TextBlock Style="{StaticResource Muted}" Margin="0,4,0,10"
-                               Text="控制面板、网络、用户文件夹等节点。隐藏第三方节点会删除其注册的命名空间项，可通过“撤销上一步”恢复。" />
+                               Text="控制面板、网络与第三方命名空间节点。隐藏前自动备份，勾选可恢复，也可通过“撤销上一步”恢复。" />
                     <ItemsControl ItemsSource="{Binding Nodes}" ItemTemplate="{StaticResource SimpleRow}" />
                 </StackPanel>
             </Border>
@@ -98,4 +108,5 @@
             </Border>
         </StackPanel>
     </ScrollViewer>
+    </Grid>
 </UserControl>

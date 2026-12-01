@@ -9,13 +9,16 @@ namespace System.Windows
     {
         public static Func<MessageBoxResult> Response = () => MessageBoxResult.Cancel;
         public static int Calls;
-        public static MessageBoxResult Show(string text, string title, MessageBoxButton buttons, MessageBoxImage image, MessageBoxResult defaultResult)
+        public static MessageBoxResult Show(object? owner, string text, string title, MessageBoxButton buttons, MessageBoxImage image, MessageBoxResult defaultResult)
         { Calls++; if (defaultResult != MessageBoxResult.Cancel) throw new Exception("Unsafe default confirmation"); return Response(); }
+        public static MessageBoxResult Show(string text, string title, MessageBoxButton buttons, MessageBoxImage image, MessageBoxResult defaultResult) => Show(null, text, title, buttons, image, defaultResult);
+        public static MessageBoxResult Show(string text, string title, MessageBoxButton buttons, MessageBoxImage image) => Show(null, text, title, buttons, image, MessageBoxResult.Cancel);
     }
     public sealed class Application
     {
         public static Application? Current => null;
         public FakeDispatcher Dispatcher => new();
+        public object? MainWindow => null;
     }
     public sealed class FakeDispatcher
     {
@@ -34,6 +37,7 @@ namespace System.Windows.Input
 namespace WinKit.Core
 {
     public interface IModule { void Refresh(); }
+    public interface IModuleActivation : IModule { void OnActivated(); void OnDeactivated(); }
     public sealed record BackupListing(IReadOnlyList<FileInfo> Files, IReadOnlyList<string> Errors);
     public sealed record BackupPreview(string Title, string TargetsText, string ContentHash, bool RequiresElevation);
     public sealed record JournalRestoreResult(bool Succeeded, string Message);
@@ -50,7 +54,8 @@ namespace WinKit.Core
         public bool CanUndo { get; set; } = true;
         public int SessionCount => 1;
         public string StorageDirectory { get; init; } = "";
-        public event Action<string>? Changed { add { } remove { } }
+        public event Action<string>? Changed;
+        public void RaiseChanged() => Changed?.Invoke("fixture journal changed");
         public event Action? OperationStateChanged { add { } remove { } }
         public int RestoreCalls, RollbackCalls, PreviewCalls, ListCalls;
         public Action? RestoreWork, RollbackWork;
@@ -64,7 +69,7 @@ namespace WinKit.Core
     {
         public static Func<string?> AdminCheck = () => null;
         public static string? RequireAdmin(string description) => AdminCheck();
-        public static void OpenPath(string path) => throw new InvalidOperationException("Launching is forbidden in this fixture.");
+        public static bool OpenPath(string path) => throw new InvalidOperationException("Launching is forbidden in this fixture.");
     }
 }
 namespace WinKit.Services

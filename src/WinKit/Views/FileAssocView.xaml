@@ -100,12 +100,12 @@
                             </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
-                    <!-- 四个按钮实测需要 334 -->
-                    <DataGridTemplateColumn Header="操作" Width="340" CanUserSort="False">
+                    <!-- 默认应用设置说明完整入口，操作列保留全部按钮 -->
+                    <DataGridTemplateColumn Header="操作" Width="430" CanUserSort="False">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <StackPanel Orientation="Horizontal">
-                                    <Button Content="更改" Style="{StaticResource BtnSmall}" Margin="0,0,6,0"
+                                    <Button Content="打开默认应用设置" Style="{StaticResource BtnSmall}" Margin="0,0,6,0"
                                             Command="{Binding DataContext.OpenForExtensionCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
                                             CommandParameter="{Binding}" />
                                     <Button Content="打开方式" Style="{StaticResource BtnSmall}" Margin="0,0,6,0"

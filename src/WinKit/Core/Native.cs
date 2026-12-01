@@ -266,6 +266,12 @@ public static class Native
         }
     }
 
+    // ---------- 系统设置变化广播 ----------
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    internal static extern IntPtr SendMessageTimeout(
+        IntPtr hWnd, uint msg, IntPtr wParam, string lParam, uint flags, uint timeout, out IntPtr result);
+
     // ---------- 提权后接收拖放 ----------
 
     private const int WM_DROPFILES = 0x0233;

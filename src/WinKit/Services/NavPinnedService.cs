@@ -158,9 +158,7 @@ public sealed class NavPinnedService
         if (SystemPinnedClsids.Contains(clsid)) return "系统内置节点";
         if (string.IsNullOrWhiteSpace(module)) return "第三方软件注册";
 
-        var lower = module.ToLowerInvariant();
-        if (lower.Contains("shell32.dll") || lower.Contains("windows.storage.dll"))
-            return "第三方软件注册";
+        if (ThisPcService.IsWindowsComponentModule(module)) return "系统内置节点";
 
         var publisher = ContextMenuService.GuessPublisher(module);
         return publisher is "未知" or "Windows" ? "第三方软件注册" : publisher;

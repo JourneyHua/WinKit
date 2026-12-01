@@ -56,7 +56,8 @@ static class Program
         Native.OpenResult = false;
         Check("R13 launcher false propagated", !FileAssocService.OpenDefaultAppsSettings(".abc").Ok);
         Native.OpenResult = true;
-        Check("R13 launcher true propagated", FileAssocService.OpenDefaultAppsSettings().Ok);
+        Check("R13 launcher true propagated", FileAssocService.OpenDefaultAppsSettings(".abc").Ok);
+        Check("P2-05 settings URI has no extension-as-app parameter", Native.LastTarget == "ms-settings:defaultapps");
         Reg.Reset();
         Reg.Seed(Cu, @"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.abc\UserChoice", "ProgId", "Fixture.Prog");
         Reg.Seed(Lm, $@"{Classes}\Fixture.Prog\shell\open\command", "", @"C:\machine.exe");
@@ -65,6 +66,7 @@ static class Program
         Check("R30 UserChoice only extension enumerated", assoc.Extension == ".abc");
         Check("R30 definition falls back to HKLM", assoc.DefinitionHive == Lm && assoc.Command == @"C:\machine.exe" && assoc.FriendlyName == "Machine Friendly");
         Check("R30 choice source remains HKCU", assoc.Hive == Cu && assoc.IsUserChoice);
+        Check("P2-35 UserChoice source path is actual key", assoc.SourcePath.EndsWith(@"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.abc\UserChoice", StringComparison.OrdinalIgnoreCase));
         Reg.Seed(Cu, $@"{Classes}\Fixture.Prog\shell\open\command", "", @"C:\user.exe");
         assoc = new FileAssocService(new ChangeJournal()).Load().Single();
         Check("R30 user command has precedence", assoc.DefinitionHive == Cu && assoc.Command == @"C:\user.exe");
@@ -144,6 +146,7 @@ static class Program
         r = audit.Load(RegistryCategory.Policies);
         Check("R32 depth bound avoids deeper keys", r.Scanned == 0 && !Reg.Opens.Any(s => s.EndsWith("three")));
     }
+
     private static void ThisPcFixtures()
     {
         Reg.Reset();
@@ -152,7 +155,9 @@ static class Program
         var items = new ThisPcService(new ChangeJournal()).LoadNodes(new[] { ("{same-title-c}", Cu), ("{same-title-a}", Cu) });
         Check("R31 same names retain distinct CLSIDs", items.Count == 3 && items.Select(i => i.Id).Distinct().Count() == 3);
         Check("R31 hidden same-title backup retained", items.Single(i => i.Id.EndsWith("{same-title-c}")).IsVisible == false);
+        Check("P2-35 node source path preserves hive", items.Single(i => i.Id.EndsWith("{same-title-a}")).SourcePath.EndsWith(ns + @"\{same-title-a}", StringComparison.OrdinalIgnoreCase));
     }
+
     private static async Task ServiceFixtures()
     {
         Check("R29 parse confirmed running", StartupServiceManager.ParseServiceStates(0, State(4, "RUNNING"))?["Demo"] == ServiceRunState.Running);

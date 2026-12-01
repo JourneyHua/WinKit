@@ -12,6 +12,7 @@ public sealed class FileAssocItem
     public string FriendlyName { get; init; } = "";
     public string Command { get; init; } = "";
     public string IconPath { get; init; } = "";
+    public string SourcePath { get; init; } = "";
     public HiveKind Hive { get; init; }
     public HiveKind DefinitionHive { get; init; }
     public bool IsUserChoice { get; init; }
@@ -82,6 +83,9 @@ public sealed class FileAssocService
                 Command = command,
                 IconPath = icon,
                 Hive = hive,
+                SourcePath = isUserChoice
+                    ? RegPath.Hkcu($@"{UserChoiceRoot}\{ext}\UserChoice").FullPath
+                    : RegPath.Of(hive, $@"{ClassesRoot}\{ext}").FullPath,
                 DefinitionHive = definitionHive,
                 IsUserChoice = isUserChoice,
                 IsSystemDefault = hive == HiveKind.LocalMachine
@@ -113,15 +117,7 @@ public sealed class FileAssocService
         if (!string.IsNullOrWhiteSpace(choice))
             return (choice!, true, HiveKind.CurrentUser);
 
-        // 2. 关联缓存（部分系统版本）
-        foreach (var hive in new[] { HiveKind.CurrentUser, HiveKind.LocalMachine })
-        {
-            var openWith = Reg.GetString(
-                RegPath.Of(hive, $@"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\{ext}\OpenWithProgids"), "");
-            if (!string.IsNullOrWhiteSpace(openWith)) return (openWith!, false, hive);
-        }
-
-        // 3. Classes 默认值
+        // 2. Classes 默认值。OpenWithProgids 只是候选程序清单，不能据此推断默认程序。
         foreach (var hive in new[] { HiveKind.CurrentUser, HiveKind.LocalMachine })
         {
             var value = Reg.GetString(RegPath.Of(hive, $@"{ClassesRoot}\{ext}"));
@@ -131,17 +127,13 @@ public sealed class FileAssocService
         return ("", false, HiveKind.CurrentUser);
     }
 
-    /// <summary>打开系统官方的「按文件类型选择默认应用」界面。</summary>
+    /// <summary>打开系统默认应用设置；Windows 不支持用扩展名作为 registeredAppUser 定位。</summary>
     public static (bool Ok, string Message) OpenDefaultAppsSettings(string? extension = null)
     {
         try
         {
-            var target = string.IsNullOrWhiteSpace(extension)
-                ? "ms-settings:defaultapps"
-                : $"ms-settings:defaultapps?registeredAppUser={Uri.EscapeDataString(extension)}";
-
-            return Native.OpenPath(target)
-                ? (true, "已打开系统默认应用设置")
+            return Native.OpenPath("ms-settings:defaultapps")
+                ? (true, string.IsNullOrWhiteSpace(extension) ? "已打开系统默认应用设置" : $"已打开系统默认应用设置，请搜索「{extension}」选择默认程序")
                 : (false, "无法打开系统默认应用设置，请在 Windows 设置中手动打开“默认应用”。");
         }
         catch (Exception ex)
@@ -150,21 +142,25 @@ public sealed class FileAssocService
         }
     }
 
-    /// <summary>用系统 OpenWith 对话框让用户为某个扩展名挑选程序（等价于资源管理器右键「打开方式」）。</summary>
-    public static (bool Ok, string Message) ShowOpenWith(string extension)
+    /// <summary>只登记扩展名关联，不创建探针文件，也不执行所选程序。</summary>
+    public static (bool Ok, string Message) ShowOpenWith(string extension, IntPtr owner = default)
     {
         try
         {
-            var probe = Path.Combine(Path.GetTempPath(), "winkit-probe" + (extension.StartsWith('.') ? extension : "." + extension));
-            if (!File.Exists(probe))
+            if (!extension.StartsWith('.')) extension = "." + extension;
+            if (extension.Length < 2 || extension.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                return (false, "扩展名无效，无法选择打开方式。");
+            var info = new OpenAsInfo
             {
-                File.WriteAllBytes(probe, Array.Empty<byte>());
-            }
-
-            var result = ShellExecute(IntPtr.Zero, "openas", probe, null, null, 1);
-            return result > 32
-                ? (true, "已打开「打开方式」对话框")
-                : (false, $"无法打开对话框（错误码 {result}）");
+                File = "WinKit" + extension,
+                // OAIF_ALLOW_REGISTRATION | OAIF_REGISTER_EXT；不带 OAIF_EXEC。
+                Flags = 0x00000001 | 0x00000020
+            };
+            var result = SHOpenWithDialog(owner, ref info);
+            if (result == unchecked((int)0x800704C7)) return (true, "已取消选择打开方式");
+            return result >= 0
+                ? (true, "打开方式选择已完成")
+                : (false, $"无法打开对话框（错误码 0x{result:X8}）");
         }
         catch (Exception ex)
         {
@@ -214,7 +210,7 @@ public sealed class FileAssocService
         }
         var removed = 0;
         var tracked = targets.Select(item => (HiveKind.CurrentUser, $@"{ClassesRoot}\{item.Extension}")).ToList();
-        _journal.Record($"清理 {targets.Length} 个失效的默认打开方式", tracked, () =>
+        _journal.Record("清理失效的默认打开方式", tracked, () =>
         {
             foreach (var item in targets)
             {
@@ -249,7 +245,14 @@ public sealed class FileAssocService
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException) { return false; }
     }
 
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern IntPtr ShellExecute(
-        IntPtr hwnd, string lpOperation, string lpFile, string? lpParameters, string? lpDirectory, int nShowCmd);
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct OpenAsInfo
+    {
+        [MarshalAs(UnmanagedType.LPWStr)] public string File;
+        [MarshalAs(UnmanagedType.LPWStr)] public string? Class;
+        public uint Flags;
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int SHOpenWithDialog(IntPtr hwndParent, ref OpenAsInfo info);
 }

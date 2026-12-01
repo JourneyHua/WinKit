@@ -130,25 +130,23 @@ public static class Shortcuts
     {
         if (string.IsNullOrWhiteSpace(targetPath)) return null;
 
-        var resolved = ResolveKnownFolderPath(targetPath);
-        if (string.IsNullOrWhiteSpace(resolved)) return null;
-
+        string? dir;
+        string name;
         try
         {
+            var resolved = ResolveKnownFolderPath(targetPath);
+            if (string.IsNullOrWhiteSpace(resolved)) return null;
             if (File.Exists(resolved) || Directory.Exists(resolved)) return false;
+            // 包含非法字符、无法展开的 KnownFolder 或无权限的路径均保持未知，不标成失效。
+            dir = Path.GetDirectoryName(resolved);
+            name = Path.GetFileName(resolved);
         }
         catch (Exception)
         {
             return null;
         }
 
-        // File.Exists / Directory.Exists 遇到「无权限」也返回 false。直接采信会把
-        // C:\Program Files\WindowsApps 下的应用（Copilot、Outlook 这类）统统判成失效，
-        // 用户点「折叠失效项」就把好端端的图标藏了。所以再确认一次父目录能不能枚举：
-        //   能枚举且没有这个名字 → 真的不存在
-        //   父目录本身就访问不了   → 判不了，返回 null
-        var dir = Path.GetDirectoryName(resolved);
-        var name = Path.GetFileName(resolved);
+        // Exists 对无权限也返回 false；只有父目录可枚举且目标确实不在其中，才能确认失效。
         if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(name)) return null;
 
         try

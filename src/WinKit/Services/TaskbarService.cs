@@ -1,5 +1,6 @@
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Reflection;
 using WinKit.Core;
 
 namespace WinKit.Services;
@@ -14,18 +15,18 @@ public sealed class TaskbarPinnedItem : ObservableObject
     public bool? IsTargetMissing { get; init; }
 
     /// <summary>CLSID 链接（不是指向某个 exe），系统内置入口。</summary>
-    public bool IsShellItem => string.IsNullOrWhiteSpace(TargetPath);
+    public bool IsShellItem { get; init; }
 
     public bool IsMissing => IsTargetMissing == true;
 
     public string TargetText => IsShellItem
         ? "系统内置位置（由 CLSID 打开，无目标路径）"
-        : TargetPath;
+        : string.IsNullOrWhiteSpace(TargetPath) ? "无法解析目标路径" : TargetPath;
 
     public string StatusText => IsTargetMissing switch
     {
         true => "目标已失效",
-        null => "系统内置",
+        null => IsShellItem ? "系统内置" : "无法解析",
         _ => "正常"
     };
 }
@@ -138,6 +139,7 @@ public sealed class TaskbarService
                 Name = System.IO.Path.GetFileNameWithoutExtension(link),
                 ShortcutPath = link,
                 TargetPath = target,
+                IsShellItem = IsClsidTarget(target) || (string.IsNullOrWhiteSpace(target) && IsClsidLink(link)),
                 IsTargetMissing = Shortcuts.IsTargetMissing(target)
             });
         }
@@ -146,6 +148,43 @@ public sealed class TaskbarService
             .OrderBy(i => i.IsMissing ? 1 : 0)
             .ThenBy(i => i.Name, StringComparer.CurrentCulture)
             .ToList();
+    }
+
+    internal static bool IsClsidTarget(string? target)
+    {
+        var value = target?.Trim() ?? "";
+        if (value.StartsWith("shell:", StringComparison.OrdinalIgnoreCase)) value = value[6..];
+        return value.StartsWith("::", StringComparison.Ordinal) && Guid.TryParse(value[2..], out _);
+    }
+
+    // WScript 对命名空间快捷方式返回空目标。仅在 Shell 明确给出 CLSID 时认定系统入口，解析失败仍为未知。
+    private static bool IsClsidLink(string shortcutPath)
+    {
+        var owned = new List<object>();
+        object? Property(object instance, string name, params object[] args)
+        {
+            var value = instance.GetType().InvokeMember(name,
+                BindingFlags.GetProperty | BindingFlags.InvokeMethod, null, instance, args);
+            if (value is not null && Marshal.IsComObject(value)) owned.Add(value);
+            return value;
+        }
+        try
+        {
+            var type = Type.GetTypeFromProgID("Shell.Application");
+            if (type is null || Activator.CreateInstance(type) is not { } shell) return false;
+            owned.Add(shell);
+            var folder = Property(shell, "NameSpace", Path.GetDirectoryName(shortcutPath)!);
+            var item = folder is null ? null : Property(folder, "ParseName", Path.GetFileName(shortcutPath));
+            var link = item is null ? null : Property(item, "GetLink");
+            var target = link is null ? null : Property(link, "Target");
+            return target is not null && IsClsidTarget(Property(target, "Path") as string);
+        }
+        catch (Exception) { return false; }
+        finally
+        {
+            for (var i = owned.Count - 1; i >= 0; i--)
+                try { Marshal.FinalReleaseComObject(owned[i]); } catch (Exception) { }
+        }
     }
 
     /// <summary>
@@ -305,21 +344,13 @@ public sealed class TaskbarService
 
     // ---------- 通知 ----------
 
-    private const int HWND_BROADCAST = 0xffff;
-    private const int WM_SETTINGCHANGE = 0x001A;
-    private const int SMTO_ABORTIFHUNG = 0x0002;
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern IntPtr SendMessageTimeout(
-        IntPtr hWnd, int msg, IntPtr wParam, string lParam, int flags, int timeout, out IntPtr result);
-
     /// <summary>通知资源管理器托盘设置变了。失败不影响已写入的值。</summary>
     public static void BroadcastTraySettings()
     {
         try
         {
-            SendMessageTimeout(new IntPtr(HWND_BROADCAST), WM_SETTINGCHANGE, IntPtr.Zero,
-                "TraySettings", SMTO_ABORTIFHUNG, 3000, out _);
+            Native.SendMessageTimeout(new IntPtr(0xffff), 0x001A, IntPtr.Zero,
+                "TraySettings", 0x0002, 3000, out _);
         }
         catch (Exception)
         {

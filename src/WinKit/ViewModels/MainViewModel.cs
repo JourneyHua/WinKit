@@ -173,7 +173,7 @@ public sealed class MainViewModel : ObservableObject
                 Glyph = "\uE8B7",
                 Subtitle = "管理设备、软件、驱动器在此电脑中的显示",
                 AccentBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x0F, 0x6E, 0x56)),
-                Factory = () => new ThisPcViewModel(_journal, SetStatusFor("thispc"))
+                Factory = () => new ThisPcViewModel(_journal, SetStatusFor("thispc"), SetBusyFor("thispc"))
             },
             new()
             {

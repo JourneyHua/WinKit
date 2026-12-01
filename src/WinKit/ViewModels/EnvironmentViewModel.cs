@@ -156,35 +156,47 @@ public sealed class EnvironmentViewModel : ObservableObject, IModule
                 + (p.Value.HasConflict ? "（外部已更改）" : "")));
     public string PathDraftStatus => CurrentPathDraft is null ? "PATH 尚未读取。"
         : HasPathConflict ? $"{PathScopeText} PATH 已在外部更改。草稿已保留；请先放弃草稿并读取最新值，再重新编辑。"
-        : HasPathChanges ? $"{PathScopeText} PATH 有未应用更改（{PathEntries.Count} 条）。切换作用域或刷新会保留草稿，点击「应用 PATH 更改」后才写入。"
+        : HasPathChanges ? $"{PathScopeText} PATH 有未应用更改（{PathEntries.Count} 条）。切换作用域或刷新会保留草稿，点击「应用 PATH 更改」后才写入：先去掉每段两端的空白和引号，再去重、去空；保留其余顺序和当前不存在的目录。可用「撤销上一步」恢复。"
         : IsMachinePath && !_canEditMachinePath
             ? $"系统 PATH（{PathEntries.Count} 条）可以查看。要编辑，请以管理员身份重新启动 WinKit。"
             : $"{PathScopeText} PATH（{PathEntries.Count} 条），暂无更改。";
 
-    public void Refresh()
+    public void Refresh() => _ = RefreshAsync();
+
+    private async Task RefreshAsync(string? completedStatus = null)
     {
         if (IsBusy) return;
         IsBusy = true;
         try
         {
             _status("正在读取环境变量…");
-            var variables = _readVariables();
-            LoadPath();
-            All.Clear();
-            All.AddRange(variables);
-            ApplyFilter();
+            await ReloadAsync();
             SetError(null);
-            _status(HasPendingPathDrafts ? "环境变量已刷新，未应用的 PATH 草稿已保留" : "环境变量已刷新");
+            _status(completedStatus ?? (HasPendingPathDrafts ? "环境变量已刷新，未应用的 PATH 草稿已保留" : "环境变量已刷新"));
         }
         catch (Exception ex)
         {
             SetError($"读取环境变量失败：{ex.Message}。原有 PATH 草稿已保留。");
-            _status($"读取环境变量失败：{ex.Message}");
         }
-        finally
-        {
-            IsBusy = false;
-        }
+        finally { IsBusy = false; }
+    }
+
+    private (string Raw, List<PathEntry> Entries) ReadPath(EnvScope scope)
+    {
+        var raw = _readPath(scope);
+        return (raw, _service.ParsePath(raw));
+    }
+
+    private async Task ReloadAsync()
+    {
+        // 一次后台快照：两个作用域任一读取失败时，不触碰现有列表和草稿基线。
+        var snapshot = await Task.Run(() => (Variables: _readVariables(), User: ReadPath(EnvScope.User), Machine: ReadPath(EnvScope.Machine)));
+        UpdatePathDraft(EnvScope.User, snapshot.User.Raw, snapshot.User.Entries);
+        UpdatePathDraft(EnvScope.Machine, snapshot.Machine.Raw, snapshot.Machine.Entries);
+        DisplayPathDraft();
+        All.Clear();
+        All.AddRange(snapshot.Variables);
+        ApplyFilter();
     }
 
     private void ApplyFilter()
@@ -201,12 +213,14 @@ public sealed class EnvironmentViewModel : ObservableObject, IModule
         SummaryText = $"共 {All.Count} 个变量 · 当前显示 {Vars.Count} 个";
     }
 
-    private void SetPathScope(EnvScope scope)
+    private async void SetPathScope(EnvScope scope)
     {
         if (IsBusy) return;
+        IsBusy = true;
         try
         {
-            UpdatePathDraft(scope, _readPath(scope));
+            var snapshot = await Task.Run(() => ReadPath(scope));
+            UpdatePathDraft(scope, snapshot.Raw, snapshot.Entries);
             PathScope = scope;
             DisplayPathDraft();
         }
@@ -216,6 +230,7 @@ public sealed class EnvironmentViewModel : ObservableObject, IModule
         }
         finally
         {
+            IsBusy = false;
             // ToggleButton 的点击也可能取消当前选中，始终恢复为实际作用域。
             OnPropertyChanged(nameof(IsUserPath));
             OnPropertyChanged(nameof(IsMachinePath));
@@ -232,22 +247,12 @@ public sealed class EnvironmentViewModel : ObservableObject, IModule
         DisplayPathDraft();
     }
 
-    private void LoadPath()
-    {
-        // 先读取两个作用域，读取失败时不触碰现有列表与基线。
-        var userRaw = _readPath(EnvScope.User);
-        var machineRaw = _readPath(EnvScope.Machine);
-        UpdatePathDraft(EnvScope.User, userRaw);
-        UpdatePathDraft(EnvScope.Machine, machineRaw);
-        DisplayPathDraft();
-    }
-
-    private void UpdatePathDraft(EnvScope scope, string raw)
+    private void UpdatePathDraft(EnvScope scope, string raw, List<PathEntry> entries)
     {
         if (_pathDrafts.TryGetValue(scope, out var draft) && draft.IsDirty)
             draft.LatestRaw = raw;
         else
-            _pathDrafts[scope] = new PathDraft(raw, _service.ParsePath(raw));
+            _pathDrafts[scope] = new PathDraft(raw, entries);
     }
 
     private void DisplayPathDraft()
@@ -286,37 +291,41 @@ public sealed class EnvironmentViewModel : ObservableObject, IModule
         ApplyPathCommand.RaiseCanExecuteChanged();
     }
 
-    private void ConfirmDiscardPathDraft()
+    private async void ConfirmDiscardPathDraft()
     {
         if (IsBusy || !HasPathChanges) return;
-        var confirm = MessageBox.Show(
+        var confirm = MessageBox.Show(Application.Current.MainWindow,
             $"放弃{PathScopeText} PATH 的未应用更改，并读取最新的 PATH？\n\n此操作不会写入环境变量；其它作用域的草稿会保留。",
             "放弃 PATH 草稿", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
-        if (confirm != MessageBoxResult.OK) return;
+        if (confirm != MessageBoxResult.OK || IsBusy) return;
+        IsBusy = true;
         try
         {
-            DiscardPathDraft();
+            await DiscardPathDraft();
             _status($"已放弃{PathScopeText} PATH 草稿并读取最新值");
         }
         catch (Exception ex)
         {
             SetError($"读取最新 PATH 失败：{ex.Message}。草稿已保留。");
         }
+        finally { IsBusy = false; }
     }
 
     // 只读重载；确认由调用方负责，也用于无需弹框的草稿冒烟断言。
-    internal void DiscardPathDraft()
+    internal async Task DiscardPathDraft()
     {
-        var raw = _readPath(_pathScope);
-        _pathDrafts[_pathScope] = new PathDraft(raw, _service.ParsePath(raw));
+        var scope = _pathScope;
+        var snapshot = await Task.Run(() => ReadPath(scope));
+        _pathDrafts[scope] = new PathDraft(snapshot.Raw, snapshot.Entries);
         DisplayPathDraft();
         SetError(null);
     }
 
-    internal bool ValidatePathBaseline()
+    internal async Task<bool> ValidatePathBaseline()
     {
         if (CurrentPathDraft is not { IsDirty: true } draft) return false;
-        draft.LatestRaw = _readPath(_pathScope);
+        var scope = _pathScope;
+        draft.LatestRaw = await Task.Run(() => _readPath(scope));
         NotifyPathState();
         if (!draft.HasConflict) return true;
         SetError($"{PathScopeText} PATH 已在外部更改，未写入。草稿已保留；请先放弃草稿并读取最新值，再重新编辑。");
@@ -340,11 +349,10 @@ public sealed class EnvironmentViewModel : ObservableObject, IModule
             finally { IsBusy = false; }
         });
         if (name is null) return;
-        Refresh();
-        if (!HasError) _status($"已新增当前用户变量：{name}");
+        _ = RefreshAsync($"已新增当前用户变量：{name}（可用「撤销上一步」恢复）");
     }
 
-    private void Edit(EnvVarItem? item)
+    private async void Edit(EnvVarItem? item)
     {
         if (item is null || IsBusy || !MutationGuard.CanWrite(this)) return;
         if (item.IsPath)
@@ -363,21 +371,11 @@ public sealed class EnvironmentViewModel : ObservableObject, IModule
             $"{item.Name}（{item.ScopeText}）的新值", item.Value);
         if (value is null || value == item.Value || IsBusy || !MutationGuard.CanWrite(this)) return;
 
-        try
-        {
-            _setBusy?.Invoke(true);
-            try { _service.UpdateVariable(item.Scope, item.Name, value); }
-            finally { _setBusy?.Invoke(false); }
-            Refresh();
-            if (!HasError) _status($"已修改{item.ScopeText}变量：{item.Name}");
-        }
-        catch (Exception ex)
-        {
-            SetError($"修改失败：{ex.Message}");
-        }
+        await WriteVariableAsync(() => _service.UpdateVariable(item.Scope, item.Name, value),
+            $"已修改{item.ScopeText}变量：{item.Name}");
     }
 
-    private void Delete(EnvVarItem? item)
+    private async void Delete(EnvVarItem? item)
     {
         if (item is null || item.IsPath || IsBusy || !MutationGuard.CanWrite(this)) return;
         if (item.Scope == EnvScope.Machine && Native.RequireAdmin("删除系统环境变量") is { } adminNeeded)
@@ -386,23 +384,31 @@ public sealed class EnvironmentViewModel : ObservableObject, IModule
             return;
         }
 
-        var confirm = MessageBox.Show(
-            $"确定删除环境变量「{item.Name}」（{item.ScopeText}）吗？\n\n删除前会存快照，可用「撤销上一步」恢复。",
-            "删除环境变量", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
+        if (IsBusy || !MutationGuard.CanWrite(this)) return;
+        await WriteVariableAsync(() => _service.DeleteVariable(item.Scope, item.Name), $"已删除：{item.Name}");
+    }
 
-        if (confirm != MessageBoxResult.OK || IsBusy || !MutationGuard.CanWrite(this)) return;
-
+    private async Task WriteVariableAsync(Action write, string completed)
+    {
+        IsBusy = true;
+        var wrote = false;
         try
         {
             _setBusy?.Invoke(true);
-            try { _service.DeleteVariable(item.Scope, item.Name); }
-            finally { _setBusy?.Invoke(false); }
-            Refresh();
-            if (!HasError) _status($"已删除：{item.Name}");
+            await Task.Run(write);
+            wrote = true;
+            await ReloadAsync();
+            SetError(null);
+            _status(completed + "（可用「撤销上一步」恢复）");
         }
         catch (Exception ex)
         {
-            SetError($"删除失败：{ex.Message}");
+            SetError(wrote ? $"更改已保存，但刷新失败：{ex.Message}。可用「撤销上一步」恢复。" : $"操作失败：{ex.Message}");
+        }
+        finally
+        {
+            try { _setBusy?.Invoke(false); }
+            finally { IsBusy = false; }
         }
     }
 
@@ -421,7 +427,7 @@ public sealed class EnvironmentViewModel : ObservableObject, IModule
         }
     }
 
-    private void AddPathEntry()
+    private async void AddPathEntry()
     {
         if (!CanEditPath) return;
         var dialog = new Microsoft.Win32.OpenFolderDialog
@@ -430,15 +436,21 @@ public sealed class EnvironmentViewModel : ObservableObject, IModule
             Multiselect = false
         };
 
-        if (dialog.ShowDialog() != true) return;
-
-        PathEntries.Add(new PathEntry
+        if (dialog.ShowDialog(Application.Current.MainWindow) != true || !CanEditPath) return;
+        IsBusy = true;
+        try
         {
-            Raw = dialog.FolderName,
-            Expanded = dialog.FolderName,
-            Exists = Directory.Exists(dialog.FolderName),
-            Index = PathEntries.Count
-        });
+            var exists = await Task.Run(() => Directory.Exists(dialog.FolderName));
+            PathEntries.Add(new PathEntry
+            {
+                Raw = dialog.FolderName,
+                Expanded = dialog.FolderName,
+                Exists = exists,
+                Index = PathEntries.Count
+            });
+        }
+        catch (Exception ex) { SetError($"检查 PATH 目录失败：{ex.Message}"); }
+        finally { IsBusy = false; }
     }
 
     private void RemovePathEntry(PathEntry? entry)
@@ -462,7 +474,7 @@ public sealed class EnvironmentViewModel : ObservableObject, IModule
         PathEntries.Move(index, index + delta);
     }
 
-    private void ApplyPath()
+    private async void ApplyPath()
     {
         if (!CanApplyPath || !MutationGuard.CanWrite(this)) return;
         if (_pathScope != EnvScope.User && Native.RequireAdmin("应用系统 PATH") is { } adminNeeded)
@@ -474,32 +486,18 @@ public sealed class EnvironmentViewModel : ObservableObject, IModule
         var scope = _pathScope;
         var scopeText = PathScopeText;
         var entries = PathEntries.Select(e => e.Raw).ToArray();
-        var missing = PathEntries.Count(e => !e.Exists);
         var wrote = false;
         IsBusy = true;
         try
         {
             SetError(null);
-            if (!ValidatePathBaseline()) return;
-            var confirm = MessageBox.Show(
-                $"将按当前列表改写{scopeText} PATH（列表 {entries.Length} 条；写入时去重、去空，保留其余顺序）。\n\n" +
-                (missing == 0 ? "" : $"其中 {missing} 条目录当前不存在，仍会保留。\n\n") +
-                "只改 PATH 字符串，不删除任何目录；写入前会存快照，可用「撤销上一步」恢复。确定继续吗？",
-                "应用 PATH 更改", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
-            if (confirm != MessageBoxResult.OK) return;
-
-            // 确认框停留期间，安装器或其它工具也可能更新 PATH，写入前再次核实基线。
-            if (!ValidatePathBaseline() || !MutationGuard.CanWrite(this)) return;
+            if (!await ValidatePathBaseline() || !MutationGuard.CanWrite(this)) return;
             _setBusy?.Invoke(true);
-            try { _service.SetPath(scope, entries); }
-            finally { _setBusy?.Invoke(false); }
+            await Task.Run(() => _service.SetPath(scope, entries));
             wrote = true;
-            DiscardPathDraft();
-            var variables = _readVariables();
-            All.Clear();
-            All.AddRange(variables);
-            ApplyFilter();
-            _status($"已更新{scopeText} PATH（{PathEntries.Count} 条），新开的进程生效");
+            await DiscardPathDraft();
+            await ReloadAsync();
+            _status($"已更新{scopeText} PATH（{PathEntries.Count} 条），新开的进程生效；可用「撤销上一步」恢复");
         }
         catch (Exception ex)
         {
@@ -511,7 +509,8 @@ public sealed class EnvironmentViewModel : ObservableObject, IModule
         }
         finally
         {
-            IsBusy = false;
+            try { _setBusy?.Invoke(false); }
+            finally { IsBusy = false; }
         }
     }
 
@@ -521,11 +520,11 @@ public sealed class EnvironmentViewModel : ObservableObject, IModule
 
         try
         {
-            Native.OpenPath(entry.Expanded);
+            if (!Native.OpenPath(entry.Expanded)) SetError($"无法打开：{entry.Expanded}");
         }
         catch (Exception ex)
         {
-            _status($"打开失败：{ex.Message}");
+            SetError($"打开失败：{ex.Message}");
         }
     }
 

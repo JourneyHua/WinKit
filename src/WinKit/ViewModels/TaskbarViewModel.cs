@@ -204,13 +204,7 @@ public sealed class TaskbarViewModel : ObservableObject, IModuleActivation
             _pendingPinned = null;
             Pinned.Clear();
             foreach (var item in pins) Pinned.Add(item);
-            var missing = pins.Count(i => i.IsMissing);
-            var shell = pins.Count(i => i.IsShellItem);
-            PinnedSummary = pins.Count == 0
-                ? "任务栏没有固定项（WinKit 也不会替你添加——Win11 已不提供该入口）"
-                : $"共 {pins.Count} 个固定项"
-                  + (shell > 0 ? $"，其中 {shell} 个是系统内置入口" : "")
-                  + (missing > 0 ? $"，{missing} 个目标已失效" : "");
+            UpdatePinnedSummary();
         }
         if (_pendingTray is { } icons)
         {
@@ -220,6 +214,19 @@ public sealed class TaskbarViewModel : ObservableObject, IModuleActivation
             ApplyTrayFilter();
             UpdateTraySummary();
         }
+    }
+
+    private void UpdatePinnedSummary()
+    {
+        var missing = Pinned.Count(i => i.IsMissing);
+        var shell = Pinned.Count(i => i.IsShellItem);
+        var unknown = Pinned.Count(i => i.IsTargetMissing is null && !i.IsShellItem);
+        PinnedSummary = Pinned.Count == 0
+            ? "任务栏没有固定项（Win11 不提供供 WinKit 添加固定项的入口）"
+            : $"共 {Pinned.Count} 个固定项"
+                + (shell > 0 ? $"，其中 {shell} 个是系统内置入口" : "")
+                + (missing > 0 ? $"，{missing} 个目标已失效" : "")
+                + (unknown > 0 ? $"，{unknown} 个目标无法解析" : "");
     }
 
     private void UpdateTraySummary()
@@ -287,6 +294,11 @@ public sealed class TaskbarViewModel : ObservableObject, IModuleActivation
     private async void Unpin(TaskbarPinnedItem? item)
     {
         if (item is null || IsLoading || !MutationGuard.CanWrite(this)) return;
+        if (MessageBox.Show(Application.Current.MainWindow,
+                $"取消任务栏固定「{item.Name}」？\n\nWinKit 无法撤销此次取消固定，也无法重新固定。需要恢复时，请从开始菜单或资源管理器手动固定到任务栏。",
+                "取消固定", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel) != MessageBoxResult.OK)
+            return;
+        if (IsLoading || !MutationGuard.CanWrite(this)) return;
 
         try
         {
@@ -302,9 +314,7 @@ public sealed class TaskbarViewModel : ObservableObject, IModuleActivation
             }
             Pinned.Remove(item);
 
-            PinnedSummary = Pinned.Count == 0
-                ? "任务栏没有固定项"
-                : $"共 {Pinned.Count} 个固定项";
+            UpdatePinnedSummary();
 
         }
         catch (Exception ex)
@@ -328,7 +338,7 @@ public sealed class TaskbarViewModel : ObservableObject, IModuleActivation
                 _status("当前用户的任务栏固定项文件夹尚不存在。");
                 return;
             }
-            Native.OpenPath(TaskbarService.PinnedFolder);
+            if (!Native.OpenPath(TaskbarService.PinnedFolder)) Error = $"无法打开：{TaskbarService.PinnedFolder}";
         }
         catch (Exception ex)
         {
@@ -342,7 +352,7 @@ public sealed class TaskbarViewModel : ObservableObject, IModuleActivation
 
         try
         {
-            Native.RevealInExplorer(item.ShortcutPath);
+            if (!Native.RevealInExplorer(item.ShortcutPath)) Error = $"无法定位：{item.ShortcutPath}";
         }
         catch (Exception ex)
         {
@@ -353,10 +363,11 @@ public sealed class TaskbarViewModel : ObservableObject, IModuleActivation
     private void OpenPinnedTarget(TaskbarPinnedItem? item)
     {
         if (item is null || item.IsShellItem) return;
+        if (string.IsNullOrWhiteSpace(item.TargetPath)) { Error = "无法解析该固定项的目标路径。"; return; }
 
         try
         {
-            Native.OpenPath(item.TargetPath);
+            if (!Native.OpenPath(item.TargetPath)) Error = $"无法打开：{item.TargetPath}";
         }
         catch (Exception ex)
         {
@@ -381,7 +392,7 @@ public sealed class TaskbarViewModel : ObservableObject, IModuleActivation
             }
 
             RefreshTray();
-            _status($"已折叠 {count} 条失效托盘图标记录（可在「备份与还原」里撤销）");
+            _status($"已折叠 {count} 条失效托盘图标记录（可用「撤销上一步」恢复）");
         }
         catch (Exception ex)
         {
@@ -397,19 +408,13 @@ public sealed class TaskbarViewModel : ObservableObject, IModuleActivation
         var missing = _allTray.Where(i => i.IsMissingFile).ToList();
         if (missing.Count == 0) return;
 
-        if (MessageBox.Show(Application.Current.MainWindow,
-                $"将删除 {missing.Count} 条指向已不存在文件的托盘图标记录。\n\n" +
-                "删除是整键删除（含图标缓存），删除前会保存注册表快照，可以在「备份与还原」里撤销。",
-                "WinKit", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel) != MessageBoxResult.OK)
-            return;
-
         if (IsLoading || !MutationGuard.CanWrite(this)) return;
         try
         {
             _setMutationBusy?.Invoke(true);
             var count = _service.DeleteMissingRecords(missing);
             RefreshTray();
-            _status($"已删除 {count} 条失效托盘图标记录");
+            _status($"已删除 {count} 条失效托盘图标记录（可用「撤销上一步」恢复）");
         }
         catch (Exception ex)
         {
@@ -428,11 +433,11 @@ public sealed class TaskbarViewModel : ObservableObject, IModuleActivation
         {
             if (File.Exists(path))
             {
-                Native.RevealInExplorer(path);
+                if (!Native.RevealInExplorer(path)) Error = $"无法定位：{path}";
                 return;
             }
 
-            Core.Native.OpenInRegedit($@"HKEY_CURRENT_USER\Control Panel\NotifyIconSettings\{item.KeyName}");
+            if (!Native.OpenInRegedit($@"HKEY_CURRENT_USER\Control Panel\NotifyIconSettings\{item.KeyName}")) Error = "无法打开该托盘记录的注册表位置。";
         }
         catch (Exception ex)
         {
@@ -440,7 +445,5 @@ public sealed class TaskbarViewModel : ObservableObject, IModuleActivation
         }
     }
 
-    private static void Warn(string message) => MessageBox.Show(
-        Application.Current.MainWindow, message, "WinKit",
-        MessageBoxButton.OK, MessageBoxImage.Warning);
+    private void Warn(string message) => Error = message;
 }

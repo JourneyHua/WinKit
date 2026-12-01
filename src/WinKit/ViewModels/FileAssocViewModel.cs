@@ -36,7 +36,7 @@ public sealed class FileAssocViewModel : ObservableObject, IModule
 
     public List<FileAssocItem> All { get; }
 
-    public ObservableCollection<FileAssocItem> Items { get; }
+    public ObservableCollection<FileAssocItem> Items { get; private set; }
 
     public RelayCommand RefreshCommand { get; }
     public RelayCommand OpenSettingsCommand { get; }
@@ -112,16 +112,10 @@ public sealed class FileAssocViewModel : ObservableObject, IModule
 
     private void ApplyFilter()
     {
-        Items.Clear();
-
         var keyword = _searchText.Trim().ToLowerInvariant();
-
-        foreach (var item in All)
-        {
-            if (_onlyUserChoice && !item.IsUserChoice) continue;
-            if (keyword.Length > 0 && !item.SearchBlob.Contains(keyword)) continue;
-            Items.Add(item);
-        }
+        Items = new ObservableCollection<FileAssocItem>(All.Where(item =>
+            (!_onlyUserChoice || item.IsUserChoice) && (keyword.Length == 0 || item.SearchBlob.Contains(keyword))));
+        OnPropertyChanged(nameof(Items));
 
         var userChoice = All.Count(i => i.IsUserChoice);
         SummaryText = $"共 {All.Count} 个扩展名关联 · 用户指定 {userChoice} 个 · 当前显示 {Items.Count} 个";
@@ -138,7 +132,9 @@ public sealed class FileAssocViewModel : ObservableObject, IModule
     {
         if (item is null) return;
 
-        var (ok, message) = FileAssocService.ShowOpenWith(item.Extension);
+        var owner = Application.Current?.MainWindow;
+        var handle = owner is null ? IntPtr.Zero : new System.Windows.Interop.WindowInteropHelper(owner).Handle;
+        var (ok, message) = FileAssocService.ShowOpenWith(item.Extension, handle);
         _status(message);
         SetError(ok ? null : message);
     }
@@ -162,7 +158,8 @@ public sealed class FileAssocViewModel : ObservableObject, IModule
     {
         if (item is null) return;
 
-        var path = $"HKEY_CURRENT_USER\\Software\\Classes\\{item.Extension}";
+        var path = item.SourcePath;
+        if (string.IsNullOrWhiteSpace(path)) { SetError("该项没有可复制的来源注册表路径。"); return; }
         try
         {
             Clipboard.SetText(path);
@@ -185,7 +182,7 @@ public sealed class FileAssocViewModel : ObservableObject, IModule
         }
         var preview = string.Join("、", targets.Take(12).Select(item => item.Extension));
         if (targets.Count > 12) preview += $" 等共 {targets.Count} 个";
-        var confirm = MessageBox.Show(
+        var confirm = MessageBox.Show(Application.Current.MainWindow,
             $"将清理当前筛选结果中的 {targets.Count} 个当前用户失效关联：\n{preview}\n\n" +
             "只删 HKCU\\Software\\Classes\\<扩展名> 的默认值，不动系统级登记，也不改你手动指定过的关联。\n" +
             "删除前会存快照，可用「撤销上一步」恢复。确定继续吗？",

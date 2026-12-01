@@ -95,15 +95,12 @@
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
-                        <DataGridTemplateColumn Header="操作" Width="190" CanUserSort="False">
+                        <DataGridTemplateColumn Header="操作" Width="160" CanUserSort="False">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                        <Button Content="还原…" Style="{StaticResource BtnSmall}" Margin="0,0,6,0"
+                                        <Button Content="预览与还原…" Style="{StaticResource BtnSmall}" Margin="0,0,6,0"
                                                 Command="{Binding DataContext.RestoreCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
-                                                CommandParameter="{Binding}" />
-                                        <Button Content="详情" Style="{StaticResource BtnSmall}" Margin="0,0,6,0"
-                                                Command="{Binding DataContext.ViewDetailCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
                                                 CommandParameter="{Binding}" />
                                         <Button Content="删除" Style="{StaticResource BtnSmall}"
                                                 Foreground="{DynamicResource Brush.Danger}"

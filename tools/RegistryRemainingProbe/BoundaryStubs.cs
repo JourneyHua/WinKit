@@ -69,11 +69,11 @@ namespace WinKit.Core
         { validateBeforeWrite?.Invoke(); Writes++; throw new InvalidOperationException("Mutation crossed fixture boundary"); }
         public Task RecordAsync(string t,IEnumerable<(HiveKind,string)> k,Func<Task> a,IEnumerable<string>? f=null, IEnumerable<SystemSettingSnapshot>? systemSettings=null) => throw new InvalidOperationException("Mutation crossed fixture boundary");
     }
-    public sealed class SnapshotKey { public bool Existed {get;set;} public string State {get;set;} = ""; }
+    public sealed class SnapshotKey { public string Hive {get;set;} = "HKCU"; public string SubKey {get;set;} = ""; public bool Existed {get;set;} public string State {get;set;} = ""; }
     public static class SnapshotEngine
     {
         public static SnapshotKey Capture(HiveKind h,string p,int budget=256)
-        { var k=Reg.Open(RegPath.Of(h,p),false); return new(){Existed=k is not null,State=k is null ? "" : JsonSerializer.Serialize(k, new JsonSerializerOptions{IncludeFields=true})}; }
+        { var k=Reg.Open(RegPath.Of(h,p),false); return new(){Hive=h == HiveKind.LocalMachine ? "HKLM" : "HKCU",SubKey=p,Existed=k is not null,State=k is null ? "" : JsonSerializer.Serialize(k, new JsonSerializerOptions{IncludeFields=true})}; }
         public static void Validate(SnapshotKey s) { }
         public static void Restore(SnapshotKey s) => throw new InvalidOperationException("Unexpected restore");
     }

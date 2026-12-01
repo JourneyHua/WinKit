@@ -978,6 +978,7 @@ public partial class App : Application
         var pathVm = new EnvironmentViewModel(new ChangeJournal(Path.Combine(outputDir, "path-backups")), _ => { }, null,
             scope => readFailure ? throw new IOException("模拟读取失败") : paths[scope], () => []);
         pathVm.Refresh();
+        WaitWhileBusy(() => pathVm.IsBusy, 15000);
         var pathWindow = new Window
         {
             Content = new Views.EnvironmentView { DataContext = pathVm },
@@ -1001,22 +1002,31 @@ public partial class App : Application
             pathVm.PathEntries.Move(0, 1);
             var userDraft = pathVm.PathEntries.Select(p => p.Raw).ToArray();
             pathVm.ShowMachinePathCommand.Execute(null);
+            WaitWhileBusy(() => pathVm.IsBusy, 15000);
             pathVm.PathEntries.Move(0, 1);
             var machineDraft = pathVm.PathEntries.Select(p => p.Raw).ToArray();
             pathVm.ShowUserPathCommand.Execute(null);
+            WaitWhileBusy(() => pathVm.IsBusy, 15000);
             pathVm.Refresh();
+            WaitWhileBusy(() => pathVm.IsBusy, 15000);
             Require(pathVm.PathEntries.Select(p => p.Raw).SequenceEqual(userDraft) && pathVm.HasPendingPathDrafts, "刷新或切换丢失用户草稿");
             paths[Services.EnvScope.User] = @"C:\WinKit-External";
-            Require(!pathVm.ValidatePathBaseline() && pathVm.HasPathConflict && !pathVm.CanApplyPath
+            var baseline = pathVm.ValidatePathBaseline();
+            WaitWhileBusy(() => !baseline.IsCompleted, 15000);
+            Require(!baseline.GetAwaiter().GetResult() && pathVm.HasPathConflict && !pathVm.CanApplyPath
                 && pathVm.PathEntries.Select(p => p.Raw).SequenceEqual(userDraft), "外部 PATH 冲突未阻止写入或丢失草稿");
             Pump();
             Capture(pathWindow, outputDir, "ux-path-conflict", log);
-            pathVm.DiscardPathDraft();
+            var discard = pathVm.DiscardPathDraft();
+            WaitWhileBusy(() => !discard.IsCompleted, 15000);
+            discard.GetAwaiter().GetResult();
             Require(!pathVm.HasPathChanges && pathVm.PathEntries.Single().Raw == paths[Services.EnvScope.User], "放弃草稿未读取最新值");
             pathVm.ShowMachinePathCommand.Execute(null);
+            WaitWhileBusy(() => pathVm.IsBusy, 15000);
             Require(pathVm.HasPathChanges && pathVm.PathEntries.Select(p => p.Raw).SequenceEqual(machineDraft), "放弃用户草稿影响了系统草稿");
             readFailure = true;
             pathVm.Refresh();
+            WaitWhileBusy(() => pathVm.IsBusy, 15000);
             Require(!pathVm.IsBusy && pathVm.HasError && pathVm.PathEntries.Select(p => p.Raw).SequenceEqual(machineDraft), "读取失败后丢失草稿或未释放忙碌状态");
         }
         finally { pathWindow.Close(); }
