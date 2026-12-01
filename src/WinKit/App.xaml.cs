@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Security.AccessControl;
 using System.Text;
 using System.Windows;
 using System.Windows.Media;
@@ -819,8 +820,20 @@ public partial class App : Application
             }
         }
 
-        var file = Path.GetFullPath(Path.Combine(outputDir, "ux-check.txt"));
-        File.WriteAllText(file, "before");
+        var file = Path.GetFullPath(Path.Combine(outputDir, "ux-check-" + Guid.NewGuid().ToString("N") + ".txt"));
+        using (var fixture = new StreamWriter(new FileStream(file, FileMode.CreateNew, FileAccess.Write)))
+            fixture.Write("before");
+        // Set up only this newly created smoke fixture, never a user restore target.
+        var fixtureSecurity = new FileInfo(file).GetAccessControl(AccessControlSections.Access);
+        var fixtureDescriptor = new RawSecurityDescriptor(fixtureSecurity.GetSecurityDescriptorBinaryForm(), 0);
+        fixtureDescriptor.SetFlags(fixtureDescriptor.ControlFlags | ControlFlags.DiscretionaryAclAutoInherited);
+        var fixtureBytes = new byte[fixtureDescriptor.BinaryLength];
+        fixtureDescriptor.GetBinaryForm(fixtureBytes, 0);
+        fixtureSecurity.SetSecurityDescriptorBinaryForm(fixtureBytes, AccessControlSections.Access);
+        new FileInfo(file).SetAccessControl(fixtureSecurity);
+        var fixtureFlags = new RawSecurityDescriptor(new FileInfo(file)
+            .GetAccessControl(AccessControlSections.Access).GetSecurityDescriptorBinaryForm(), 0).ControlFlags;
+        Require(fixtureFlags.HasFlag(ControlFlags.DiscretionaryAclAutoInherited), "撤销成功夹具需要现代自动继承 ACL");
         journal.Record("界面撤销验证", [], () => File.WriteAllText(file, "after"), [file]);
         Pump();
         Require(vm.HasFeedback && vm.HasUndo && vm.UndoCommand.CanExecute(null), "修改后缺少反馈或撤销入口");

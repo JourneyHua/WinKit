@@ -1492,6 +1492,18 @@ internal static class Program
         {
             var path = Path.Combine(workDir, name + ".txt");
             File.WriteAllText(path, text);
+            // Success cases use a supported ACL on this newly created GUID-owned fixture only.
+            var security = new FileInfo(path).GetAccessControl(AccessControlSections.Access);
+            var descriptor = new RawSecurityDescriptor(security.GetSecurityDescriptorBinaryForm(), 0);
+            descriptor.SetFlags(descriptor.ControlFlags | ControlFlags.DiscretionaryAclAutoInherited);
+            var bytes = new byte[descriptor.BinaryLength];
+            descriptor.GetBinaryForm(bytes, 0);
+            security.SetSecurityDescriptorBinaryForm(bytes, AccessControlSections.Access);
+            new FileInfo(path).SetAccessControl(security);
+            var actual = new RawSecurityDescriptor(new FileInfo(path)
+                .GetAccessControl(AccessControlSections.Access).GetSecurityDescriptorBinaryForm(), 0);
+            if (!actual.ControlFlags.HasFlag(ControlFlags.DiscretionaryAclAutoInherited))
+                throw new IOException("Journal fixture requires a modern automatically inherited ACL.");
             return path;
         }
         var noKeys = Array.Empty<(HiveKind, string)>();

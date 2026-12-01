@@ -47,9 +47,21 @@ internal static class RecoveryChecks
             var snapshot = Snapshot(target, "complete restored data");
             var beforeAdsAcl = ReadAccess(target);
             File.WriteAllText(target + ":evidence", "retain-current-ADS");
-            // Capture the restore input after all fixture writes; diagnose setup changes separately.
+            var afterAdsAcl = ReadAccess(target);
+            PrintAccessDifference("ADS fixture setup (before restore)", beforeAdsAcl, afterAdsAcl);
+            // Normalize only this GUID-owned success fixture, never the restore target in production.
+            var modernDescriptor = new RawSecurityDescriptor(afterAdsAcl.GetSddlForm(AccessSections));
+            modernDescriptor.SetFlags(modernDescriptor.ControlFlags | ControlFlags.DiscretionaryAclAutoInherited);
+            var modernBytes = new byte[modernDescriptor.BinaryLength];
+            modernDescriptor.GetBinaryForm(modernBytes, 0);
+            var modernSecurity = new FileSecurity();
+            modernSecurity.SetSecurityDescriptorBinaryForm(modernBytes, AccessControlSections.Access);
+            new FileInfo(target).SetAccessControl(modernSecurity);
             var acl = ReadAccess(target);
-            PrintAccessDifference("ADS fixture setup (before restore)", beforeAdsAcl, acl);
+            Check("modern inherited ACL fixture is normalized without changing permissions",
+                acl.ControlFlags.HasFlag(ControlFlags.DiscretionaryAclAutoInherited) &&
+                !acl.ControlFlags.HasFlag(ControlFlags.DiscretionaryAclProtected) &&
+                acl.DiscretionaryAcl!.Cast<GenericAce>().Any(ace => ace.IsInherited) && SameAccess(afterAdsAcl, acl));
             var created = File.GetCreationTimeUtc(target);
             SnapshotEngine.RestoreFile(snapshot);
             Check("atomic replacement restores complete unnamed stream", File.ReadAllText(target) == "complete restored data");
@@ -88,6 +100,7 @@ internal static class RecoveryChecks
                 .GetAccessControl(AccessSections).GetSecurityDescriptorBinaryForm(), 0).GetSddlForm(AccessSections));
             var legacyTarget = Path.Combine(legacyParent, "legacy-acl.txt");
             File.WriteAllText(legacyTarget, "legacy original");
+            File.WriteAllText(legacyTarget + ":evidence", "legacy retained ADS");
             var legacyDescriptor = ReadAccess(legacyTarget);
             legacyDescriptor.SetFlags(legacyDescriptor.ControlFlags & ~ControlFlags.DiscretionaryAclAutoInherited);
             var legacyBytes = new byte[legacyDescriptor.BinaryLength];
@@ -95,11 +108,31 @@ internal static class RecoveryChecks
             if (!SetFileSecurity(legacyTarget, 4, legacyBytes)) throw new Win32Exception(Marshal.GetLastWin32Error());
             var legacyAcl = ReadAccess(legacyTarget);
             Console.WriteLine("LEGACY FIXTURE " + legacyAcl.GetSddlForm(AccessSections));
-            Check("legacy ACL fixture has inherited ACEs without AutoInherited",
+            Check("legacy ACL fixture has unprotected inherited ACEs without AutoInherited",
+                !legacyAcl.ControlFlags.HasFlag(ControlFlags.DiscretionaryAclProtected) &&
                 !legacyAcl.ControlFlags.HasFlag(ControlFlags.DiscretionaryAclAutoInherited) &&
                 legacyAcl.DiscretionaryAcl!.Cast<GenericAce>().Any(ace => ace.IsInherited));
-            SnapshotEngine.RestoreFile(Snapshot(legacyTarget, "legacy restored"));
-            CheckAccess("replacement preserves legacy inherited ACL", legacyAcl, ReadAccess(legacyTarget));
+            var legacyContents = File.ReadAllBytes(legacyTarget);
+            var legacyAds = File.ReadAllBytes(legacyTarget + ":evidence");
+            var legacyCreated = File.GetCreationTimeUtc(legacyTarget);
+            IOException? legacyRefusal = null;
+            try { SnapshotEngine.RestoreFile(Snapshot(legacyTarget, "must not replace legacy")); }
+            catch (IOException ex) { legacyRefusal = ex; }
+            Check("legacy unprotected ACL is explicitly refused before replacement",
+                legacyRefusal?.Message.Contains("AutoInherited", StringComparison.Ordinal) == true);
+            Console.WriteLine("LEGACY REFUSAL " + legacyRefusal?.Message);
+            var legacyAfter = ReadAccess(legacyTarget);
+            CheckAccess("legacy refusal preserves owner, group and every ACE", legacyAcl, legacyAfter);
+            Check("legacy refusal preserves complete SDDL and every control flag including AutoInherited",
+                legacyAcl.ControlFlags == legacyAfter.ControlFlags &&
+                legacyAcl.GetSddlForm(AccessSections) == legacyAfter.GetSddlForm(AccessSections));
+            Check("legacy refusal preserves original unnamed stream",
+                legacyContents.SequenceEqual(File.ReadAllBytes(legacyTarget)));
+            Check("legacy refusal preserves existing ADS",
+                legacyAds.SequenceEqual(File.ReadAllBytes(legacyTarget + ":evidence")));
+            Check("legacy refusal preserves creation time", File.GetCreationTimeUtc(legacyTarget) == legacyCreated);
+            Check("legacy refusal creates no staging residue",
+                Directory.GetFiles(legacyParent, ".winkit-restore-*.tmp").Length == 0);
 
             var descriptor = new RawSecurityDescriptor("O:SYG:BAD:AI(A;;FR;;;SY)(A;;FW;;;BA)");
             var inheritedMetadata = new RawSecurityDescriptor(descriptor.GetSddlForm(AccessSections));

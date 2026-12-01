@@ -2,6 +2,7 @@ using System.IO;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -335,7 +336,7 @@ public static class SnapshotEngine
 
         var path = Path.GetFullPath(file.Path);
         var dir = Path.GetDirectoryName(path)!;
-        EnsureOrdinaryRestorePath(path);
+        if (EnsureOrdinaryRestorePath(path)) EnsureReplaceableSecurity(path);
         Directory.CreateDirectory(dir);
         var staging = Path.Combine(dir, ".winkit-restore-" + Guid.NewGuid().ToString("N") + ".tmp");
         try
@@ -345,15 +346,30 @@ public static class SnapshotEngine
                 output.Write(Convert.FromBase64String(file.Base64Data!));
                 output.Flush(flushToDisk: true);
             }
-            // ReplaceFile preserves the destination ACL, creation time and existing named streams.
+            // Supported security descriptors retain their ACL, creation time and named streams.
             // SnapshotFile restores only unnamed data; ACLs/ADS are not historical snapshot data.
-            if (EnsureOrdinaryRestorePath(path)) File.Replace(staging, path, null, ignoreMetadataErrors: false);
+            if (EnsureOrdinaryRestorePath(path))
+            {
+                EnsureReplaceableSecurity(path);
+                File.Replace(staging, path, null, ignoreMetadataErrors: false);
+            }
             else File.Move(staging, path); // No overwrite fallback: a newly appearing target must win.
         }
         finally
         {
             if (File.Exists(staging)) File.Delete(staging);
         }
+    }
+
+    private static void EnsureReplaceableSecurity(string path)
+    {
+        var descriptor = new RawSecurityDescriptor(new FileInfo(path)
+            .GetAccessControl(AccessControlSections.Access).GetSecurityDescriptorBinaryForm(), 0);
+        // ReplaceFile can materialize inherited ACEs as explicit ACEs for legacy unprotected
+        // descriptors, notably when merging named streams. Refuse before touching the file.
+        const ControlFlags supported = ControlFlags.DiscretionaryAclProtected | ControlFlags.DiscretionaryAclAutoInherited;
+        if ((descriptor.ControlFlags & supported) == 0)
+            throw new IOException("文件恢复拒绝未保护且缺少 AutoInherited 标记的旧式安全描述符，无法保证权限继承保持原样；现有文件未替换。");
     }
 
     private static bool EnsureOrdinaryRestorePath(string path)
