@@ -147,7 +147,12 @@ public sealed class MainViewModel : ObservableObject
                 Key = "securityactions", Title = "安全处置与恢复", Group = "体检与安全", Glyph = "\uEA18",
                 Subtitle = "手动预览并执行临时封禁、指定服务处置与 frp 隧道停用，可查看恢复记录",
                 AccentBrush = System.Windows.Media.Brushes.DarkOrange,
-                Factory = () => new SecurityActionsViewModel(SetStatusFor("securityactions"), SetBusyFor("securityactions"))
+                Factory = () =>
+                {
+                    var actions = new SecurityActionsViewModel(SetStatusFor("securityactions"), SetBusyFor("securityactions"));
+                    actions.ElevationRequested += Elevate;
+                    return actions;
+                }
             },
             new()
             {

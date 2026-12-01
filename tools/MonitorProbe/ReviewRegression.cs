@@ -7,6 +7,33 @@ using WinKit.Services;
 
 internal static partial class Program
 {
+    private static void ProcessPathCache()
+    {
+        var collector = new MonitoringWindowsCollector(); var reads = 0;
+        string Read() { reads++; return "fixture-" + reads; }
+        Check(collector.ReadProcessPath(42, 100, Epoch, Read) == "fixture-1"
+            && collector.ReadProcessPath(42, 100, Epoch.AddSeconds(5), Read) == "fixture-1" && reads == 1,
+            "repeated light samples do not re-open the image");
+        Check(collector.ReadProcessPath(42, 101, Epoch.AddSeconds(10), Read) == "fixture-2", "PID reuse reads its own image");
+        Check(collector.ReadProcessPath(42, null, Epoch, Read) == "" && reads == 2, "unknown birth identity never borrows or reads a path");
+        Check(collector.ReadProcessPath(42, 100, Epoch.AddMinutes(5), Read) == "fixture-3", "paths expire after five minutes");
+        var denied = 0;
+        string Denied() { denied++; throw new UnauthorizedAccessException(); }
+        Check(collector.ReadProcessPath(43, 102, Epoch, Denied) == "" && collector.ReadProcessPath(43, 102, Epoch.AddSeconds(5), Denied) == "" && denied == 1,
+            "denied image access is cached without dropping the process");
+    }
+    private static async Task SecurityCadence()
+    {
+        var now = Epoch; var collector = new FakeCollector { Exposure = _ => Task.FromResult(new ExposureSnapshot { CollectedAt = now }) };
+        var settings = new MonitoringSettings { SampleIntervalSeconds = 5, ExposureIntervalSeconds = 30, SecurityIntervalSeconds = 120, HistoryEnabled = false };
+        await using var service = new MonitorService(_ => { }, collector, settings, History("security-cadence", settings), () => now);
+        await service.RefreshAsync();
+        now = now.AddSeconds(30); await service.RefreshAsync();
+        Check(collector.SecurityCalls == 1 && collector.ExposureCalls == 2 && collector.ProcessCalls == 2, "exposure refresh does not relaunch security PowerShell");
+        now = Epoch.AddSeconds(120); await service.RefreshAsync();
+        Check(collector.SecurityCalls == 2 && service.Latest.CapturedAt >= service.Latest.Collectors.Max(c => c.LastSuccessfulAt),
+            "security refresh runs at its own deadline and snapshots follow completed observations");
+    }
     private static void DiskEvidenceRecovery()
     {
         var engine = new AnomalyRuleEngine();
@@ -112,6 +139,36 @@ internal static partial class Program
         await slow.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
         await Task.Delay(150); slow.Release.Set();
         Check((await timedTask).LimitReached, "elapsed-time budget is enforced after decryption returns");
+    }
+    private static async Task ExposureTransportExpiry(bool timeout)
+    {
+        var now = Epoch; var fail = false;
+        var listener = new NetworkConnectionItem { Protocol = "UDP", LocalAddress = "0.0.0.0", LocalPort = 5353 };
+        var pending = new TaskCompletionSource<ExposureSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var collector = new FakeCollector
+        {
+            Exposure = _ => !fail ? Task.FromResult(new ExposureSnapshot { CollectedAt = now, Connections = [listener] })
+                : timeout ? pending.Task : Task.FromException<ExposureSnapshot>(new UnauthorizedAccessException("fixture failure"))
+        };
+        var protector = new TestProtector(); var path = DirectoryFor("exposure-expiry-" + timeout);
+        var settings = new MonitoringSettings { ExposureIntervalSeconds = 5, CollectionTimeoutSeconds = 1 };
+        await using var service = new MonitorService(_ => { }, collector, settings, new DiagnosticHistoryStore(path, settings, protector), () => now);
+        try
+        {
+            await service.RefreshAsync();
+            var established = service.Latest.Alerts.Single(a => a.Source == ExposureSources.Network);
+            fail = true; now = Epoch.AddSeconds(5); await service.RefreshAsync();
+            Check(service.Latest.Exposure!.Connections.Single() == listener && !service.Latest.IsSourceFresh(ExposureSources.Network),
+                $"{(timeout ? "timeout" : "exception")} retains the last listener within two hours");
+            now = Epoch.AddHours(2).AddSeconds(1); await service.RefreshAsync();
+            Check(service.Latest.Exposure!.Connections.Count == 0 && ExposureSources.All.All(s => service.Latest.StateFor(s) is { IsStale: true, LastSuccessfulAt: var last } && last == Epoch),
+                $"{(timeout ? "timeout" : "exception")} clears expired evidence while retaining original source success times");
+            Check(service.Latest.Alerts.Any(a => a.Id == established.Id && a.IsStale && a.LastSeen == Epoch)
+                && service.Latest.Notifications.All(a => a.Id != established.Id), "expired rows neither refresh nor renotify the established stale fact");
+            Check(!ReadAlertEvents(path, protector).Any(e => e.GetProperty("State").GetString() == "Resolved"
+                && e.GetProperty("Alert").GetProperty("Id").GetString() == established.Id), "evidence expiry is not recorded as anomaly recovery");
+        }
+        finally { pending.TrySetResult(new() { CollectedAt = now }); }
     }
     private sealed class GatedHistoryProtector : IMonitoringDataProtector
     {

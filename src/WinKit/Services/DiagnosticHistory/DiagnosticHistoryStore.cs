@@ -352,7 +352,9 @@ public sealed class DiagnosticHistoryStore
     }
     private void TrimCapacity()
     {
-        var files = Files().OrderBy(f => ParseBucket(f.Name)).ThenBy(f => f.CreationTimeUtc).ToArray();
+        // Details are expendable before alerts; only alert-only pressure can evict an in-retention alert.
+        var files = Files().OrderBy(f => f.Name.StartsWith("alert-", StringComparison.Ordinal) ? 1 : 0)
+            .ThenBy(f => ParseBucket(f.Name)).ThenBy(f => f.CreationTimeUtc).ToArray();
         var bytes = files.Sum(f => f.Length);
         foreach (var file in files)
         {

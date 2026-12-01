@@ -11,11 +11,15 @@ namespace WinKit.Services;
 public sealed class MonitoringWindowsCollector : IMonitoringCollector
 {
     private readonly ExposureSnapshotService _exposure = new();
+    private readonly object _pathCacheGate = new();
+    private readonly Dictionary<(int Pid, long Start), (string Path, DateTimeOffset ReadAt)> _pathCache = new();
 
     public Task<MonitoringProcessBatch> CaptureProcessesAsync(CancellationToken cancellationToken) => Task.Run(() =>
     {
         var items = new List<MonitoringProcessSample>();
         var missing = 0;
+        var now = DateTimeOffset.UtcNow;
+        var identities = new HashSet<(int Pid, long Start)>();
         var processes = Process.GetProcesses();
         try
         {
@@ -32,8 +36,8 @@ public sealed class MonitoringWindowsCollector : IMonitoringCollector
                     var start = Read(() => process.StartTime.ToUniversalTime().Ticks);
                     string name;
                     try { name = process.ProcessName; } catch { continue; }
-                    string path;
-                    try { path = process.MainModule?.FileName ?? ""; } catch { path = ""; }
+                    var path = ReadProcessPath(process.Id, start, now, () => process.MainModule?.FileName ?? "");
+                    if (start is > 0) identities.Add((process.Id, start.Value));
                     if (handles is null || commit is null || threads is null) missing++;
                     items.Add(new MonitoringProcessSample { ProcessId = process.Id, Name = name, ExecutablePath = path,
                         StartTimeUtcTicks = start, HandleCount = handles, CommitBytes = commit, ThreadCount = threads, WorkingSetBytes = Read(() => process.WorkingSet64) });
@@ -43,10 +47,28 @@ public sealed class MonitoringWindowsCollector : IMonitoringCollector
             }
         }
         finally { foreach (var process in processes) process.Dispose(); }
+        lock (_pathCacheGate)
+            foreach (var key in _pathCache.Keys.Where(key => !identities.Contains(key)).ToArray()) _pathCache.Remove(key);
         return new MonitoringProcessBatch { CollectedAt = DateTimeOffset.UtcNow, Items = items.ToArray(),
             Issues = (missing > 0 ? new[] { $"{missing} 个进程的部分信息不可用（权限限制或已退出）" } : Array.Empty<string>())
                 .Concat(processes.Length > 8192 ? ["进程数量超过8192，快照已截断"] : []).ToArray() };
     }, cancellationToken);
+
+    // Both successful and denied reads are cached. Unknown start identities never borrow a path from another PID instance.
+    internal string ReadProcessPath(int pid, long? start, DateTimeOffset now, Func<string> read)
+    {
+        if (start is not > 0) return "";
+        var key = (pid, start.Value);
+        lock (_pathCacheGate)
+        {
+            if (_pathCache.TryGetValue(key, out var cached) && now >= cached.ReadAt && now - cached.ReadAt < TimeSpan.FromMinutes(5)) return cached.Path;
+            string path;
+            try { path = read(); } catch { path = ""; }
+            _pathCache[key] = (path, now);
+            while (_pathCache.Count > 8192) _pathCache.Remove(_pathCache.MinBy(pair => pair.Value.ReadAt).Key);
+            return path;
+        }
+    }
 
     public Task<MonitoringSystemSample> CaptureSystemAsync(CancellationToken cancellationToken) => Task.Run(() =>
     {

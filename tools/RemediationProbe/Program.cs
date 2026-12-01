@@ -30,6 +30,7 @@ internal static partial class Program
         await Group("frp external modification and partial failure retain recovery", FrpConflicts);
         await Group("Viewmodel local reads and balanced global write busy", ViewModelBusy);
         await Group("R15 isolated recovery-file failures and visible partial summary", RecoveryReadIsolation);
+        await Group("Newest recovery records and completed-only retention", RecoveryRetention);
         var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../.."));
         var artifacts = Path.Combine(root, "artifacts"); Directory.CreateDirectory(artifacts);
         var failed = Results.Count(result => JsonSerializer.Serialize(result).Contains("\"passed\":false", StringComparison.Ordinal));
@@ -363,6 +364,17 @@ internal static partial class Program
         Check(rig.Runner.Status.Count == 2 && rig.Runner.Status["beta"] == "running", "other tunnel remains unchanged");
         Check(rig.Runner.Calls.All(c => c.FileName == RemediationSafety.PowerShellPath || c.FileName == FrpcPath), "exact binary only");
         Check(rig.Runner.Calls.Where(c => c.Operation == "frp-reload").All(c => c.Arguments.SequenceEqual(new[] { "reload", "-c", ConfigPath })), "fixed CLI argument list");
+        rig = new Rig(); plan = await rig.Service.PreviewFrpAsync(ConfigPath, 4242, "alpha");
+        rig.Runner.StatusSequence = attempt => attempt < 3 ? "partial status" : rig.Runner.FakeStatusForProbe();
+        var transitioned = await rig.Service.ExecuteAsync(plan, true);
+        Check(transitioned.State == RemediationState.Applied && rig.Runner.StatusReads == 3,
+            "transient incomplete reload status retries before a confirmed steady state");
+        rig = new Rig(); plan = await rig.Service.PreviewFrpAsync(ConfigPath, 4242, "alpha");
+        rig.Runner.StatusSequence = _ => "persistently incomplete status";
+        Check((await rig.Service.ExecuteAsync(plan, true)).State == RemediationState.RecoveryRequired && rig.Runner.StatusReads == 8
+            && rig.Store.Backups.Count == 1, "eighth invalid status fails closed and retains encrypted recovery authority");
+        Check(Enum.GetValues<RemediationKind>().All(kind => kind.ToDisplayText() != kind.ToString())
+            && Enum.GetValues<RemediationState>().All(state => state.ToDisplayText() != state.ToString()), "all remediation display enums have Chinese labels");
     }
     private static async Task FrpConflicts()
     {
@@ -450,10 +462,10 @@ internal static partial class Program
             await WaitForIdleAsync(vm);
             vm.Recoveries.Add(new RemediationRecoveryRecord { Id = "last-success" });
             using var gate = new ManualResetEventSlim(false); slowRig.Store.ReadGate = gate;
-            var before = slowRig.Store.LoadCalls; var timer = System.Diagnostics.Stopwatch.StartNew(); vm.Refresh();
+            var before = slowRig.Store.LoadCalls; var previousFeedback = vm.ResultText; var timer = System.Diagnostics.Stopwatch.StartNew(); vm.Refresh();
             Check(timer.ElapsedMilliseconds < 500 && vm.IsBusy && slowBusy.Count == 0, "slow storage never blocks dispatcher or global navigation");
             await WaitForIdleAsync(vm);
-            Check(vm.ResultText.Contains("超时") && vm.Recoveries.Single().Id == "last-success", "timeout retains last recovery list");
+            Check(vm.RecoveryReadSummary.Contains("超时") && vm.ResultText == previousFeedback && vm.Recoveries.Single().Id == "last-success", "timeout uses separate feedback and retains last recovery list");
             vm.Refresh(); gate.Set(); await WaitForIdleAsync(vm);
             Check(slowRig.Store.LoadCalls == before + 1 && slowBusy.Count == 0 && vm.Recoveries.Count == 0, "refresh reuses one quarantined read and applies success");
         }
@@ -484,6 +496,8 @@ internal static partial class Program
     private sealed class FakeRunner(MemoryFiles files, MemoryStore store) : IRemediationCommandRunner
     {
         public readonly List<RemediationCommand> Calls = [];
+        public Func<int, string>? StatusSequence;
+        public int StatusReads;
         public RemediationIpContext Ip = new() { LocalAddresses = ["10.0.0.2"], FirewallEnabled = true };
         public RemediationServiceIdentity Svc = new() { Name = "VendorAgent", State = "Running", PathName = @"C:\Vendor\agent.exe", Executable = @"C:\Vendor\agent.exe", ProcessExecutable = @"C:\Vendor\agent.exe", ServicesOnProcess = 1, LaunchProtected = 0, StartName = "LocalSystem", ServiceType = "Own Process", StartMode = "Auto", BinaryHash = new string('A', 64), ProcessId = 100, StartTicks = 999, AcceptStop = true };
         public RemediationFrpIdentity Frp = new() { ProcessId = 4242, StartTicks = 123456, ExecutablePath = FrpcPath, CommandLine = '"' + FrpcPath + "\" -c \"" + ConfigPath + '"', BinaryHash = RemediationSafety.Sha256(Binary), ListenerOwner = 4242, ListenerAddress = "127.0.0.1", MatchingInstances = 1 };
@@ -491,6 +505,7 @@ internal static partial class Program
         public int Mutations; public string Version = "0.61.1", FailOperation = "", TruncateOperation = "";
         public string? StatusOutput; public int TruncateAfterCalls;
         public string PauseOperation = ""; public TaskCompletionSource? ContinueOperation;
+        public string FakeStatusForProbe() => FakeStatus();
         private string FakeStatus()
         {
             var text = new StringBuilder(); text.AppendLine("Proxy Status..."); text.AppendLine();
@@ -518,7 +533,7 @@ internal static partial class Program
             var output = command.Operation switch
             {
                 "inspect-ip" => JsonSerializer.Serialize(Ip), "inspect-service" => JsonSerializer.Serialize(Svc), "inspect-frp" => JsonSerializer.Serialize(Frp),
-                "frp-version" => Version, "frp-status" => StatusOutput ?? FakeStatus(),
+                "frp-version" => Version, "frp-status" => StatusSequence is null || Mutations == 0 ? StatusOutput ?? FakeStatus() : StatusSequence(++StatusReads),
                 "frp-verify" => "syntax is ok", "frp-reload" => "reload success", "apply-ip" or "recover-ip" or "inspect-own-ip" or "apply-service" or "recover-service" => "OK",
                 _ => throw new InvalidOperationException("Unrecognized fake operation: " + command.Operation)
             };

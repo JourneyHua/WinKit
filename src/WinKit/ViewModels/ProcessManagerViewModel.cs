@@ -38,7 +38,8 @@ public sealed class ProcessManagerViewModel : ObservableObject, IModule
         CopyCommand = new RelayCommand(p => Copy(p as ProcessItem));
     }
 
-    public ObservableCollection<ProcessItem> Items { get; }
+    private ObservableCollection<ProcessItem> _items = [];
+    public ObservableCollection<ProcessItem> Items { get => _items; private set => Set(ref _items, value); }
 
     public RelayCommand RefreshCommand { get; }
     public RelayCommand KillCommand { get; }
@@ -100,8 +101,10 @@ public sealed class ProcessManagerViewModel : ObservableObject, IModule
 
     public bool HasError => !string.IsNullOrWhiteSpace(_errorText);
 
-    /// <summary>空态只在「没在忙 且 一行都没有」时显示——筛选没命中时也算空，用户才知道是筛选的问题。</summary>
     public bool ShowEmptyState => !IsBusy && Items.Count == 0;
+    public string EmptyStateText => _all.Count == 0
+        ? "还没有进程数据。\n点「刷新」枚举一次；显示句柄计数、工作集和私有提交量。不可读字段会单独标注。"
+        : "没有符合筛选条件的进程。\n请调整或清空筛选条件，已有进程数据会立即重新显示。";
 
     public void SetError(string? message) => ErrorText = message ?? "";
 
@@ -233,11 +236,11 @@ public sealed class ProcessManagerViewModel : ObservableObject, IModule
 
     private void ApplyFilter()
     {
-        Items.Clear();
-        foreach (var item in _all)
-        {
-            if (item.Matches(_filter)) Items.Add(item);
-        }
+        var selected = SelectedItem;
+        var filtered = new ObservableCollection<ProcessItem>(_all.Where(item => item.Matches(_filter)));
+        Items = filtered;
+        SelectedItem = selected is not null && filtered.Contains(selected) ? selected : null;
+        OnPropertyChanged(nameof(EmptyStateText));
 
         SummaryText = _all.Count == 0
             ? "还没有枚举进程"

@@ -12,7 +12,13 @@
             </StackPanel>
             <StackPanel><TextBlock Text="{Binding Summary}" Style="{StaticResource H2}"/><TextBlock Text="{Binding CommitHeadroom}" Style="{StaticResource Muted}"/></StackPanel>
         </DockPanel>
-        <TextBlock Grid.Row="1" Text="{Binding Message}" Style="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,8"/>
+        <StackPanel Grid.Row="1" Margin="0,0,0,8">
+            <TextBlock Text="{Binding SnapshotMessage}" Style="{StaticResource Muted}" TextWrapping="Wrap"/>
+            <TextBlock Text="{Binding Message}" Style="{StaticResource Muted}" TextWrapping="Wrap"/>
+            <Border Style="{StaticResource ErrorBar}" Visibility="{Binding HasError, Converter={StaticResource BoolToVis}}">
+                <TextBlock Text="{Binding ErrorText}" TextWrapping="Wrap" Foreground="{DynamicResource Brush.Danger}"/>
+            </Border>
+        </StackPanel>
         <ContentControl x:Name="SelectedGuidancePanel" Grid.Row="2" Content="{Binding SelectedGuidance}" Margin="0,0,0,8">
             <ContentControl.Resources>
                 <DataTemplate DataType="{x:Type services:DiagnosticIssue}">
@@ -99,7 +105,7 @@
                 <Grid Margin="8"><Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                     <DataGrid ItemsSource="{Binding CollectionStates}" AutoGenerateColumns="False" IsReadOnly="True">
                         <DataGrid.Columns><DataGridTextColumn Header="来源" Binding="{Binding Source}" Width="100"/><DataGridCheckBoxColumn Header="过期" Binding="{Binding IsStale}" Width="55"/>
-                            <DataGridCheckBoxColumn Header="超时" Binding="{Binding TimedOut}" Width="55"/><DataGridTextColumn Header="最近成功" Binding="{Binding LastSuccessfulAt, StringFormat=HH:mm:ss}" Width="100"/>
+                            <DataGridCheckBoxColumn Header="超时" Binding="{Binding TimedOut}" Width="55"/><DataGridTextColumn Header="最近成功" Binding="{Binding LastSuccessfulText}" Width="100"/>
                             <DataGridTextColumn Header="状态" Binding="{Binding Error}" Width="*"/>
                         </DataGrid.Columns>
                     </DataGrid>

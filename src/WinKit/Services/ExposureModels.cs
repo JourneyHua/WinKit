@@ -9,6 +9,8 @@ public sealed class ExposureSnapshot
     public IReadOnlyList<string> Issues { get; init; } = [];
     /// <summary>Completeness is independent for sockets, login channels and frpc evidence. Missing metadata with Issues is unknown.</summary>
     public IReadOnlyList<ExposureCollectionState> Sources { get; init; } = [];
+    /// <summary>Longer than the maximum 3600 s exposure interval, so one failed round never blanks the last known evidence.</summary>
+    internal static readonly TimeSpan RetainedEvidenceMaximumAge = TimeSpan.FromHours(2);
 
     public ExposureCollectionState StateFor(string source)
     {
@@ -20,16 +22,18 @@ public sealed class ExposureSnapshot
             LastSuccessfulAt = Sources.Count == 0 && Issues.Count == 0 ? CollectedAt : null,
             Issues = Issues.Count > 0 ? Issues : Sources.Count > 0 ? ["来源完整性未知"] : []
         };
-        var truncated = source switch
+        bool? truncated = source switch
         {
             ExposureSources.Network => Connections.Count > 8192,
             ExposureSources.Logins => LoginEvents.Count > 10000,
             ExposureSources.Frp => Tunnels.Count > 128,
-            _ => true
+            _ => null
         };
-        if (truncated || state.Issues.Count > 0)
+        // A row cap only limits coverage and is explained as a note; collection failures (Issues) or an unknown source make it stale.
+        if (truncated == true) state = state with { Notes = state.Notes.Append("来源记录超过有界采集上限，覆盖不完整").ToArray() };
+        if (truncated is null || state.Issues.Count > 0)
             return state with { IsStale = true, LastSuccessfulAt = state.IsStale ? state.LastSuccessfulAt : null,
-                Issues = truncated ? state.Issues.Append("来源记录超过有界采集上限，覆盖不完整").ToArray() : state.Issues };
+                Issues = truncated is null ? state.Issues.Append("未知采集来源").ToArray() : state.Issues };
         return state.IsStale ? state : state with { LastSuccessfulAt = state.LastSuccessfulAt ?? CollectedAt };
     }
 
@@ -54,9 +58,14 @@ public sealed class ExposureSnapshot
                 t => $"{t.ProcessId}|{t.ProcessStartTimeUtcTicks}|{t.ConfigPath}|{t.Name}", 128)
         };
 
-        IReadOnlyList<T> Retain<T>(IReadOnlyList<T> current, IReadOnlyList<T>? old, string source, Func<T, string> key, int maximum) =>
-            (StateFor(source).IsStale && old is not null ? old.Take(maximum).Concat(current.Take(maximum)) : current.Take(maximum))
-                .DistinctBy(key).Take(maximum).ToArray();
+        // Current rows always win. Earlier rows only fill the remaining capacity of a stale source, and only for a bounded
+        // time after its last complete success, so retained evidence can neither evict nor indefinitely outlive new data.
+        IReadOnlyList<T> Retain<T>(IReadOnlyList<T> current, IReadOnlyList<T>? old, string source, Func<T, string> key, int maximum)
+        {
+            var state = states.First(s => s.Source == source);
+            var retain = state.IsStale && old is not null && state.LastSuccessfulAt is { } last && CollectedAt - last <= RetainedEvidenceMaximumAge;
+            return (retain ? current.Take(maximum).Concat(old!.Take(maximum)) : current.Take(maximum)).DistinctBy(key).Take(maximum).ToArray();
+        }
     }
 }
 
@@ -75,6 +84,8 @@ public sealed record ExposureCollectionState
     public DateTimeOffset? LastSuccessfulAt { get; init; }
     public bool IsStale { get; init; } = true;
     public IReadOnlyList<string> Issues { get; init; } = [];
+    /// <summary>Explained coverage limits (row caps, missing rights, unreadable PID identity) that do not make the source stale.</summary>
+    public IReadOnlyList<string> Notes { get; init; } = [];
 }
 
 /// <summary>One local socket table row. A TCP session's direction is unknown without independent evidence.</summary>

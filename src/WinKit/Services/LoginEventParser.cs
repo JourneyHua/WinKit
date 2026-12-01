@@ -5,7 +5,10 @@ using System.Xml.Linq;
 
 namespace WinKit.Services;
 
-public sealed record LoginEventParseResult(IReadOnlyList<LoginEventItem> Items, IReadOnlyList<string> Issues);
+public sealed record LoginEventParseResult(IReadOnlyList<LoginEventItem> Items, IReadOnlyList<string> Issues)
+{
+    public IReadOnlyList<string> Notes { get; init; } = [];
+}
 
 /// <summary>Parses only explicitly named, allowlisted fields from Windows login event XML.</summary>
 public static class LoginEventParser
@@ -29,6 +32,7 @@ public static class LoginEventParser
         ArgumentNullException.ThrowIfNull(channel);
         ArgumentNullException.ThrowIfNull(output);
         var issues = new List<string>();
+        var notes = new List<string>();
         var limit = Math.Clamp(maximumEvents, 1, 512);
         if (!IsSupportedChannel(channel)) return new([], ["未支持的登录事件通道"]);
         if (output.Length > MaximumXmlCharacters) return new([], ["登录事件 XML 超过 4 Mi 字符上限"]);
@@ -49,7 +53,7 @@ public static class LoginEventParser
             var malformed = 0;
             foreach (var ev in document.Root?.Elements().Where(element => element.Name.LocalName == "Event") ?? [])
             {
-                if (items.Count >= limit) { issues.Add($"登录事件达到 {limit} 条上限，余下事件未解析"); break; }
+                if (items.Count >= limit) { notes.Add($"登录事件达到 {limit} 条上限，余下事件未解析"); break; }
                 try
                 {
                     var system = ev.Elements().FirstOrDefault(element => element.Name.LocalName == "System");
@@ -97,8 +101,9 @@ public static class LoginEventParser
                 catch (Exception ex) when (ex is InvalidDataException or FormatException or OverflowException)
                 { malformed++; }
             }
-            if (malformed > 0) issues.Add($"{malformed} 条登录事件缺少有效命名字段或时间，已跳过");
-            return new(items.OrderByDescending(item => item.TimeCreated).ToArray(), issues.ToArray());
+            var note = malformed > 0 ? $"{malformed} 条登录事件缺少有效命名字段或时间，已跳过" : "";
+            if (note.Length > 0) (items.Count > 0 ? notes : issues).Add(note);
+            return new(items.OrderByDescending(item => item.TimeCreated).ToArray(), issues.ToArray()) { Notes = notes.ToArray() };
         }
         catch (Exception ex) when (ex is XmlException or InvalidOperationException)
         {

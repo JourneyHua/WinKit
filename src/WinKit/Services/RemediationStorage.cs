@@ -57,8 +57,11 @@ public sealed class RemediationRecoveryStore : IRemediationRecoveryStore
 {
     private readonly string _directory;
     private readonly Func<byte[], bool, byte[]> _protect;
+    private readonly Func<DateTimeOffset> _utcNow;
+    internal static readonly TimeSpan CompletedRetention = TimeSpan.FromDays(30);
     public RemediationRecoveryStore(string? directory = null) : this(directory ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WinKit", "Remediation"), Protect) { }
-    internal RemediationRecoveryStore(string directory, Func<byte[], bool, byte[]> protect) { _directory = directory; _protect = protect; }
+    internal RemediationRecoveryStore(string directory, Func<byte[], bool, byte[]> protect, Func<DateTimeOffset>? utcNow = null)
+    { _directory = directory; _protect = protect; _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow); }
     public IReadOnlyList<RemediationRecoveryRecord> Load() => LoadWithDiagnostics().Records;
     public RemediationRecoveryRead LoadWithDiagnostics()
     {
@@ -66,9 +69,11 @@ public sealed class RemediationRecoveryStore : IRemediationRecoveryStore
         RemediationFileAccess.ValidatePath(_directory);
         var result = new List<RemediationRecoveryRecord>();
         var failed = 0;
+        var readableCount = 0;
         // Enumeration failures remain visible as a whole-store error; individual files never hide their readable peers.
-        var paths = Directory.EnumerateFiles(_directory, "*.record").Take(513).ToArray();
-        foreach (var path in paths.Take(512))
+        // GUID filenames have no chronological meaning: authenticate each record before selecting the newest.
+        var paths = Directory.EnumerateFiles(_directory, "*.record");
+        foreach (var path in paths)
         {
             byte[]? plaintext = null;
             try
@@ -82,12 +87,28 @@ public sealed class RemediationRecoveryStore : IRemediationRecoveryStore
                     || record.OtherTunnelStates.Any(p => p.Value is null)
                     || new[] { record.ServiceName, record.OriginalServiceState, record.ServiceFingerprint, record.ExpectedServiceState,
                         record.ConfigPath, record.OriginalHash, record.ChangedHash, record.TunnelName, record.FrpcPath, record.FrpcHash }.Any(s => s is null)) throw new InvalidDataException("恢复记录结构或身份不一致");
+                // Pending, applied, failed and unreadable records keep their recovery authority without an age limit.
+                // Old records lacking completion metadata start their retention window at the last persisted update.
+                var completed = record.CompletedAt ?? new DateTimeOffset(File.GetLastWriteTimeUtc(path));
+                if (record.State == RemediationState.Recovered && _utcNow() - completed > CompletedRetention)
+                {
+                    var backup = RemediationFileAccess.ValidatePath(Path.Combine(_directory, id + ".backup"));
+                    if (File.Exists(backup)) File.Delete(backup);
+                    File.Delete(RemediationFileAccess.ValidatePath(path));
+                    continue;
+                }
+                readableCount++;
                 result.Add(record);
+                if (result.Count > 512)
+                {
+                    var oldest = result.OrderBy(r => r.CreatedAt).ThenByDescending(r => r.Id, StringComparer.Ordinal).First();
+                    result.Remove(oldest);
+                }
             }
             catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or JsonException or CryptographicException or System.ComponentModel.Win32Exception) { failed++; }
             finally { if (plaintext is not null) CryptographicOperations.ZeroMemory(plaintext); }
         }
-        return new(result.OrderByDescending(r => r.CreatedAt).ToArray(), failed, paths.Length > 512);
+        return new(result.OrderByDescending(r => r.CreatedAt).ThenBy(r => r.Id, StringComparer.Ordinal).ToArray(), failed, readableCount > 512);
     }
     public void Save(RemediationRecoveryRecord record, byte[]? originalConfig = null)
     {
@@ -99,6 +120,7 @@ public sealed class RemediationRecoveryStore : IRemediationRecoveryStore
             if (File.Exists(backup)) throw new InvalidDataException("恢复备份已存在，拒绝覆盖");
             AtomicWrite(backup, _protect(originalConfig, true));
         }
+        if (record.State == RemediationState.Recovered) record.CompletedAt ??= _utcNow();
         AtomicWrite(Path.Combine(_directory, record.Id + ".record"), _protect(JsonSerializer.SerializeToUtf8Bytes(record), true));
     }
     public byte[] ReadOriginalConfig(string id) => _protect(new RemediationFileAccess().Read(Path.Combine(_directory, RemediationSafety.ValidId(id) + ".backup"), 3 * 1024 * 1024), false);

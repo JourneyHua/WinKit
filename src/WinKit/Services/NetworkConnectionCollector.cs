@@ -11,6 +11,7 @@ internal sealed class NetworkConnectionCollector
         if (table.ExitCode != 0) return new([], [$"网络表查询失败（退出码 {table.ExitCode}）；未将失败视为空连接"]);
         var result = NetworkConnectionParser.Parse(table.Output);
         var issues = result.Issues.ToList();
+        var notes = result.Notes.ToList();
         var identities = new Dictionary<int, (string Name, string Path, long? Start)>();
         var unknown = 0;
         foreach (var pid in result.Items.Select(i => i.ProcessId).Distinct().Take(1024))
@@ -30,11 +31,11 @@ internal sealed class NetworkConnectionCollector
             }
             catch (Exception) { unknown++; }
         }
-        if (unknown > 0) issues.Add($"{unknown} 个网络 PID 的身份不可完整读取（权限限制或已退出），保留原连接与 PID");
-        if (result.Items.Select(i => i.ProcessId).Distinct().Count() > 1024) issues.Add("网络进程身份最多补充 1024 个 PID，连接行仍保留");
+        if (unknown > 0) notes.Add($"{unknown} 个网络 PID 的身份不可完整读取（权限限制或已退出），保留原连接与 PID");
+        if (result.Items.Select(i => i.ProcessId).Distinct().Count() > 1024) notes.Add("网络进程身份最多补充 1024 个 PID，连接行仍保留");
         return new(result.Items.Select(item => identities.TryGetValue(item.ProcessId, out var identity)
             ? item with { ProcessName = identity.Name, ProcessPath = identity.Path, ProcessStartTimeUtcTicks = identity.Start,
                 Evidence = item.Evidence + "；进程身份在网络表之后读取，PID 关联存在采样竞态" }
-            : item).ToArray(), issues.ToArray());
+            : item).ToArray(), issues.ToArray()) { Notes = notes.ToArray() };
     }
 }

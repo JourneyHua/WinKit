@@ -170,10 +170,8 @@
                 </DataGrid>
 
                 <TextBlock Grid.Row="1" Style="{StaticResource EmptyState}"
-                           Visibility="{Binding ShowEmptyState, Converter={StaticResource BoolToVis}}">
-                    还没有进程数据。<LineBreak />
-                    点「刷新」枚举一次；显示句柄计数、工作集和私有提交量。不可读字段会单独标注。
-                </TextBlock>
+                           Visibility="{Binding ShowEmptyState, Converter={StaticResource BoolToVis}}"
+                           Text="{Binding EmptyStateText}" />
 
                 <Border Grid.Row="1" Style="{StaticResource BusyOverlay}"
                         Visibility="{Binding IsBusy, Converter={StaticResource BoolToVis}}">

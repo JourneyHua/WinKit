@@ -5,6 +5,37 @@ using WinKit.Services;
 
 internal static partial class Program
 {
+    private static Task RecoveryRetention()
+    {
+        var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../..", "artifacts", "retention-fixture-" + Guid.NewGuid().ToString("N")));
+        Directory.CreateDirectory(root);
+        var now = Epoch;
+        var store = new RemediationRecoveryStore(root, (bytes, _) => bytes.ToArray(), () => now);
+        string Id(int value) => value.ToString("x32");
+        RemediationRecoveryRecord Record(int value, RemediationState state = RemediationState.Applied) => new()
+        { Id = Id(value), CreatedAt = Epoch.AddMinutes(value), Kind = RemediationKind.StopService, State = state, Target = "FixtureService" };
+        try
+        {
+            // File creation order intentionally disagrees with authenticated timestamps.
+            foreach (var i in Enumerable.Range(1, 520).OrderBy(i => i % 7)) store.Save(Record(i));
+            var latest = store.LoadWithDiagnostics();
+            Check(latest.HasMoreRecords && latest.Records.Select(r => r.Id).SequenceEqual(Enumerable.Range(9, 512).Reverse().Select(Id)),
+                "newest 512 authenticated records win regardless of enumeration order");
+            Check(Directory.GetFiles(root, "*.record").Length == 520, "overflow does not discard recovery authority");
+            var oldRecovered = Record(521, RemediationState.Recovered); store.Save(oldRecovered, [1, 2, 3]);
+            var failed = Record(522, RemediationState.Failed); store.Save(failed, [4, 5]);
+            now = now.AddDays(31);
+            var recent = Record(523, RemediationState.Recovered); store.Save(recent, [6]);
+            store.LoadWithDiagnostics();
+            Check(!File.Exists(Path.Combine(root, Id(521) + ".record")) && !File.Exists(Path.Combine(root, Id(521) + ".backup")),
+                "only completed records and associated backups expire after 30 days");
+            Check(File.Exists(Path.Combine(root, Id(522) + ".record")) && File.Exists(Path.Combine(root, Id(522) + ".backup"))
+                && File.Exists(Path.Combine(root, Id(1) + ".record")) && File.Exists(Path.Combine(root, Id(523) + ".backup")),
+                "old failed/applied authority and recent completed records remain intact");
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+        return Task.CompletedTask;
+    }
     private static async Task RecoveryReadIsolation()
     {
         var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../..", "artifacts", "recovery-fixture-" + Guid.NewGuid().ToString("N")));

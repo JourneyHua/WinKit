@@ -74,18 +74,19 @@ public sealed class MonitorService : IDisposable, IAsyncDisposable
         {
             cancellationToken.ThrowIfCancellationRequested();
             var settings = Volatile.Read(ref _settings);
-            var now = _utcNow();
             var timeout = TimeSpan.FromSeconds(settings.CollectionTimeoutSeconds);
             var light = TimeSpan.FromSeconds(settings.SampleIntervalSeconds);
             var slow = TimeSpan.FromSeconds(settings.ExposureIntervalSeconds);
+            var securityInterval = TimeSpan.FromSeconds(settings.SecurityIntervalSeconds);
             var changed = Interlocked.Exchange(ref _settingsDirty, 0) != 0;
             changed |= _processes.Consume() | _system.Consume() | _exposure.Consume() | _security.Consume();
+            var now = _utcNow();
             if (startDue && settings.Enabled)
             {
                 changed |= _processes.StartIfDue(_collector.CaptureProcessesAsync, now, light, timeout, _lifetime.Token, _utcNow);
                 changed |= _system.StartIfDue(_collector.CaptureSystemAsync, now, light, timeout, _lifetime.Token, _utcNow);
                 changed |= _exposure.StartIfDue(_collector.CaptureExposureAsync, now, slow, timeout, _lifetime.Token, _utcNow);
-                changed |= _security.StartIfDue(_collector.CaptureSecurityAsync, now, slow, timeout, _lifetime.Token, _utcNow);
+                changed |= _security.StartIfDue(_collector.CaptureSecurityAsync, now, securityInterval, timeout, _lifetime.Token, _utcNow);
             }
             var pending = new[] { _processes.Completion, _system.Completion, _exposure.Completion, _security.Completion }
                 .Where(t => t is { IsCompleted: false }).Select(t => t!).ToArray();
@@ -94,8 +95,8 @@ public sealed class MonitorService : IDisposable, IAsyncDisposable
                 var snapshot = new MonitoringSnapshot
                 {
                     IsMonitoringEnabled = settings.Enabled, CapturedAt = now, Processes = _processes.Value?.Items ?? Array.Empty<MonitoringProcessSample>(),
-                    ProcessIssues = _processes.Value?.Issues ?? Array.Empty<string>(), System = _system.Value, Exposure = _exposure.Value, Security = _security.Value,
-                    Collectors = CollectionStates(now, light, slow)
+                    ProcessIssues = _processes.Value?.Issues ?? Array.Empty<string>(), System = _system.Value, Exposure = ExposureForPublication(now, slow), Security = _security.Value,
+                    Collectors = CollectionStates(now, light, slow, securityInterval)
                 };
                 var evaluation = _rules.Evaluate(snapshot, settings);
                 snapshot = snapshot with { Alerts = evaluation.Alerts, Notifications = evaluation.Notifications };
@@ -109,17 +110,34 @@ public sealed class MonitorService : IDisposable, IAsyncDisposable
                 Volatile.Write(ref _latest, snapshot);
                 try { _onUpdated(snapshot); } catch { }
             }
-            var delay = settings.Enabled ? new[] { _processes.UntilDue(now, light), _system.UntilDue(now, light), _exposure.UntilDue(now, slow), _security.UntilDue(now, slow), TimeSpan.FromSeconds(1) }.Min() : TimeSpan.FromSeconds(1);
+            var delay = settings.Enabled ? new[] { _processes.UntilDue(now, light), _system.UntilDue(now, light), _exposure.UntilDue(now, slow), _security.UntilDue(now, securityInterval), TimeSpan.FromSeconds(1) }.Min() : TimeSpan.FromSeconds(1);
             return (pending, delay < TimeSpan.FromMilliseconds(25) ? TimeSpan.FromMilliseconds(25) : delay);
         }
         finally { _refreshGate.Release(); }
     }
 
-    private IReadOnlyList<MonitoringCollectionState> CollectionStates(DateTimeOffset now, TimeSpan light, TimeSpan slow)
+    // A failed or quarantined task may never produce another value. Apply the evidence age bound
+    // at publication as well as on successful captures, without advancing its observation time.
+    private ExposureSnapshot? ExposureForPublication(DateTimeOffset now, TimeSpan interval)
+    {
+        if (_exposure.Value is not { } exposure || !_exposure.Status(now, interval).IsStale) return _exposure.Value;
+        var states = ExposureSources.All.Select(source => exposure.StateFor(source) with { IsStale = true }).ToArray();
+        bool Expired(string source) => states.First(s => s.Source == source).LastSuccessfulAt is not { } last
+            || now < last || now - last > ExposureSnapshot.RetainedEvidenceMaximumAge;
+        return new()
+        {
+            CollectedAt = exposure.CollectedAt, Sources = states, Issues = exposure.Issues,
+            Connections = Expired(ExposureSources.Network) ? [] : exposure.Connections,
+            LoginEvents = Expired(ExposureSources.Logins) ? [] : exposure.LoginEvents,
+            Tunnels = Expired(ExposureSources.Frp) ? [] : exposure.Tunnels
+        };
+    }
+
+    private IReadOnlyList<MonitoringCollectionState> CollectionStates(DateTimeOffset now, TimeSpan light, TimeSpan slow, TimeSpan securityInterval)
     {
         var aggregate = _exposure.Status(now, slow);
         if (_exposure.Value is not { } exposure)
-            return [_processes.Status(now, light), _system.Status(now, light), aggregate, _security.Status(now, slow)];
+            return [_processes.Status(now, light), _system.Status(now, light), aggregate, _security.Status(now, securityInterval)];
         var sources = ExposureSources.All.Select(source =>
         {
             var state = exposure.StateFor(source);
@@ -138,7 +156,7 @@ public sealed class MonitorService : IDisposable, IAsyncDisposable
             LastSuccessfulAt = sources.All(s => s.LastSuccessfulAt.HasValue) ? sources.Min(s => s.LastSuccessfulAt) : null,
             Error = incomplete && string.IsNullOrEmpty(aggregate.Error) ? "部分来源数据不完整，详见分源状态；未确认恢复正常" : aggregate.Error
         };
-        return new[] { _processes.Status(now, light), _system.Status(now, light), summary, _security.Status(now, slow) }.Concat(sources).ToArray();
+        return new[] { _processes.Status(now, light), _system.Status(now, light), summary, _security.Status(now, securityInterval) }.Concat(sources).ToArray();
     }
 
     private async Task RunAsync()

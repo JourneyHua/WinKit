@@ -83,6 +83,8 @@ public static class FrpConfigParser
         var issues = new List<string>();
         var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         Dictionary<string, string>? current = null;
+        var readingProxy = false;
+        var atRoot = true;
         var lines = new StringReader(content.TrimStart('\uFEFF'));
         string? line;
         var lineCount = 0;
@@ -93,22 +95,38 @@ public static class FrpConfigParser
             if (trimmed.Length == 0) continue;
             if (trimmed.Equals("[[proxies]]", StringComparison.Ordinal))
             {
+                atRoot = false;
                 if (current is not null) TryAddEntry(null, current, entries, seenNames, issues, limit);
                 current = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                readingProxy = true;
                 continue;
             }
             if (trimmed.StartsWith('['))
             {
-                // Nested proxy/plugin tables can replace endpoint behavior. Never publish a partial proxy mapping.
-                if (current is not null)
+                atRoot = false;
+                if (current is not null
+                    && Regex.IsMatch(trimmed, @"^\[\[?\s*(?:proxies|""proxies""|'proxies')\s*\.", RegexOptions.CultureInvariant))
                 {
                     current["!invalid"] = "true";
-                    issues.Add("frpc TOML 代理含嵌套或不支持的表，未推断该代理映射");
-                    current = null;
+                    issues.Add("frpc TOML 含嵌套代理表，相关代理未按本地端口映射推断");
+                }
+                // A later proxies.* header still belongs to the most recent array item,
+                // even after an unrelated table. Commit only at the next item or EOF.
+                readingProxy = false;
+                continue;
+            }
+            if (current is null || !readingProxy)
+            {
+                if (atRoot && trimmed.StartsWith("proxies", StringComparison.Ordinal))
+                {
+                    if (TryParseInlineProxyArray(trimmed, out var objects, out var reason))
+                    {
+                        foreach (var fields in objects) TryAddEntry(null, fields, entries, seenNames, issues, limit);
+                    }
+                    else if (reason is not null) issues.Add(reason);
                 }
                 continue;
             }
-            if (current is null) continue;
             var separator = trimmed.IndexOf('=');
             if (separator <= 0) continue;
             var key = trimmed[..separator].Trim();
@@ -117,18 +135,93 @@ public static class FrpConfigParser
             var normalized = NormalizeTomlKey(key);
             if (normalized is null) continue;
             var scalar = trimmed[(separator + 1)..].Trim();
-            var numberField = normalized is "localPort" or "remotePort";
-            var booleanField = normalized == "enabled";
-            var typed = numberField ? scalar.Length > 0 && scalar.All(char.IsAsciiDigit)
-                : booleanField ? scalar is "true" or "false"
-                : scalar.Length >= 2 && scalar[0] == scalar[^1] && (scalar[0] == (char)34 || scalar[0] == (char)39);
-            var value = typed ? ParseTomlScalar(scalar) : null;
+            var value = ParseTomlMappingScalar(normalized, scalar);
             if (value is null) { issues.Add("frpc TOML 映射字段使用了不支持的值格式，相关隧道已跳过"); current["!invalid"] = "true"; continue; }
             if (!current.TryAdd(normalized, value)) { issues.Add("frpc TOML 映射节内存在重复字段，相关隧道已跳过"); current["!invalid"] = "true"; }
         }
         if (current is not null) TryAddEntry(null, current, entries, seenNames, issues, limit);
         return new(issues.Any(issue => issue.Contains("重名", StringComparison.Ordinal)) ? [] : entries.ToArray(),
             issues.Distinct(StringComparer.Ordinal).ToArray());
+    }
+
+    // Only flat scalar inline tables are accepted. Nested values, escapes and malformed syntax are
+    // reported rather than guessed; the same field types and mapping validation apply to both forms.
+    private static bool TryParseInlineProxyArray(string assignment, out List<Dictionary<string, string>> objects, out string? reason)
+    {
+        objects = [];
+        reason = null;
+        var separator = assignment.IndexOf('=');
+        if (separator <= 0 || assignment[..separator].Trim() != "proxies") return false;
+        reason = "frpc TOML 行内代理数组含不支持或不完整的格式，未采用该数组映射";
+        var array = assignment[(separator + 1)..].Trim();
+        if (array.Length < 2 || array[0] != '[' || array[^1] != ']' || !TrySplitToml(array[1..^1], out var tables)) return false;
+        foreach (var table in tables)
+        {
+            if (table.Length == 0) continue; // An array may have a trailing comma.
+            if (table.Length < 2 || table[0] != '{' || table[^1] != '}' || table[1..^1].TrimEnd().EndsWith(',')
+                || !TrySplitToml(table[1..^1], out var pairs)) return false;
+            var fields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var keys = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var pair in pairs)
+            {
+                separator = pair.IndexOf('=');
+                if (separator <= 0) return false;
+                var key = pair[..separator].Trim();
+                if (!Regex.IsMatch(key, @"^[A-Za-z0-9_-]+$", RegexOptions.CultureInvariant) || !keys.Add(key)
+                    || key.StartsWith("plugin", StringComparison.Ordinal)) return false;
+                var scalar = pair[(separator + 1)..].Trim();
+                var normalized = NormalizeTomlKey(key);
+                var value = normalized is null ? ParseTomlScalar(scalar) : ParseTomlMappingScalar(normalized, scalar);
+                if (value is null) return false;
+                if (normalized is not null && !fields.TryAdd(normalized, value)) return false;
+            }
+            objects.Add(fields);
+        }
+        reason = null;
+        return true;
+    }
+
+    private static bool TrySplitToml(string text, out List<string> parts)
+    {
+        parts = [];
+        var nesting = new Stack<char>();
+        var quote = '\0';
+        var start = 0;
+        for (var index = 0; index < text.Length; index++)
+        {
+            var character = text[index];
+            if (quote != '\0')
+            {
+                if (character == (char)92) return false;
+                if (character == quote) quote = '\0';
+                continue;
+            }
+            if (character is '"' or (char)39) quote = character;
+            else if (character is '{' or '[') nesting.Push(character);
+            else if (character is '}' or ']')
+            {
+                if (!nesting.TryPop(out var open) || (character == '}' ? open != '{' : open != '[')) return false;
+            }
+            else if (character == ',' && nesting.Count == 0)
+            {
+                var part = text[start..index].Trim();
+                if (part.Length == 0) return false;
+                parts.Add(part);
+                start = index + 1;
+            }
+        }
+        if (quote != '\0' || nesting.Count != 0) return false;
+        var final = text[start..].Trim();
+        if (final.Length > 0) parts.Add(final);
+        return true;
+    }
+
+    private static string? ParseTomlMappingScalar(string key, string scalar)
+    {
+        var typed = key is "localPort" or "remotePort" ? scalar.Length > 0 && scalar.All(char.IsAsciiDigit)
+            : key == "enabled" ? scalar is "true" or "false"
+            : scalar.Length >= 2 && scalar[0] == scalar[^1] && (scalar[0] == (char)34 || scalar[0] == (char)39);
+        return typed ? ParseTomlScalar(scalar) : null;
     }
 
     private static void TryAddEntry(string? sectionName, IReadOnlyDictionary<string, string> fields,

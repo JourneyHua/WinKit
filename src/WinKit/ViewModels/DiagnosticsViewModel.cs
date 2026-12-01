@@ -22,7 +22,8 @@ public sealed class DiagnosticsViewModel : ObservableObject, IModule, IDisposabl
     private MonitoringSnapshot _snapshot = new();
     private MonitoringSettings _settings = new();
     private string _settingsJson = "";
-    private string _message = "尚未采集；采集失败或权限不足会明确显示，不代表没有异常。";
+    private string _message = "";
+    private string _errorText = "";
     private string _filter = "";
     private string _historyUsage = "尚未读取历史";
     private IReadOnlyList<DiagnosticHistoryEvent> _historyAlerts = Array.Empty<DiagnosticHistoryEvent>();
@@ -66,22 +67,30 @@ public sealed class DiagnosticsViewModel : ObservableObject, IModule, IDisposabl
         .Where(c => string.IsNullOrWhiteSpace(Filter) || $"{c.Protocol} {c.LocalAddress}:{c.LocalPort} {c.RemoteAddress}:{c.RemotePort} {c.ProcessId} {c.ProcessName}".Contains(Filter, StringComparison.OrdinalIgnoreCase)).ToArray();
     public IReadOnlyList<LoginEventItem> LoginEvents => Snapshot.Exposure?.LoginEvents ?? Array.Empty<LoginEventItem>();
     public IReadOnlyList<FrpTunnelItem> Tunnels => Snapshot.Exposure?.Tunnels ?? Array.Empty<FrpTunnelItem>();
-    public IReadOnlyList<string> ExposureIssues => Snapshot.Exposure?.Issues ?? Array.Empty<string>();
-    public IReadOnlyList<MonitoringCollectionState> CollectionStates => Snapshot.Collectors
+    public IReadOnlyList<string> ExposureIssues => Snapshot.Exposure is { } exposure
+        ? exposure.Issues.Concat(ExposureSources.All.SelectMany(s => exposure.StateFor(s).Notes)).Distinct(StringComparer.Ordinal).ToArray() : [];
+    public IReadOnlyList<DiagnosticCollectionState> CollectionStates => Snapshot.Collectors
         .Concat(ExposureSources.All.Where(source => !Snapshot.Collectors.Any(c => c.Source == source))
-            .Select(source => Snapshot.StateFor(source) ?? new MonitoringCollectionState { Source = source })).ToArray();
+            .Select(source => Snapshot.StateFor(source) ?? new MonitoringCollectionState { Source = source }))
+        .Select(c => new DiagnosticCollectionState(c.Source, c.IsStale, c.TimedOut,
+            c.LastSuccessfulAt?.ToLocalTime().ToString("HH:mm:ss") ?? "尚无", c.Error)).ToArray();
     public string NetworkStatus => DescribeSource(ExposureSources.Network, "网络证据");
     public string LoginStatus => DescribeSource(ExposureSources.Logins, "登录证据");
     public string FrpStatus => DescribeSource(ExposureSources.Frp, "frp 证据");
     private string DescribeSource(string source, string name)
     {
         var state = Snapshot.StateFor(source);
-        var last = state?.LastSuccessfulAt?.ToLocalTime().ToString("MM-dd HH:mm:ss") ?? "尚无完整成功";
-        return $"{name}：{(state is { IsStale: false } ? "完整" : "过期 / 不完整，不能确认异常已解除")} · 最近完整采集 {last}";
+        var last = state?.LastSuccessfulAt?.ToLocalTime().ToString("MM-dd HH:mm:ss") ?? "尚无成功采集";
+        return $"{name}：{(state is { IsStale: false } ? "采集成功" : "过期 / 不完整，不能确认异常已解除")} · 最近成功采集 {last}";
     }
     public IReadOnlyList<DiagnosticHistoryEvent> HistoryAlerts { get => _historyAlerts; private set => Set(ref _historyAlerts, value); }
     public string HistoryUsage { get => _historyUsage; private set => Set(ref _historyUsage, value); }
     public string Message { get => _message; private set => Set(ref _message, value); }
+    public string SnapshotMessage => string.IsNullOrEmpty(Snapshot.HistoryIssue)
+        ? "监听不等于公网可达；登录与资源增长的时间关联不代表因果。来源可能被 frp 代理隐藏。" : Snapshot.HistoryIssue;
+    public string ErrorText { get => _errorText; private set { if (Set(ref _errorText, value)) OnPropertyChanged(nameof(HasError)); } }
+    public bool HasError => !string.IsNullOrEmpty(ErrorText);
+    public void SetError(string? message) => ErrorText = message ?? "";
     public string Filter { get => _filter; set { if (Set(ref _filter, value)) OnPropertyChanged(nameof(Connections)); } }
     public string SettingsJson { get => _settingsJson; set => Set(ref _settingsJson, value); }
     public bool IsWorking { get => _working; private set { if (!Set(ref _working, value)) return; OnPropertyChanged(nameof(IsRefreshing)); RefreshCommand.RaiseCanExecuteChanged(); SaveSettingsCommand.RaiseCanExecuteChanged(); LoadHistoryCommand.RaiseCanExecuteChanged(); ClearHistoryCommand.RaiseCanExecuteChanged(); ExportHistoryCommand.RaiseCanExecuteChanged(); } }
@@ -157,11 +166,9 @@ public sealed class DiagnosticsViewModel : ObservableObject, IModule, IDisposabl
         {
             case "processes":
             case "clean":
-            case "securityactions":
                 if (_navigate is null) { Message = "当前无法切换模块，请从侧栏打开对应页面。"; break; }
                 _navigate(issue.Target);
                 Message = issue.Target == "clean" ? "已打开系统清理，请先扫描并预览后再选择清理。"
-                    : issue.Target == "securityactions" ? "已打开安全处置与恢复，请先输入精确目标并预览。"
                     : "已打开进程管理，请核对进程实例及相关计数。";
                 break;
             case "windowsdefender://network":
@@ -196,7 +203,7 @@ public sealed class DiagnosticsViewModel : ObservableObject, IModule, IDisposabl
         {
             try { _settings = await Task.Run(_store.Load, _lifetime.Token); }
             catch (OperationCanceledException) { return; }
-            catch (Exception ex) { Message = $"监测配置未能读取（{ex.GetType().Name}），本次使用默认阈值；未覆盖原配置。"; }
+            catch (Exception ex) { SetError($"监测配置未能读取（{ex.GetType().Name}），本次使用默认阈值；未覆盖原配置。"); }
             if (_disposed) return;
             SettingsJson = JsonSerializer.Serialize(_settings, JsonOptions);
             _monitor = new MonitorService(OnSnapshot, settings: _settings, collector: new MonitoringWindowsCollector(), history: new DiagnosticHistoryStore(_historyDirectory, _settings));
@@ -218,7 +225,7 @@ public sealed class DiagnosticsViewModel : ObservableObject, IModule, IDisposabl
         RebuildIssues();
         if (SelectedAlert is { } selected) SelectedAlert = snapshot.Alerts.FirstOrDefault(a => a.Id == selected.Id);
         foreach (var name in new[] { nameof(Alerts), nameof(Connections), nameof(LoginEvents), nameof(Tunnels), nameof(ExposureIssues), nameof(CollectionStates), nameof(NetworkStatus), nameof(LoginStatus), nameof(FrpStatus), nameof(Summary), nameof(CommitHeadroom), nameof(IsRefreshing) }) OnPropertyChanged(name);
-        Message = string.IsNullOrEmpty(snapshot.HistoryIssue) ? "监听不等于公网可达；登录与资源增长的时间关联不代表因果。来源可能被 frp 代理隐藏。" : snapshot.HistoryIssue;
+        OnPropertyChanged(nameof(SnapshotMessage));
         SnapshotUpdated?.Invoke(snapshot);
         foreach (var alert in snapshot.Notifications.Take(3)) NotificationRaised?.Invoke(alert);
     }
@@ -260,6 +267,7 @@ public sealed class DiagnosticsViewModel : ObservableObject, IModule, IDisposabl
     {
         if (_disposed || IsWorking) return;
         IsWorking = true;
+        SetError(null);
         try
         {
             var parsed = JsonSerializer.Deserialize<MonitoringSettings>(SettingsJson, JsonOptions) ?? throw new InvalidDataException("配置不能为空");
@@ -270,7 +278,7 @@ public sealed class DiagnosticsViewModel : ObservableObject, IModule, IDisposabl
             Message = "监测设置已应用；静音只停止通知，仍保留证据。";
             RebuildIssues();
         }
-        catch (Exception ex) { Message = $"设置未应用：{ex.Message}"; }
+        catch (Exception ex) { SetError($"设置未应用：{ex.Message}"); }
         finally { IsWorking = false; }
     }
     private void SetProfile(int processSeconds, int exposureSeconds)
@@ -295,29 +303,34 @@ public sealed class DiagnosticsViewModel : ObservableObject, IModule, IDisposabl
     {
         if (_monitor is null || IsWorking) return;
         IsWorking = true;
+        SetError(null);
         try { var result = await Task.Run(() => (_monitor.History.GetUsage(), _monitor.History.ReadRecentEvents(cancellationToken: _lifetime.Token)), _lifetime.Token); HistoryUsage = $"{ThisPcService.FormatSize(result.Item1.Bytes)} · {result.Item1.Files} 个片段 · " + (result.Item1.Enabled ? "记录已开启" : "记录已关闭"); HistoryAlerts = result.Item2.Events; HistoryUsage += $" · 跳过 {result.Item2.SkippedRecords} 条记录 / {result.Item2.SkippedSegments} 个片段" + (result.Item2.LimitReached ? " · 达到读取预算，仅显示部分结果" : ""); }
-        catch (Exception ex) { Message = "历史读取失败：" + ex.Message; }
+        catch (Exception ex) { SetError("历史读取失败：" + ex.Message); }
         finally { IsWorking = false; }
     }
     private async Task ClearHistoryAsync()
     {
         if (_monitor is null || IsWorking) return;
-        if (MessageBox.Show("清除 WinKit 的本地监测历史？此操作无法恢复。", "清除监测历史", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        if (MessageBox.Show(Application.Current.MainWindow, "清除 WinKit 的本地监测历史？此操作无法恢复。", "清除监测历史", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         IsWorking = true;
+        SetError(null);
         try { await Task.Run(_monitor.History.Clear, _lifetime.Token); HistoryAlerts = Array.Empty<DiagnosticHistoryEvent>(); HistoryUsage = "监测历史已清除"; }
-        catch (Exception ex) { Message = "历史清除失败：" + ex.Message; }
+        catch (Exception ex) { SetError("历史清除失败：" + ex.Message); }
         finally { IsWorking = false; }
     }
     private async Task ExportAsync()
     {
         if (_monitor is null || IsWorking) return;
         var dialog = new Microsoft.Win32.SaveFileDialog { Filter = "脱敏 JSONL|*.jsonl", FileName = $"WinKit-Monitor-{DateTime.Now:yyyyMMdd-HHmmss}.jsonl", OverwritePrompt = false };
-        if (dialog.ShowDialog() != true) return;
+        if (dialog.ShowDialog(Application.Current.MainWindow) != true) return;
         if (File.Exists(dialog.FileName)) { Message = "为保护已有文件，请选择一个新文件名。"; return; }
         IsWorking = true;
+        SetError(null);
         try { var r = await Task.Run(() => _monitor.History.ExportRedacted(dialog.FileName, _lifetime.Token)); Message = $"已导出 {r.DetailRecords} 条采样与 {r.AlertRecords} 条告警；跳过 {r.SkippedRecords} 条不可读取记录 / {r.SkippedSegments} 个片段。" + (r.LimitReached ? "达到导出预算，结果不完整。" : "") + "地址、账户、路径和证据正文不会导出。"; }
-        catch (Exception ex) { Message = "导出未完成：" + ex.Message; }
+        catch (Exception ex) { SetError("导出未完成：" + ex.Message); }
         finally { IsWorking = false; }
     }
     public void Dispose() { if (_disposed) return; _disposed = true; _lifetime.Cancel(); _monitor?.Dispose(); }
 }
+
+public sealed record DiagnosticCollectionState(string Source, bool IsStale, bool TimedOut, string LastSuccessfulText, string Error);

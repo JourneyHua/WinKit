@@ -102,7 +102,8 @@ public sealed class RemediationService
     }
     private static void ValidateService(RemediationServiceIdentity identity, string name, bool mustBeRunning)
     {
-        if (identity.Name != name || !RemediationSafety.IsSafeServiceName(name) || string.IsNullOrEmpty(identity.Executable) || !Path.IsPathFullyQualified(identity.Executable)
+        if (!string.Equals(identity.Name, name, StringComparison.OrdinalIgnoreCase)) throw new Refusal(RemediationState.Conflict, "查询返回的服务名与目标不一致，请重新预览");
+        if (!RemediationSafety.IsSafeServiceName(name) || string.IsNullOrEmpty(identity.Executable) || !Path.IsPathFullyQualified(identity.Executable)
             || !Regex.IsMatch(identity.BinaryHash, @"\A[A-Fa-f0-9]{64}\z")) throw new Refusal(RemediationState.Conflict, "服务身份或二进制证据不完整");
         var windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
         if (RemediationSafety.IsProtectedService(name + " " + identity.DisplayName, identity.Executable) || RemediationSafety.IsProtectedService(name, identity.Executable) || identity.LaunchProtected != 0 || identity.ServiceType != "Own Process"
@@ -289,7 +290,7 @@ public sealed class RemediationService
                 record.Kind == RemediationKind.TemporaryIpBlock ? "仅移除本次标识、目标、描述、方向与地址均匹配的自有规则及到期任务；任何归属变化均拒绝。已自动过期也可核实并关闭记录。" :
                 record.Kind == RemediationKind.DisableFrpTunnel ? "仅在原进程身份不变、配置仍为本次修改哈希时还原加密备份并reload；其他隧道必须保持运行。外部修改或实例重启时不自动恢复。" :
                 "仅把同一精确服务恢复为原Running状态；已处于原状态时只核实。不会恢复进程内存、已断开的连接或修改启动类型。",
-                [$"原始记录：{record.Id}", $"时间：{record.CreatedAt:O}", $"记录状态：{record.State}", record.Summary], record: record);
+                [$"原始记录：{record.Id}", $"时间：{record.CreatedAt:O}", $"记录状态：{record.State.ToDisplayText()}", record.Summary], record: record);
             return Remember(new(plan, Record: CloneRecord(record)));
         }
         catch (OperationCanceledException) { throw; }
@@ -367,7 +368,13 @@ public sealed class RemediationService
         for (var attempt = 0; attempt < 8; attempt++)
         {
             ct.ThrowIfCancellationRequested();
-            var states = await FrpStatusAsync(identity, record.ConfigPath, ct);
+            IReadOnlyDictionary<string, string> states;
+            try { states = await FrpStatusAsync(identity, record.ConfigPath, ct); }
+            catch (InvalidDataException) when (attempt < 7)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(250), ct);
+                continue;
+            }
             var targetMatches = recovery ? states.TryGetValue(record.TunnelName, out var value) && value == "running" : !states.ContainsKey(record.TunnelName);
             if (targetMatches && OtherStatesMatch(record, states) && states.Count == record.OtherTunnelStates.Count + (recovery ? 1 : 0)) return;
             await Task.Delay(TimeSpan.FromMilliseconds(250), ct);

@@ -11,10 +11,10 @@ internal sealed class FrpConfigCollector
     private const int MaximumConfigBytes = 256 * 1024;
     private const int MaximumProcesses = 16;
 
-    internal async Task<(IReadOnlyList<FrpTunnelItem> Items, IReadOnlyList<string> Issues)> CaptureAsync(CancellationToken cancellationToken)
+    internal async Task<(IReadOnlyList<FrpTunnelItem> Items, IReadOnlyList<string> Issues, IReadOnlyList<string> Notes)> CaptureAsync(CancellationToken cancellationToken)
     {
         // Name enumeration needs no process access; skip the PowerShell/CIM query when no frpc.exe is running.
-        if (!AnyFrpcProcess()) return ([], []);
+        if (!AnyFrpcProcess()) return ([], [], []);
         // The fixed read-only query is not logged. Command lines stay private and are never returned as evidence.
         const string script = "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $ErrorActionPreference='Stop'; "
             + "@(Get-CimInstance Win32_Process -Filter \"Name='frpc.exe'\" | Select-Object -First 17 | ForEach-Object { "
@@ -24,14 +24,15 @@ internal sealed class FrpConfigCollector
         var query = await ExposureCommandRunner.RunAsync(powershell,
             ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(script))],
             512 * 1024, TimeSpan.FromSeconds(6), cancellationToken).ConfigureAwait(false);
-        if (query.ExitCode != 0) return ([], [$"frpc 进程命令行查询失败（退出码 {query.ExitCode}）；没有据此推断不存在隧道"]);
-        if (string.IsNullOrWhiteSpace(query.Output)) return ([], []);
+        if (query.ExitCode != 0) return ([], [$"frpc 进程命令行查询失败（退出码 {query.ExitCode}）；没有据此推断不存在隧道"], []);
+        if (string.IsNullOrWhiteSpace(query.Output)) return ([], [], []);
         using var document = JsonDocument.Parse(query.Output, new JsonDocumentOptions { MaxDepth = 8 });
         var records = document.RootElement.ValueKind == JsonValueKind.Array
             ? document.RootElement.EnumerateArray().ToArray() : [document.RootElement];
         var tunnels = new List<FrpTunnelItem>();
         var issues = new List<string>();
-        if (records.Length > MaximumProcesses) issues.Add("frpc 进程最多检查 16 个，余下实例未采集");
+        var notes = new List<string>();
+        if (records.Length > MaximumProcesses) notes.Add("frpc 进程最多检查 16 个，余下实例未采集");
         foreach (var record in records.Take(MaximumProcesses))
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -56,7 +57,11 @@ internal sealed class FrpConfigCollector
                 var fingerprint = Convert.ToHexString(SHA256.HashData(bytes));
                 var text = new UTF8Encoding(false, true).GetString(bytes);
                 var parsed = FrpConfigParser.Parse(configPath, text);
-                issues.AddRange(parsed.Issues.Select(issue => $"frpc PID {pid}：{issue}"));
+                foreach (var issue in parsed.Issues)
+                {
+                    var target = issue.Contains("映射上限", StringComparison.Ordinal) ? notes : issues;
+                    target.Add($"frpc PID {pid}：{issue}");
+                }
                 if (parsed.Entries.Count == 0) continue;
                 var recheckBytes = await ReadLocalConfigAsync(configPath, cancellationToken).ConfigureAwait(false);
                 var recheckFingerprint = Convert.ToHexString(SHA256.HashData(recheckBytes));
@@ -65,7 +70,7 @@ internal sealed class FrpConfigCollector
                 { issues.Add($"frpc PID {pid} 的配置或进程在读取期间变化，未确认映射"); continue; }
                 foreach (var entry in parsed.Entries)
                 {
-                    if (tunnels.Count >= 128) { issues.Add("frpc 映射总数达到 128 条上限，余下映射未采集"); break; }
+                    if (tunnels.Count >= 128) { notes.Add("frpc 映射总数达到 128 条上限，余下映射未采集"); break; }
                     tunnels.Add(new FrpTunnelItem
                     {
                         Name = entry.Name, Type = entry.Type, LocalAddress = entry.LocalAddress,
@@ -80,12 +85,16 @@ internal sealed class FrpConfigCollector
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+            catch (UnauthorizedAccessException)
+            {
+                notes.Add($"frpc PID {pid} 的配置权限不足，未读取不代表没有映射");
+            }
             catch (Exception exception)
             {
                 issues.Add($"frpc PID {pid} 的配置关联不可确认：{ExposureCommandRunner.DescribeFailure(exception)}");
             }
         }
-        return (tunnels.ToArray(), issues.Distinct(StringComparer.Ordinal).ToArray());
+        return (tunnels.ToArray(), issues.Distinct(StringComparer.Ordinal).ToArray(), notes.Distinct(StringComparer.Ordinal).ToArray());
     }
 
     private static bool AnyFrpcProcess()

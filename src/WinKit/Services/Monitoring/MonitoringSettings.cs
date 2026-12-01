@@ -6,6 +6,7 @@ public sealed record MonitoringSettings
     public bool Enabled { get; init; } = true;
     public int SampleIntervalSeconds { get; init; } = 5;
     public int ExposureIntervalSeconds { get; init; } = 30;
+    public int SecurityIntervalSeconds { get; init; } = 120;
     public int CollectionTimeoutSeconds { get; init; } = 8;
     public int HandleWarning { get; init; } = 10_000;
     public int HandleCritical { get; init; } = 30_000;
@@ -53,6 +54,7 @@ public sealed record MonitoringSettings
         {
             SampleIntervalSeconds = Math.Clamp(SampleIntervalSeconds, 1, 300),
             ExposureIntervalSeconds = Math.Clamp(ExposureIntervalSeconds, 5, 3600),
+            SecurityIntervalSeconds = Math.Clamp(SecurityIntervalSeconds, 30, 3600),
             CollectionTimeoutSeconds = Math.Clamp(CollectionTimeoutSeconds, 1, 120),
             HandleWarning = handles, HandleCritical = Math.Clamp(HandleCritical, handles, 10_000_000),
             CommitWarningBytes = commit, CommitCriticalBytes = Math.Clamp(CommitCriticalBytes, commit, 1L << 50),

@@ -1,5 +1,4 @@
 using System.Collections.ObjectModel;
-using System.Diagnostics;
 using System.Windows;
 using WinKit.Core;
 using WinKit.Services;
@@ -34,6 +33,7 @@ public sealed class SecurityActionsViewModel : ObservableObject, IModule, IDispo
         ElevateCommand = new RelayCommand(RequestElevation, () => !IsBusy && !_service.IsAdministrator);
         Refresh();
     }
+    public event Action? ElevationRequested;
     public ObservableCollection<RemediationRecoveryRecord> Recoveries { get; } = [];
     public RelayCommand PreviewIpCommand { get; }
     public RelayCommand PreviewStopServiceCommand { get; }
@@ -70,14 +70,14 @@ public sealed class SecurityActionsViewModel : ObservableObject, IModule, IDispo
         InvalidatePlan();
         if (!int.TryParse(DurationMinutes, out var minutes) || minutes is < 1 or > 1440) { ResultText = "期限只能是1至1440分钟的整数"; return; }
         var management = ManagementSources.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).Select(s => s.Trim()).ToArray();
-        ShowPlan(await _service.PreviewIpBlockAsync(SourceIp, TimeSpan.FromMinutes(minutes), management, ct));
+        ShowPlan(await _service.PreviewIpBlockAsync(SourceIp.Trim(), TimeSpan.FromMinutes(minutes), management, ct));
     });
-    private Task PreviewServiceAsync(bool restart) => RunAsync(async ct => { InvalidatePlan(); ShowPlan(await _service.PreviewServiceAsync(ServiceName, restart, ct)); });
+    private Task PreviewServiceAsync(bool restart) => RunAsync(async ct => { InvalidatePlan(); ShowPlan(await _service.PreviewServiceAsync(ServiceName.Trim(), restart, ct)); });
     private Task PreviewFrpAsync() => RunAsync(async ct =>
     {
         InvalidatePlan();
         if (!int.TryParse(FrpProcessId, out var pid) || pid <= 0) { ResultText = "请输入准确的frpc进程PID；未知实例不支持自动处置"; return; }
-        ShowPlan(await _service.PreviewFrpAsync(FrpConfigPath, pid, TunnelName, ct));
+        ShowPlan(await _service.PreviewFrpAsync(FrpConfigPath.Trim(), pid, TunnelName.Trim(), ct));
     });
     private Task PreviewRecoveryAsync() => RunAsync(async ct =>
     {
@@ -129,23 +129,15 @@ public sealed class SecurityActionsViewModel : ObservableObject, IModule, IDispo
             Recoveries.Clear(); foreach (var record in records.Records) Recoveries.Add(record); SelectedRecovery = null;
             RecoveryReadSummary = records.Summary;
         }
-        catch (TimeoutException) { ResultText = "恢复记录读取超时；保留上次结果，后台读取结束前不会重复启动。可继续切换页面。"; }
-        catch (OperationCanceledException) { throw; }
-        catch { _recoveryRead = null; ResultText = "恢复记录无法读取或完整性检查失败；保留上次结果，请保留原记录并核实当前系统状态。"; }
+        catch (TimeoutException) { RecoveryReadSummary = "恢复记录读取超时；保留上次结果，后台读取结束前不会重复启动。可继续切换页面。"; }
+        catch (OperationCanceledException) { if (!_disposed) RecoveryReadSummary = "恢复记录刷新已取消；执行结果保持不变，请稍后刷新记录。"; }
+        catch { _recoveryRead = null; RecoveryReadSummary = "恢复记录无法读取或完整性检查失败；保留上次结果，请保留原记录并核实当前系统状态。"; }
     }
     private void RequestElevation()
     {
         if (_service.IsAdministrator || _disposed || IsBusy || !MutationGuard.CanWrite(this)) return;
-        if (MessageBox.Show("由Windows显示UAC并打开管理员窗口；不会自动执行任何处置。请在新窗口重新输入并预览。", "按需提权", MessageBoxButton.OKCancel, MessageBoxImage.Information, MessageBoxResult.Cancel) != MessageBoxResult.OK
-            || _disposed || IsBusy || !MutationGuard.CanWrite(this)) return;
-        try
-        {
-            var executable = Environment.ProcessPath;
-            if (string.IsNullOrEmpty(executable) || !string.Equals(System.IO.Path.GetFileNameWithoutExtension(executable), "WinKit", StringComparison.OrdinalIgnoreCase)) { ResultText = "当前启动方式不支持按需提权，请从WinKit应用本身以管理员身份打开。"; return; }
-            Process.Start(new ProcessStartInfo(executable) { UseShellExecute = true, Verb = "runas" });
-            ResultText = "已请求新的管理员窗口；当前窗口不会自动执行或关闭。";
-        }
-        catch { ResultText = "用户取消提权或无法打开管理员窗口。"; }
+        if (ElevationRequested is null) { ResultText = "当前无法重新启动，请从主窗口的管理员入口重试。"; return; }
+        ElevationRequested.Invoke();
     }
     public void Dispose() { if (_disposed) return; _disposed = true; _lifetime.Cancel(); }
 }

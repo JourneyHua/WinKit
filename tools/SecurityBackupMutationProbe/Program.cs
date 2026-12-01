@@ -93,10 +93,14 @@ internal static class Program
         vm.Dispose();
 
         var elevated = await Security();
-        MessageBox.Response = () => { elevated.Host.Busy = true; return MessageBoxResult.OK; };
-        var before = elevated.Vm.ResultText;
+        var requests = 0;
+        elevated.Vm.ElevationRequested += () => requests++;
+        var beforeDialogs = MessageBox.Calls;
         Call(elevated.Vm, "RequestElevation");
-        Check(elevated.Vm.ResultText == before && elevated.Host.Changes.Count == 0, "Elevation refuses host busy acquired during its confirmation before launcher path");
+        Check(requests == 1 && MessageBox.Calls == beforeDialogs && elevated.Host.Changes.Count == 0, "Elevation delegates once to the unified window entry without its own modal or launcher");
+        elevated.Host.Busy = true;
+        Call(elevated.Vm, "RequestElevation");
+        Check(requests == 1, "Elevation refuses host busy before raising the shared request");
         elevated.Vm.Dispose();
     }
     private static async Task BackupChecks(string root)

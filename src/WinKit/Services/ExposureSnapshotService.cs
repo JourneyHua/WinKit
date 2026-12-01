@@ -4,8 +4,8 @@ namespace WinKit.Services;
 public sealed class ExposureSnapshotService
 {
     private readonly Func<CancellationToken, Task<NetworkConnectionParseResult>> _network;
-    private readonly Func<CancellationToken, Task<(IReadOnlyList<LoginEventItem> Items, IReadOnlyList<string> Issues)>> _logins;
-    private readonly Func<CancellationToken, Task<(IReadOnlyList<FrpTunnelItem> Items, IReadOnlyList<string> Issues)>> _frp;
+    private readonly Func<CancellationToken, Task<(IReadOnlyList<LoginEventItem> Items, IReadOnlyList<string> Issues, IReadOnlyList<string> Notes)>> _logins;
+    private readonly Func<CancellationToken, Task<(IReadOnlyList<FrpTunnelItem> Items, IReadOnlyList<string> Issues, IReadOnlyList<string> Notes)>> _frp;
     private readonly TimeSpan _timeout;
     private readonly Func<DateTimeOffset> _utcNow;
     private ExposureSnapshot? _latest;
@@ -18,6 +18,20 @@ public sealed class ExposureSnapshotService
         Func<CancellationToken, Task<NetworkConnectionParseResult>> network,
         Func<CancellationToken, Task<(IReadOnlyList<LoginEventItem> Items, IReadOnlyList<string> Issues)>> logins,
         Func<CancellationToken, Task<(IReadOnlyList<FrpTunnelItem> Items, IReadOnlyList<string> Issues)>> frp,
+        TimeSpan timeout, Func<DateTimeOffset>? utcNow = null)
+        : this(network, Adapt(logins), Adapt(frp), timeout, utcNow) { }
+
+    private static Func<CancellationToken, Task<(IReadOnlyList<T> Items, IReadOnlyList<string> Issues, IReadOnlyList<string> Notes)>> Adapt<T>(
+        Func<CancellationToken, Task<(IReadOnlyList<T> Items, IReadOnlyList<string> Issues)>> source) => async ct =>
+    {
+        var result = await source(ct).ConfigureAwait(false);
+        return (result.Items, result.Issues, []);
+    };
+
+    internal ExposureSnapshotService(
+        Func<CancellationToken, Task<NetworkConnectionParseResult>> network,
+        Func<CancellationToken, Task<(IReadOnlyList<LoginEventItem> Items, IReadOnlyList<string> Issues, IReadOnlyList<string> Notes)>> logins,
+        Func<CancellationToken, Task<(IReadOnlyList<FrpTunnelItem> Items, IReadOnlyList<string> Issues, IReadOnlyList<string> Notes)>> frp,
         TimeSpan timeout, Func<DateTimeOffset>? utcNow = null)
     {
         _network = network;
@@ -53,16 +67,18 @@ public sealed class ExposureSnapshotService
                 Connections = networkResult.Items,
                 LoginEvents = loginResult.Items,
                 Tunnels = frpResult.Items,
-                Sources = [State(ExposureSources.Network, networkResult.Issues), State(ExposureSources.Logins, loginResult.Issues), State(ExposureSources.Frp, frpResult.Issues)],
+                Sources = [State(ExposureSources.Network, networkResult.Issues, networkResult.Notes), State(ExposureSources.Logins, loginResult.Issues, loginResult.Notes),
+                    State(ExposureSources.Frp, frpResult.Issues, frpResult.Notes)],
                 Issues = networkResult.Issues.Concat(loginResult.Issues).Concat(frpResult.Issues).Distinct(StringComparer.Ordinal).ToArray()
             }.RetainLastSuccessful(Volatile.Read(ref _latest));
             Volatile.Write(ref _latest, result);
             return result;
 
-            ExposureCollectionState State(string source, IReadOnlyList<string> issues) => new()
+            // Only collection failures make a source stale; explained coverage limits (notes) keep it current.
+            ExposureCollectionState State(string source, IReadOnlyList<string> issues, IReadOnlyList<string> notes) => new()
             {
                 Source = source, AttemptedAt = collectedAt, IsStale = issues.Count > 0,
-                LastSuccessfulAt = issues.Count == 0 ? collectedAt : null, Issues = issues
+                LastSuccessfulAt = issues.Count == 0 ? collectedAt : null, Issues = issues, Notes = notes
             };
         }
         finally
@@ -84,7 +100,7 @@ public sealed class ExposureSnapshotService
             catch (Exception exception) { return new([], [$"网络采集不可用：{ExposureCommandRunner.DescribeFailure(exception)}"]); }
         }
 
-        async Task<(IReadOnlyList<LoginEventItem> Items, IReadOnlyList<string> Issues)> ReadLoginsAsync()
+        async Task<(IReadOnlyList<LoginEventItem> Items, IReadOnlyList<string> Issues, IReadOnlyList<string> Notes)> ReadLoginsAsync()
         {
             try
             {
@@ -93,10 +109,10 @@ public sealed class ExposureSnapshotService
                 return await task.WaitAsync(deadline.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-            catch (Exception exception) { return ([], [$"登录采集不可用：{ExposureCommandRunner.DescribeFailure(exception)}"]); }
+            catch (Exception exception) { return ([], [$"登录采集不可用：{ExposureCommandRunner.DescribeFailure(exception)}"], []); }
         }
 
-        async Task<(IReadOnlyList<FrpTunnelItem> Items, IReadOnlyList<string> Issues)> ReadFrpAsync()
+        async Task<(IReadOnlyList<FrpTunnelItem> Items, IReadOnlyList<string> Issues, IReadOnlyList<string> Notes)> ReadFrpAsync()
         {
             try
             {
@@ -105,7 +121,7 @@ public sealed class ExposureSnapshotService
                 return await task.WaitAsync(deadline.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-            catch (Exception exception) { return ([], [$"frpc 采集不可用：{ExposureCommandRunner.DescribeFailure(exception)}"]); }
+            catch (Exception exception) { return ([], [$"frpc 采集不可用：{ExposureCommandRunner.DescribeFailure(exception)}"], []); }
         }
     }
 

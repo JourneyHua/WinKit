@@ -16,6 +16,27 @@ internal static class OverviewUxFixture
 {
     public static void Verify(Action<bool, string> check)
     {
+        using (var diagnostics = new DiagnosticsViewModel(_ => { }, persist: false))
+        {
+            diagnostics.LowProfileCommand.Execute(null);
+            var feedback = diagnostics.Message;
+            diagnostics.SetError("fixture foreground error");
+            var time = new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
+            var frame = new MonitoringSnapshot { CapturedAt = time, HistoryIssue = "fixture background history issue", Collectors =
+                [new() { Source = "Fixture", LastSuccessfulAt = time }, new() { Source = "Unseen" },
+                 new() { Source = ExposureSources.Network, IsStale = false, LastSuccessfulAt = time }],
+                Exposure = new() { CollectedAt = time, Sources = [new() { Source = ExposureSources.Network, IsStale = false, LastSuccessfulAt = time, Notes = ["fixture coverage limit"] }] } };
+            typeof(DiagnosticsViewModel).GetMethod("ApplySnapshot", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(diagnostics, [frame]);
+            check(diagnostics.Message == feedback && diagnostics.ErrorText == "fixture foreground error" && diagnostics.SnapshotMessage == frame.HistoryIssue,
+                "Diagnostics background snapshots preserve foreground success/error feedback independently");
+            check(diagnostics.CollectionStates.Single(c => c.Source == "Fixture").LastSuccessfulText == time.ToLocalTime().ToString("HH:mm:ss")
+                && diagnostics.CollectionStates.Single(c => c.Source == "Unseen").LastSuccessfulText == "尚无",
+                "Diagnostics success times use local display and explicit missing state");
+            check(diagnostics.NetworkStatus.Contains("采集成功") && !diagnostics.NetworkStatus.Contains("完整")
+                && diagnostics.ExposureIssues.Contains("fixture coverage limit"), "Diagnostics successful source wording retains coverage limitations without claiming completeness");
+            diagnostics.SaveSettingsCommand.Execute(null);
+            check(!diagnostics.HasError && diagnostics.Message.Contains("监测设置已应用"), "Diagnostics next foreground success clears its preceding operation error");
+        }
         using var rig = new MonitoringRig();
         var pending = NewCompletion<List<OverviewCard>>();
         var staticCalls = 0;

@@ -196,7 +196,7 @@ public sealed class AnomalyRuleEngine
                 Add("exposure.frp", Hash($"{tunnel.ProcessId}|{tunnel.ProcessStartTimeUtcTicks}|{tunnel.ConfigPath}|{tunnel.Name}"), AnomalySeverity.Information,
                     $"frp 隧道配置：{Clip(tunnel.Name, 96)}", "发现正在运行的 frpc 配置映射；配置不证明服务器已接受映射或公网可达。", ExposureSources.Frp,
                     [$"PID={tunnel.ProcessId}; type={tunnel.Type}; localPort={tunnel.LocalPort}; remotePort={tunnel.RemotePort}; confirmed={tunnel.ConfirmedProcessConfig}"]);
-            Coverage("Exposure", exposure.Issues.Concat(ExposureSources.All.SelectMany(s => exposure.StateFor(s).Issues))
+            Coverage("Exposure", exposure.Issues.Concat(ExposureSources.All.SelectMany(s => exposure.StateFor(s).Issues.Concat(exposure.StateFor(s).Notes)))
                 .Concat(listeners.Length > visibleListeners.Length ? [$"已扫描最多 8192 行；发现 {listeners.Length} 个非回环监听端点，告警最多显示 256 条，其余未展示不代表正常"] : []));
         }
 

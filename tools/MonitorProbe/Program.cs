@@ -24,6 +24,8 @@ internal static partial class Program
         {
             Run("diagnostic guidance groups rules and preserves stale evidence", DiagnosticGuidanceGroups);
             Run("settings normalization and defensive copies", SettingsNormalization);
+            Run("process path cache respects birth identity, expiry and denied access", ProcessPathCache);
+            await RunAsync("security queries use their independent slower cadence", SecurityCadence);
             Run("R14 disk disappearance, unknown capacity and volume identity", DiskEvidenceRecovery);
             Run("R16 event history preserves resolved time and state", HistoryEventState);
             Run("R18 decrypted schema isolation and oversized segment accounting", HistoryInnerSchema);
@@ -51,6 +53,8 @@ internal static partial class Program
             await RunAsync("production Exposure service integrates success and partial failures", ProductionExposureIntegration);
             await RunAsync("source-specific recovery never falsely resolves encrypted history", ExposureRetentionHistory);
             await RunAsync("exposure transport failures retain stale children until recovery", ExposureTransportFailure);
+            await RunAsync("exposure transport exceptions expire old rows without resolving facts", () => ExposureTransportExpiry(false));
+            await RunAsync("exposure hung timeouts expire old rows without resolving facts", () => ExposureTransportExpiry(true));
             await RunAsync("manual refresh honors intervals and preserves last success", RefreshAndStale);
             await RunAsync("concurrent refreshes never overlap one collector", ConcurrentRefresh);
             await RunAsync("timeout cancels, quarantines, discards late result and recovers", TimeoutQuarantine);
@@ -264,7 +268,7 @@ internal static partial class Program
         Check(stale.Length == 256 && ids.SetEquals(stale.Select(a => a.Id)) && stale.All(a => a.IsStale && a.LastSeen == Epoch.AddSeconds(10)), "new partial rows cannot evict, refresh or exceed 256 established stale listener facts");
         var oversized = new ExposureSnapshot { CollectedAt = Epoch.AddSeconds(20), Connections = Enumerable.Repeat(sessions[0], 8192).Append(udp).ToArray() };
         result = new AnomalyRuleEngine().Evaluate(Snapshot(Epoch.AddSeconds(20)) with { Exposure = oversized });
-        Check(oversized.StateFor(ExposureSources.Network).IsStale && result.Alerts.All(a => !a.Id.StartsWith("exposure.listener:")) && result.Alerts.Any(a => a.Id == "coverage:Exposure"), "rows beyond the 8192 scan bound produce incomplete coverage, never a complete healthy claim");
+        Check(!oversized.StateFor(ExposureSources.Network).IsStale && oversized.StateFor(ExposureSources.Network).Notes.Count > 0 && result.Alerts.All(a => !a.Id.StartsWith("exposure.listener:")) && result.Alerts.Any(a => a.Id == "coverage:Exposure"), "rows beyond the 8192 bound remain a visible coverage gap without declaring collection failed");
     }
 
     private static void CollectionGaps()
@@ -352,6 +356,11 @@ internal static partial class Program
         var cap = History("capacity", new() { HistoryMaxBytes = 4096 });
         for (var i = 0; i < 30; i++) cap.Append(Snapshot(Epoch.AddSeconds(i), Process(i)));
         Check(cap.GetUsage().Bytes is > 0 and <= 4096, "hard cap with recent segments retained");
+        var priority = History("alert-priority", new() { HistoryMaxBytes = 8192 });
+        priority.Append(PrivateSnapshot(Epoch, "priority-alert"));
+        for (var i = 1; i <= 30; i++) priority.Append(Snapshot(Epoch.AddMinutes(i), Process(i)));
+        Check(priority.GetUsage().Bytes <= 8192 && priority.ReadRecentAlerts().Any(a => a.Title == "priority-alert"),
+            "new detail churn cannot evict older alert evidence while detail remains");
     }
     private static void HistoryDisableFailure()
     {
@@ -572,9 +581,10 @@ internal static partial class Program
     }
     private sealed class FakeCollector : IMonitoringCollector
     {
-        private int _processCalls, _exposureCalls, _active, _maxActive;
+        private int _processCalls, _exposureCalls, _securityCalls, _active, _maxActive;
         public int ProcessCalls => Volatile.Read(ref _processCalls);
         public int ExposureCalls => Volatile.Read(ref _exposureCalls);
+        public int SecurityCalls => Volatile.Read(ref _securityCalls);
         public int ProcessMaximumActive => Volatile.Read(ref _maxActive);
         public Func<CancellationToken, int, Task<MonitoringProcessBatch>> Processes { get; init; } = (_, _) => Task.FromResult(Batch(DateTimeOffset.UtcNow, Process()));
         public Func<CancellationToken, Task<ExposureSnapshot>> Exposure { get; init; } = _ => Task.FromResult(new ExposureSnapshot { CollectedAt = DateTimeOffset.UtcNow });
@@ -586,6 +596,6 @@ internal static partial class Program
         }
         public Task<MonitoringSystemSample> CaptureSystemAsync(CancellationToken ct) => Task.FromResult(new MonitoringSystemSample { CollectedAt = DateTimeOffset.UtcNow, CommitTotalBytes = 1L << 30, CommitLimitBytes = 10L << 30, PhysicalAvailableBytes = 2L << 30 });
         public Task<ExposureSnapshot> CaptureExposureAsync(CancellationToken ct) { Interlocked.Increment(ref _exposureCalls); return Exposure(ct); }
-        public Task<MonitoringSecuritySample> CaptureSecurityAsync(CancellationToken ct) => Task.FromResult(new MonitoringSecuritySample { CollectedAt = DateTimeOffset.UtcNow, FirewallEnabled = true, DefenderEnabled = true });
+        public Task<MonitoringSecuritySample> CaptureSecurityAsync(CancellationToken ct) { Interlocked.Increment(ref _securityCalls); return Task.FromResult(new MonitoringSecuritySample { CollectedAt = DateTimeOffset.UtcNow, FirewallEnabled = true, DefenderEnabled = true }); }
     }
 }

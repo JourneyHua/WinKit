@@ -30,11 +30,12 @@ Check(sockets.Items.Count == 5, "all valid numeric socket rows retained");
 Check(sockets.Items.Count(item => item.LocalPort == 3389) == 3, "shared local port does not collapse remotes");
 Check(sockets.Items[1].RemoteAddress == "198.51.100.1" && sockets.Items[2].RemotePort == 52000, "independent remote endpoints preserved");
 Check(sockets.Items[0].Direction == "Listener" && sockets.Items[0].RemotePort is null, "TCP listen evidence is explicit");
+Check(NetworkConnectionParser.Parse("TCP [::]:3389 [::]:0 正在侦听 12").Items.Single().Direction == "Listener", "unspecified remote endpoint recognizes localized listener state");
 Check(sockets.Items.Skip(1).All(item => item.Direction == "Unknown"), "session/UDP direction never inferred from port numbers");
 Check(sockets.Items[3].RemoteEndpoint == "[2001:db8::2]:443", "IPv6 endpoint retained with display brackets");
 Check(sockets.Items[4].RemotePort is null && sockets.Items[4].State == "Bound", "UDP binding does not invent remote endpoint");
-Check(sockets.Issues.Count == 1, "malformed socket input is visible");
-Check(NetworkConnectionParser.Parse(socketRows, 1).Items.Count == 1 && NetworkConnectionParser.Parse(socketRows, 1).Issues.Count > 0, "socket row limit surfaced");
+Check(sockets.Notes.Count == 1, "malformed socket input is visible as coverage note");
+Check(NetworkConnectionParser.Parse(socketRows, 1).Items.Count == 1 && NetworkConnectionParser.Parse(socketRows, 1).Notes.Count > 0, "socket row limit surfaced");
 Check(NetworkConnectionParser.Parse(new string('x', 4 * 1024 * 1024 + 1)).Items.Count == 0, "socket input size bounded");
 
 const string rcm = "Microsoft-Windows-TerminalServices-RemoteConnectionManager/Operational";
@@ -56,8 +57,8 @@ Check(session.SourceAddress == "192.0.2.4" && session.Fields["SessionID"] == "7"
 Check(LoginEventParser.Parse("Unknown", securityXml).Items.Count == 0, "unknown login channel rejected");
 Check(LoginEventParser.Parse("Security", Event(9999, "")).Items.Count == 0, "unrelated security IDs excluded");
 Check(LoginEventParser.Parse("Security", Event(4624, "", "not-time")).Issues.Count > 0, "malformed login time visible");
-Check(LoginEventParser.Parse("Security", "<!DOCTYPE Event [<!ENTITY x SYSTEM 'file:///never-read'>]><Event>&x;</Event>").Items.Count == 0, "event DTD prohibited");
-Check(LoginEventParser.Parse("Security", securityXml + securityXml, 1).Items.Count == 1 && LoginEventParser.Parse("Security", securityXml + securityXml, 1).Issues.Count > 0, "login count limit visible");
+Check(LoginEventParser.Parse("Security", "<!DOCTYPE Event [<!ENTITY x SYSTEM 'file:///never-read'>]><Event>&x;</Event>").Items.Count == 0, "含 DOCTYPE 的输入被拒绝");
+Check(LoginEventParser.Parse("Security", securityXml + securityXml, 1).Items.Count == 1 && LoginEventParser.Parse("Security", securityXml + securityXml, 1).Notes.Count > 0, "login count limit visible as coverage note");
 Check(LoginEventParser.Parse("Security", new string('x', 4 * 1024 * 1024 + 1)).Issues.Count > 0, "login input size bounded");
 
 const string ini = """
@@ -104,6 +105,22 @@ Check(FrpConfigParser.Parse("x.ini", "[common]\nstart=web\n" + ini).Entries.Coun
 Check(FrpConfigParser.Parse("x.ini", ini + "\n# {{ env }}").Entries.Count == 0, "template is not evaluated or guessed");
 Check(FrpConfigParser.Parse("x.ini", "[a]\ntype=tcp\nlocal_port=3389\nplugin=http_proxy").Entries.Count == 0, "INI plugin does not masquerade as local-port proxy");
 Check(FrpConfigParser.Parse("x.toml", "[[proxies]]\nname='a'\ntype='tcp'\nlocalPort=3389\n[proxies.plugin]\ntype='http_proxy'").Entries.Count == 0, "nested TOML proxy table is conservatively excluded");
+Check(FrpConfigParser.Parse("x.toml", "[[proxies]]\nname='a'\ntype='tcp'\nlocalPort=3389\n[ proxies . plugin ]\ntype='http_proxy'").Entries.Count == 0, "whitespace in a nested proxy header cannot publish partial evidence");
+Check(FrpConfigParser.Parse("x.toml", "[[proxies]]\nname='a'\ntype='tcp'\nlocalPort=3389\n[[visitors]]\nname='visitor'").Entries.Count == 1, "unrelated table commits preceding proxy");
+const string delayedPlugin = "[[proxies]]\nname='a'\ntype='tcp'\nlocalPort=3389\n[log]\nlevel='info'\n[proxies.plugin]\ntype='http_proxy'";
+var delayedPluginResult = FrpConfigParser.Parse("x.toml", delayedPlugin);
+Check(delayedPluginResult.Entries.Count == 0 && delayedPluginResult.Issues.Count > 0, "nested proxy header after an unrelated table still excludes the same proxy with a reason");
+var delayedThenNext = FrpConfigParser.Parse("x.toml", delayedPlugin + "\n[[proxies]]\nname='b'\ntype='udp'\nlocalPort=5353");
+Check(delayedThenNext.Entries.Count == 1 && delayedThenNext.Entries[0].Name == "b", "unsupported earlier proxy does not invalidate the next independent proxy");
+var previousThenPlugin = FrpConfigParser.Parse("x.toml", "[[proxies]]\nname='previous'\ntype='tcp'\nlocalPort=22\n" + delayedPlugin.Replace("[proxies.plugin]", "[ \"proxies\" . plugin ]"));
+Check(previousThenPlugin.Entries.Count == 1 && previousThenPlugin.Entries[0].Name == "previous" && previousThenPlugin.Issues.Count > 0, "quoted nested headers invalidate only the nearest array item after an unrelated table");
+const string inlineToml = "proxies = [{ name='a', type='tcp', localPort=3389, note='comma, # stays quoted' }, {name='b', type='udp', localPort=5353}]";
+Check(FrpConfigParser.Parse("x.toml", inlineToml).Entries.Count == 2, "flat inline proxy arrays accept whitespace and quoted commas");
+foreach (var invalidInline in new[] { inlineToml.Replace("localPort=3389", "localPort='3389'"), inlineToml.Replace("name='a'", "name='a', name='dup'"), inlineToml.Replace("localPort=3389", "localPort=3389, plugin={type='http_proxy'}"), inlineToml + " garbage" })
+{
+    var result = FrpConfigParser.Parse("x.toml", invalidInline);
+    Check(result.Entries.Count == 0 && result.Issues.Count > 0, "ambiguous inline array is rejected with a reason");
+}
 Check(FrpConfigParser.Parse("x.ini", "[a]\ntype=tcp\nlocal_port=0").Entries.Count == 0, "invalid local port rejected");
 Check(FrpConfigParser.Parse("x.ini", "[a]\ntype=tcp\nlocal_port=3389\nenabled=maybe").Entries.Count == 0, "ambiguous enabled value rejected");
 Check(FrpConfigParser.Parse("x.ini", ini, 1).Entries.Count == 1 && FrpConfigParser.Parse("x.ini", ini, 1).Issues.Count > 0, "frpc mapping cap visible");
@@ -169,9 +186,11 @@ var oversized = new ExposureSnapshot
     Tunnels = Enumerable.Range(0, 129).Select(i => new FrpTunnelItem { Name = "cap-" + i }).ToArray()
 }.RetainLastSuccessful(firstGood);
 Check(oversized.Connections.Count == 8192 && oversized.LoginEvents.Count == 10000 && oversized.Tunnels.Count == 128, "retained evidence remains bounded for all sources");
-Check(oversized.Connections.Contains(networkItem) && oversized.LoginEvents.Contains(security) && oversized.Tunnels.Contains(tunnel), "oversized partial input cannot evict established evidence");
-Check(ExposureSources.All.All(s => oversized.StateFor(s).IsStale && oversized.StateFor(s).LastSuccessfulAt == firstGood.CollectedAt), "truncation remains incomplete after rows are bounded");
-Check(oversized.Issues.Count <= 64 && oversized.Issues.Any(i => i.Contains("有界采集上限", StringComparison.Ordinal)), "truncation reason survives bounded issue projection");
+Check(!oversized.Connections.Contains(networkItem) && !oversized.LoginEvents.Contains(security) && !oversized.Tunnels.Contains(tunnel), "fresh bounded rows take precedence over retained evidence");
+Check(ExposureSources.All.All(s => !oversized.StateFor(s).IsStale && oversized.StateFor(s).LastSuccessfulAt == fixtureTime), "truncation alone does not stop fresh-source alerts");
+Check(ExposureSources.All.All(s => oversized.StateFor(s).Notes.Any(i => i.Contains("有界采集上限", StringComparison.Ordinal))), "truncation coverage note survives bounding");
+var expiredEvidence = new ExposureSnapshot { CollectedAt = firstGood.CollectedAt.AddHours(2).AddSeconds(1), Issues = ["fixture failure"] }.RetainLastSuccessful(firstGood);
+Check(expiredEvidence.Connections.Count == 0 && expiredEvidence.LoginEvents.Count == 0 && expiredEvidence.Tunnels.Count == 0 && ExposureSources.All.All(s => expiredEvidence.StateFor(s).IsStale), "failed-source rows expire after two hours while failure remains visible");
 var starts = 0;
 using (var cancelled = new CancellationTokenSource())
 {

@@ -7,6 +7,22 @@ namespace WinKit.Services;
 public enum RemediationKind { TemporaryIpBlock, StopService, RestartService, DisableFrpTunnel }
 public enum RemediationState { Ready, RequiresAdministrator, Unsupported, Conflict, ProtectedTarget, Failed, Applied, RecoveryRequired, Recovered }
 
+public static class RemediationDisplay
+{
+    public static string ToDisplayText(this RemediationKind kind) => kind switch
+    {
+        RemediationKind.TemporaryIpBlock => "临时封禁来源 IP", RemediationKind.StopService => "停止服务",
+        RemediationKind.RestartService => "重启服务", RemediationKind.DisableFrpTunnel => "停用 frp 隧道", _ => "未知处置"
+    };
+    public static string ToDisplayText(this RemediationState state) => state switch
+    {
+        RemediationState.Ready => "可执行", RemediationState.RequiresAdministrator => "需要管理员权限",
+        RemediationState.Unsupported => "暂不支持", RemediationState.Conflict => "证据冲突", RemediationState.ProtectedTarget => "受保护目标",
+        RemediationState.Failed => "执行失败", RemediationState.Applied => "已执行", RemediationState.RecoveryRequired => "需要核实恢复",
+        RemediationState.Recovered => "已恢复", _ => "未知状态"
+    };
+}
+
 public sealed class RemediationPlan
 {
     public string Id { get; init; } = Guid.NewGuid().ToString("N");
@@ -19,9 +35,8 @@ public sealed class RemediationPlan
     public DateTimeOffset CreatedAt { get; init; } = DateTimeOffset.UtcNow;
     public bool IsRecovery { get; init; }
     public string? RecoveryRecordId { get; init; }
-    public bool RequiresAdministrator => true;
     public bool CanExecute => State == RemediationState.Ready;
-    public string PreviewText => string.Join(Environment.NewLine, new[] { Title, $"状态：{State}", $"目标：{Target}", Impact, "证据：" }.Concat(Evidence));
+    public string PreviewText => string.Join(Environment.NewLine, new[] { Title, $"状态：{State.ToDisplayText()}", $"目标：{Target}", Impact, "证据：" }.Concat(Evidence));
 }
 
 public sealed class RemediationResult
@@ -36,7 +51,7 @@ public sealed record RemediationRecoveryRead(IReadOnlyList<RemediationRecoveryRe
 {
     public string Summary => $"已读取 {Records.Count} 条有效恢复记录"
         + (UnreadableRecords > 0 ? $"；{UnreadableRecords} 条记录无法读取或验证，原文件已保留，请核实当前系统状态" : "")
-        + (HasMoreRecords ? "；已达到512条读取上限，另有记录未读取" : "");
+        + (HasMoreRecords ? "；仅显示最新512条有效记录，其余记录仍保留" : "");
 }
 
 /// <summary>Contains recovery metadata only. Config bytes and credentials are never serialized here.</summary>
@@ -47,6 +62,7 @@ public sealed class RemediationRecoveryRecord
     public RemediationState State { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset? ExpiresAt { get; set; }
+    public DateTimeOffset? CompletedAt { get; set; }
     public string Target { get; set; } = "";
     public string Summary { get; set; } = "";
     public IReadOnlyList<string> Evidence { get; set; } = [];
@@ -64,7 +80,7 @@ public sealed class RemediationRecoveryRecord
     public string FrpcHash { get; set; } = "";
     public int FrpAdminPort { get; set; }
     public IReadOnlyDictionary<string, string> OtherTunnelStates { get; set; } = new Dictionary<string, string>();
-    public string StatusText => $"{CreatedAt.ToLocalTime():MM-dd HH:mm} · {Kind} · {State} · {Target}";
+    public string StatusText => $"{CreatedAt.ToLocalTime():MM-dd HH:mm} · {Kind.ToDisplayText()} · {State.ToDisplayText()} · {Target}";
     public bool CanRecover => State is RemediationState.Applied or RemediationState.RecoveryRequired or RemediationState.Failed;
 }
 
