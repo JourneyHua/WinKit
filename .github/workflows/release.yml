@@ -36,7 +36,7 @@ jobs:
       REQUESTED_RELEASE_TAG: ${{ inputs.release_tag }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ inputs.release_tag || github.ref }}
           fetch-depth: 0
@@ -61,7 +61,7 @@ jobs:
           Write-Host "Product source: $tagCommit; validation tools: $env:VALIDATION_COMMIT"
 
       - name: Setup .NET 10
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6.1.0
         with:
           dotnet-version: '10.0.x'
 
@@ -381,8 +381,8 @@ jobs:
           Write-Host "界面自检通过：$okCount 个模块 OK，关键模块数据齐备"
 
       - name: Upload smoke output
-        if: always()
-        uses: actions/upload-artifact@v4
+        if: always() && hashFiles('smoke-out/smoke.log', 'ci/text-smoke/fixture.json', 'smoke.stdout.txt', 'smoke.stderr.txt') != ''
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: smoke-log
           path: |
@@ -414,7 +414,7 @@ jobs:
           [System.IO.File]::WriteAllText($metadataPath, ($metadata | ConvertTo-Json), [System.Text.UTF8Encoding]::new($false))
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: WinKit-${{ env.PACKAGE_REF }}
           path: |
@@ -429,8 +429,8 @@ jobs:
         run: ./build-variants.ps1 -SkipMotionSmoke
 
       - name: Upload ordinary startup evidence
-        if: always()
-        uses: actions/upload-artifact@v4
+        if: always() && hashFiles('startup-out/*.json', 'dist/variants/*-startup.json') != ''
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: ordinary-startup
           path: |
@@ -440,7 +440,7 @@ jobs:
 
       - name: Create GitHub Release
         if: env.RELEASE_TAG != ''
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3.0.5
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           generate_release_notes: true
@@ -479,10 +479,10 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
 
       - name: Setup .NET 10
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6.1.0
         with:
           dotnet-version: '10.0.x'
 
@@ -503,8 +503,8 @@ jobs:
           if (-not $?) { throw "Public-update end-to-end acceptance failed" }
 
       - name: Upload public-update acceptance evidence
-        if: always()
-        uses: actions/upload-artifact@v4
+        if: always() && steps.public_update.outputs.artifact_directory != ''
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: public-update-evidence
           path: |

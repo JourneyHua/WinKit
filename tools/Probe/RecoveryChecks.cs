@@ -38,6 +38,10 @@ internal static class RecoveryChecks
         try
         {
             Directory.CreateDirectory(root);
+            Console.WriteLine($"RECOVERY ENV OS={Environment.OSVersion}; runtime={Environment.Version}; " +
+                $"elevated={new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator)}");
+            Console.WriteLine("RECOVERY PARENT " + new RawSecurityDescriptor(new DirectoryInfo(root)
+                .GetAccessControl(AccessSections).GetSecurityDescriptorBinaryForm(), 0).GetSddlForm(AccessSections));
             var target = Path.Combine(root, "restore.txt");
             File.WriteAllText(target, "original");
             var snapshot = Snapshot(target, "complete restored data");
@@ -68,6 +72,33 @@ internal static class RecoveryChecks
             SnapshotEngine.RestoreFile(Snapshot(protectedTarget, "protected restored"));
             Check("protected ACL replacement restores content", File.ReadAllText(protectedTarget) == "protected restored");
             CheckAccess("replacement preserves protected DACL, explicit ACE, owner and group", protectedAcl, ReadAccess(protectedTarget));
+
+            var legacyParent = Path.Combine(root, "legacy-parent");
+            Directory.CreateDirectory(legacyParent);
+            var parentDescriptor = new RawSecurityDescriptor(new DirectoryInfo(legacyParent)
+                .GetAccessControl(AccessSections).GetSecurityDescriptorBinaryForm(), 0);
+            parentDescriptor.SetFlags(parentDescriptor.ControlFlags & ~ControlFlags.DiscretionaryAclAutoInherited);
+            var parentBytes = new byte[parentDescriptor.BinaryLength];
+            parentDescriptor.GetBinaryForm(parentBytes, 0);
+            if (!SetFileSecurity(legacyParent, 4, parentBytes)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            Console.WriteLine("LEGACY PARENT " + new RawSecurityDescriptor(new DirectoryInfo(legacyParent)
+                .GetAccessControl(AccessSections).GetSecurityDescriptorBinaryForm(), 0).GetSddlForm(AccessSections));
+            var legacyTarget = Path.Combine(legacyParent, "legacy-acl.txt");
+            File.WriteAllText(legacyTarget, "legacy original");
+            var legacyDescriptor = ReadAccess(legacyTarget);
+            legacyDescriptor.SetFlags(legacyDescriptor.ControlFlags & ~ControlFlags.DiscretionaryAclAutoInherited);
+            var legacyBytes = new byte[legacyDescriptor.BinaryLength];
+            legacyDescriptor.GetBinaryForm(legacyBytes, 0);
+            if (!SetFileSecurity(legacyTarget, 4, legacyBytes)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            var legacyAcl = ReadAccess(legacyTarget);
+            Console.WriteLine("LEGACY FIXTURE " + legacyAcl.GetSddlForm(AccessSections));
+            Check("legacy ACL fixture has inherited ACEs without AutoInherited",
+                !legacyAcl.ControlFlags.HasFlag(ControlFlags.DiscretionaryAclAutoInherited) &&
+                legacyAcl.DiscretionaryAcl!.Cast<GenericAce>().Any(ace => ace.IsInherited));
+            SnapshotEngine.RestoreFile(Snapshot(legacyTarget, "legacy restored"));
+            CheckAccess("replacement preserves legacy inherited ACL", legacyAcl, ReadAccess(legacyTarget));
+
+            ProbeReplacementVariants(root);
 
             var descriptor = new RawSecurityDescriptor("O:SYG:BAD:AI(A;;FR;;;SY)(A;;FW;;;BA)");
             var inheritedMetadata = new RawSecurityDescriptor(descriptor.GetSddlForm(AccessSections));
@@ -131,6 +162,48 @@ internal static class RecoveryChecks
         return failed == 0 ? 0 : 1;
     }
 
+    private static void ProbeReplacementVariants(string root)
+    {
+        foreach (var variant in new[] { "inherited-stage", "legacy-stage", "protected-stage", "ai-stage" })
+        {
+            var dir = Path.Combine(root, variant);
+            Directory.CreateDirectory(dir);
+            var target = Path.Combine(dir, "target.txt");
+            var stage = Path.Combine(dir, "stage.txt");
+            File.WriteAllText(target, "before");
+            File.WriteAllText(stage, "after");
+            var original = ReadAccess(target);
+            original.SetFlags(original.ControlFlags & ~ControlFlags.DiscretionaryAclAutoInherited);
+            void Assign(string path, RawSecurityDescriptor descriptor)
+            {
+                var bytes = new byte[descriptor.BinaryLength];
+                descriptor.GetBinaryForm(bytes, 0);
+                if (!SetFileSecurity(path, 4, bytes)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+            Assign(target, original);
+            if (variant != "inherited-stage")
+            {
+                var stageSecurity = ReadAccess(stage);
+                stageSecurity.SetFlags(stageSecurity.ControlFlags & ~ControlFlags.DiscretionaryAclAutoInherited);
+                if (variant == "protected-stage")
+                    stageSecurity.SetFlags(stageSecurity.ControlFlags | ControlFlags.DiscretionaryAclProtected);
+                if (variant == "ai-stage")
+                {
+                    stageSecurity.SetFlags(stageSecurity.ControlFlags | ControlFlags.DiscretionaryAclAutoInherited);
+                    var security = new FileSecurity();
+                    var bytes = new byte[stageSecurity.BinaryLength];
+                    stageSecurity.GetBinaryForm(bytes, 0);
+                    security.SetSecurityDescriptorBinaryForm(bytes, AccessControlSections.Access);
+                    new FileInfo(stage).SetAccessControl(security);
+                }
+                else Assign(stage, stageSecurity);
+            }
+            Console.WriteLine($"VARIANT {variant} staging: {ReadAccess(stage).GetSddlForm(AccessSections)}");
+            File.Replace(stage, target, null, ignoreMetadataErrors: false);
+            PrintAccessDifference(variant, original, ReadAccess(target));
+        }
+    }
+
     private const AccessControlSections AccessSections =
         AccessControlSections.Access | AccessControlSections.Owner | AccessControlSections.Group;
 
@@ -176,6 +249,10 @@ internal static class RecoveryChecks
             Console.WriteLine($"  ACE[{i}]: {AceBytes(before.DiscretionaryAcl)} -> {AceBytes(after.DiscretionaryAcl)}");
         }
     }
+
+    [DllImport("advapi32.dll", EntryPoint = "SetFileSecurityW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetFileSecurity(string path, uint information, byte[] descriptor);
 
     [DllImport("kernel32.dll", EntryPoint = "CreateHardLinkW", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool CreateHardLink(string link, string existing, IntPtr security);
