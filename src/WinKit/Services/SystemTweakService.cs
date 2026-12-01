@@ -433,7 +433,7 @@ public sealed class SystemTweakService
             .ToList();
     }
 
-    public Task<(bool Success, string Message)> RunNetworkRepairCommandAsync(string title, string fileName, string args)
+    public Task<(bool Success, string Message)> RunNetworkRepairCommandAsync(string fileName, string args)
         => new NetworkDiagnosticService().RunCommandAsync(fileName, args);
 
     public List<AdminPanelShortcut> GetAdminShortcuts() =>

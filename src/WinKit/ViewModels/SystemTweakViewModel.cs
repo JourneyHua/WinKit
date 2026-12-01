@@ -349,7 +349,7 @@ public sealed class SystemTweakViewModel : ObservableObject, IModule
         try
         {
             _status($"正在执行：{title}…（最多 30 秒）");
-            var (ok, msg) = await RunGlobalWriteAsync(() => _service.RunNetworkRepairCommandAsync(title, fileName, args));
+            var (ok, msg) = await RunGlobalWriteAsync(() => _service.RunNetworkRepairCommandAsync(fileName, args));
             _status(msg);
             if (!ok) SetError(msg);
         }
