@@ -18,9 +18,15 @@ dotnet tools/UpdateProbe/bin/Release/net10.0/WinKit.UpdateProbe.dll --preference
 ## 完整下载合同回归
 
 ```powershell
-dotnet tools/UpdateProbe/bin/Release/net10.0/WinKit.UpdateProbe.dll --fixture <已发布的自包含WinKit.exe>
+dotnet tools/UpdateProbe/bin/Release/net10.0/WinKit.UpdateProbe.dll --fixture <已发布的框架依赖单文件WinKit.exe>
 ```
 
-可追加 `--framework-dependent-fixture <框架依赖WinKit.exe>` 验证这类产物不能作为下载或缓存中的自动更新候选。EXE 夹具只读；所有模拟下载和偏好均使用唯一临时目录。完整合同还覆盖只保留一个较新待安装包、清理已安装包/较旧包及超过一小时的 GUID 临时文件、占用文件和未知名称保留、检查与下载阶段各自的超时反馈、证书吊销连接失败说明，以及同一响应复用读取取消令牌。仅有归档、压缩变体、框架依赖变体或其它架构 EXE 时，不会替代正式的 x64 自包含更新资产。
+可追加 `--non-bundle-fixture <普通多文件输出中的WinKit.exe>` 验证普通 apphost 不能作为下载或缓存中的单文件候选。主夹具必须是正式合同的 framework-dependent、net10.0、win-x64、未压缩单文件：内嵌 WinKit.dll、deps、runtimeconfig；仅依赖 Microsoft.NETCore.App 与 Microsoft.WindowsDesktop.App 10.0.0（允许 LatestPatch）；不内嵌运行时或其它 EXE。夹具只读；所有模拟下载和偏好均使用唯一临时目录。
+
+完整回归覆盖官方资产/元数据、URL、大小、SHA256、PE 架构、产品/文件/程序集版本、bundle 标记/边界/条目、错误 TFM/运行时/桌面框架/RID、压缩或额外 EXE 拒绝，以及成功下载和缓存复用。还覆盖只保留一个较新待安装包、过期文件清理、未知名称保留、取消/中断、分阶段超时和证书吊销失败说明。仅有归档、压缩变体、旧自包含包或其它架构 EXE 时，不会替代正式的 x64 更新资产。
+
+元数据继续为 schemaVersion=1：`version`、`rid=win-x64`、`fileName=WinKit-v<version>-win-x64.exe`、`size`、`sha256`；伴随文件为 `WinKit-v<version>-win-x64.update.json`。不新增运行时下载地址或自动安装机制。此下载探针不把运行时检查当作包内容校验；安装时的缺失/移除运行时拒绝与原文件保留由相邻 UpdateInstallerProbe 覆盖。
+
+旧版更新器只接受自包含包，不能通过修改新发布包修补旧检查器；迁移需一次手动下载新单文件，必要时手动安装 x64 .NET 10 Desktop Runtime。后续由新更新器继续应用内更新。
 
 标准 `dotnet` 宿主与工作区 apphost 的对照结果须分开记录；仅凭入口对照不能认定子进程令牌差异或 MIC 根因。若测试进程需要专用临时目录，仅设置该次进程的 `TEMP`/`TMP` 并记录实际命令；这类隔离通过不代表默认用户临时目录或默认 apphost 环境通过。不要修改用户持久环境、ACL 或安全策略。

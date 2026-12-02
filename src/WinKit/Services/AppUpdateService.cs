@@ -571,7 +571,7 @@ public sealed class AppUpdateService : IDisposable
                 || headers.CoffHeader.Machine != Machine.Amd64
                 || (headers.CoffHeader.Characteristics & Characteristics.ExecutableImage) == 0
                 || (headers.CoffHeader.Characteristics & Characteristics.Dll) != 0) return false;
-            if (!await VerifySelfContainedBundleAsync(stream, headers, release.Version, token).ConfigureAwait(false)) return false;
+            if (!await VerifyFrameworkDependentBundleAsync(stream, headers, release.Version, token).ConfigureAwait(false)) return false;
             // 保持禁止写入/删除的读句柄，避免哈希后再读取版本资源时被其它进程替换。
             var info = FileVersionInfo.GetVersionInfo(filePath);
             var version = release.Version;
@@ -594,7 +594,7 @@ public sealed class AppUpdateService : IDisposable
     }
 
     // .NET 6+ 的 bundle v6 格式；当前发行约定不启用压缩。只读解析，不加载或执行其中程序集。
-    private static async Task<bool> VerifySelfContainedBundleAsync(FileStream stream, PEHeaders headers, Version expectedVersion,
+    private static async Task<bool> VerifyFrameworkDependentBundleAsync(FileStream stream, PEHeaders headers, Version expectedVersion,
         CancellationToken token)
     {
         long hostLength = headers.PEHeader!.SizeOfHeaders;
@@ -621,7 +621,7 @@ public sealed class AppUpdateService : IDisposable
         using var reader = new BinaryReader(manifestStream, new UTF8Encoding(false, true));
         if (reader.ReadUInt32() != 6 || reader.ReadUInt32() != 0) return false;
         var count = reader.ReadInt32();
-        if (count is < 9 or > 4096) return false;
+        if (count is < 3 or > 4096) return false;
         var bundleId = ReadBundleString(reader, 128);
         if (bundleId.Length != 12 || bundleId.Any(character => !char.IsAsciiLetterOrDigit(character) && character is not '-' and not '_'))
             return false;
@@ -654,12 +654,18 @@ public sealed class AppUpdateService : IDisposable
             || !TryBundleEntry(entries, "WinKit.runtimeconfig.json", 4, out var config)
             || deps.Offset != depsOffset || deps.Size != depsSize || config.Offset != configOffset || config.Size != configSize)
             return false;
-        // singlefilehost 可静态链接 CLR/JIT，不能强制清单含 coreclr/clrjit/hostfxr/hostpolicy。
-        // 自包含证据由下方 includedFrameworks、CoreLib 和 WPF 程序集共同提供。
-        foreach (var native in entries.Values.Where(entry => entry.Type == 2))
-            if (!await IsBundledNativeX64Async(stream, native, token).ConfigureAwait(false)) return false;
-        foreach (var name in new[] { "System.Private.CoreLib.dll", "PresentationFramework.dll", "PresentationCore.dll", "WindowsBase.dll" })
-            if (!TryBundleEntry(entries, name, 1, out _)) return false;
+        // The sole release is framework-dependent: never accept a bundled runtime or a second executable.
+        var runtimeFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "System.Private.CoreLib.dll", "PresentationFramework.dll", "PresentationCore.dll", "WindowsBase.dll",
+            "coreclr.dll", "clrjit.dll", "hostfxr.dll", "hostpolicy.dll", "PresentationNative_cor3.dll", "wpfgfx_cor3.dll"
+        };
+        foreach (var pair in entries)
+        {
+            if (pair.Key.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                || runtimeFiles.Contains(pair.Key.Split('/')[^1])) return false;
+            if (pair.Value.Type == 2 && !await IsBundledNativeX64Async(stream, pair.Value, token).ConfigureAwait(false)) return false;
+        }
         var appBytes = await ReadBundleEntryAsync(stream, application, 64 * 1024 * 1024, token).ConfigureAwait(false);
         using (var appStream = new MemoryStream(appBytes, false))
         using (var appReader = new PEReader(appStream))
@@ -677,18 +683,22 @@ public sealed class AppUpdateService : IDisposable
             RequireObject(root);
             if (!root.TryGetProperty("runtimeOptions", out var options)) return false;
             RequireObject(options);
-            if (options.TryGetProperty("framework", out _) || options.TryGetProperty("frameworks", out _)
-                || !options.TryGetProperty("includedFrameworks", out var frameworks) || frameworks.ValueKind != JsonValueKind.Array)
-                return false;
+            if (RequiredString(options, "tfm") != "net10.0" || options.TryGetProperty("framework", out _)
+                || options.TryGetProperty("includedFrameworks", out _)
+                || !options.TryGetProperty("frameworks", out var frameworks) || frameworks.ValueKind != JsonValueKind.Array
+                || options.TryGetProperty("applyPatches", out _) || options.TryGetProperty("rollForwardOnNoCandidateFx", out _)) return false;
+            if (options.TryGetProperty("rollForward", out var rollForward)
+                && (rollForward.ValueKind != JsonValueKind.String || rollForward.GetString() != "LatestPatch")) return false;
             var frameworkNames = new HashSet<string>(StringComparer.Ordinal);
             foreach (var framework in frameworks.EnumerateArray())
             {
                 RequireObject(framework);
                 var name = RequiredString(framework, "name");
-                if (!frameworkNames.Add(name) || !Version.TryParse(RequiredString(framework, "version"), out var version)
-                    || version.Major < 6 || version.Build < 0) return false;
+                if (!frameworkNames.Add(name) || RequiredString(framework, "version") != "10.0.0"
+                    || framework.EnumerateObject().Any(property => property.Name is not ("name" or "version"))) return false;
             }
-            if (!frameworkNames.Contains("Microsoft.NETCore.App") || !frameworkNames.Contains("Microsoft.WindowsDesktop.App")) return false;
+            if (frameworkNames.Count != 2 || !frameworkNames.Contains("Microsoft.NETCore.App")
+                || !frameworkNames.Contains("Microsoft.WindowsDesktop.App")) return false;
         }
         using (var depsJson = ParseJson(await ReadBundleEntryAsync(stream, deps, MaximumReleaseJsonBytes, token).ConfigureAwait(false), 32))
         {
@@ -697,11 +707,12 @@ public sealed class AppUpdateService : IDisposable
             if (!root.TryGetProperty("runtimeTarget", out var target)) return false;
             RequireObject(target);
             var targetName = RequiredString(target, "name");
-            if (!targetName.EndsWith("/win-x64", StringComparison.Ordinal)
+            if (targetName != ".NETCoreApp,Version=v10.0/win-x64"
                 || !root.TryGetProperty("targets", out var targets)) return false;
             RequireObject(targets);
             if (!targets.TryGetProperty(targetName, out var selected)) return false;
             RequireObject(selected);
+            if (selected.EnumerateObject().Any(property => property.Name.StartsWith("runtimepack.", StringComparison.OrdinalIgnoreCase))) return false;
             var appName = FormattableString.Invariant($"WinKit/{expectedVersion.Major}.{expectedVersion.Minor}.{expectedVersion.Build}");
             if (!selected.TryGetProperty(appName, out var app)) return false;
             RequireObject(app);

@@ -120,7 +120,73 @@ internal sealed record Fixture(byte[] Bytes, Version Version, Version CurrentVer
         else if (mode == "bundle-offset-zero") BinaryPrimitives.WriteInt64LittleEndian(copy.AsSpan(position - 8, 8), 0);
         else if (mode == "bundle-offset-outside") BinaryPrimitives.WriteInt64LittleEndian(copy.AsSpan(position - 8, 8), long.MaxValue);
         else if (mode == "bundle-truncated-manifest") return copy[..checked((int)header + 8)];
-        else throw new ArgumentOutOfRangeException(nameof(mode));
+        else
+        {
+            using var stream = new MemoryStream(copy, writable: true);
+            using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
+            stream.Position = header + 8;
+            var count = reader.ReadInt32();
+            _ = reader.ReadString();
+            stream.Position += 40; // deps/config offset+size, then flags
+            var entries = new List<(long Offset, long Size, long Compression, long NameOffset, string Name)>();
+            for (var index = 0; index < count; index++)
+            {
+                var offset = reader.ReadInt64();
+                var size = reader.ReadInt64();
+                var compression = stream.Position;
+                _ = reader.ReadInt64(); _ = reader.ReadByte();
+                var name = reader.ReadString();
+                entries.Add((offset, size, compression, stream.Position - Encoding.UTF8.GetByteCount(name), name));
+            }
+            var config = entries.Single(entry => entry.Name == "WinKit.runtimeconfig.json");
+            void ReplaceIn(long offset, long size, string oldText, string newText)
+            {
+                var oldBytes = Encoding.UTF8.GetBytes(oldText);
+                var newBytes = Encoding.UTF8.GetBytes(newText);
+                Assert.Equal(oldBytes.Length, newBytes.Length, "A fixture mutation must retain bundle offsets");
+                var start = copy.AsSpan(checked((int)offset), checked((int)size)).IndexOf(oldBytes);
+                Assert.True(start >= 0, "Expected fixture contract text " + oldText);
+                newBytes.CopyTo(copy, checked((int)offset) + start);
+            }
+            switch (mode)
+            {
+                case "bundle-wrong-tfm": ReplaceIn(config.Offset, config.Size, "net10.0", "net11.0"); break;
+                case "bundle-wrong-runtime": ReplaceIn(config.Offset, config.Size, "10.0.0", "11.0.0"); break;
+                case "bundle-wrong-desktop": ReplaceIn(config.Offset, config.Size, "Microsoft.WindowsDesktop.App", "Microsoft.WindowsMissing.App"); break;
+                case "bundle-wrong-rid":
+                    var deps = entries.Single(entry => entry.Name == "WinKit.deps.json");
+                    ReplaceIn(deps.Offset, deps.Size, "win-x64", "win-x86"); break;
+                case "bundle-included-frameworks":
+                    var json = JsonNode.Parse(copy.AsSpan(checked((int)config.Offset), checked((int)config.Size)))!.AsObject();
+                    var options = json["runtimeOptions"]!.AsObject();
+                    var included = options["frameworks"]!.DeepClone();
+                    options.Remove("frameworks"); options["includedFrameworks"] = included;
+                    var compact = Encoding.UTF8.GetBytes(json.ToJsonString());
+                    Assert.True(compact.LongLength <= config.Size, "Compact runtimeconfig fits its original bundle allocation.");
+                    copy.AsSpan(checked((int)config.Offset), checked((int)config.Size)).Fill((byte)' ');
+                    compact.CopyTo(copy, checked((int)config.Offset)); break;
+                case "bundle-compressed":
+                    BinaryPrimitives.WriteInt64LittleEndian(copy.AsSpan(checked((int)config.Compression), 8), 1); break;
+                case "bundle-extra-exe":
+                case "bundle-runtime-included":
+                    // Add an independent, non-overlapping entry while retaining the valid app/config/deps.
+                    // All metadata digests/sizes are recomputed by Feed, so only the bundle contract can refuse it.
+                    using (var expanded = new MemoryStream())
+                    {
+                        expanded.Write(copy.AsSpan(0, checked((int)stream.Position)));
+                        using (var writer = new BinaryWriter(expanded, Encoding.UTF8, leaveOpen: true))
+                        {
+                            writer.Write(header); writer.Write(0L); writer.Write(0L); writer.Write((byte)0);
+                            writer.Write(mode == "bundle-extra-exe" ? "another-tool.exe" : "coreclr.dll");
+                        }
+                        expanded.Write(copy.AsSpan(checked((int)stream.Position)));
+                        var result = expanded.ToArray();
+                        BinaryPrimitives.WriteInt32LittleEndian(result.AsSpan(checked((int)header + 8), 4), count + 1);
+                        return result;
+                    }
+                default: throw new ArgumentOutOfRangeException(nameof(mode));
+            }
+        }
         return copy;
     }
 

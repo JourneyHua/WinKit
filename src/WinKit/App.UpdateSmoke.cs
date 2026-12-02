@@ -13,7 +13,7 @@ namespace WinKit;
 
 public partial class App
 {
-    private static void RunUpdateUiChecks(string outputDir, StringBuilder log, bool expectFrameworkDependentRejection = false)
+    private static void RunUpdateUiChecks(string outputDir, StringBuilder log)
     {
         static void Require(bool condition, string message)
         {
@@ -21,7 +21,7 @@ public partial class App
         }
         var fixture = Environment.GetEnvironmentVariable("WINKIT_UPDATE_SMOKE_FIXTURE");
         if (string.IsNullOrWhiteSpace(fixture)) fixture = Path.Combine(AppContext.BaseDirectory, "WinKit.exe");
-        if (!File.Exists(fixture)) throw new IOException("无法定位自包含单 EXE 更新测试夹具");
+        if (!File.Exists(fixture)) throw new IOException("无法定位不带运行时的单 EXE 更新测试夹具");
         var info = FileVersionInfo.GetVersionInfo(fixture);
         var candidate = new Version(info.FileMajorPart, info.FileMinorPart, info.FileBuildPart);
         var previous = candidate.Build > 0 ? new Version(candidate.Major, candidate.Minor, candidate.Build - 1)
@@ -91,28 +91,6 @@ public partial class App
             Require(model.HasError && model.CanDownload && !model.IsReady, "失败下载不能重试");
             Invoke(model.DownloadCommand);
             Finish();
-            if (expectFrameworkDependentRejection)
-            {
-                Require(model.HasError && model.CanDownload && !model.IsReady
-                    && model.ErrorText.Contains("独立 EXE 未通过完整性或兼容性校验", StringComparison.Ordinal)
-                    && model.ErrorText.Contains("下载未通过 SHA256、大小、自包含单文件、x64 EXE 或版本校验", StringComparison.Ordinal),
-                    "框架依赖夹具未被生产更新校验拒绝");
-                Require(handler.DownloadCount == 3 && !Directory.EnumerateFiles(
-                    Path.Combine(outputDir, "update-ui", "Downloads"), "*", SearchOption.AllDirectories).Any(),
-                    "拒绝后遗留就绪文件或临时内容");
-                Require(!model.ShowRestartAction && !model.RestartCommand.CanExecute(null)
-                    && FindVisibleButton(window, b => b.Command == model.RestartCommand) is null,
-                    "未通过校验仍提供重启操作");
-                model.RestartCommand.Execute(null);
-                Finish();
-                Require(prepareCount == 0 && !closeRequested && !model.IsRestartCommitted && window.IsVisible && draft,
-                    "拒绝夹具后调用助手、关闭窗口或丢弃草稿");
-                Capture(window, outputDir, "update-framework-dependent-rejected", log);
-                Invoke(model.DismissCommand);
-                Require(!model.IsVisible, "拒绝提示无法关闭");
-                log.AppendLine("  ux-update: fixture=framework-dependent manual=retry notes=shown download=cancel/retry/rejected cache=empty restart=blocked drafts=preserved result=OK");
-                return;
-            }
             Require(model.IsReady && !model.HasError && model.DownloadPercent == 100 && model.ShowDraftWarning, "完整下载未就绪或缺草稿丢弃提示");
             Capture(window, outputDir, "update-ready-with-draft", log);
             Require(!model.RestartCommand.CanExecute(null)
@@ -143,7 +121,7 @@ public partial class App
             Require(!model.ShowDraftWarning, "草稿提示未同步");
             Invoke(model.DismissCommand);
             Require(!model.IsVisible, "更新卡无法关闭");
-            log.AppendLine("  ux-update: fixture=self-contained manual=retry notes=shown download=cancel/retry/verified busy=guarded restart=ready-first drafts=warned result=OK");
+            log.AppendLine("  ux-update: fixture=framework-dependent manual=retry notes=shown download=cancel/retry/verified busy=guarded restart=ready-first drafts=warned result=OK");
         }
         finally { window.Close(); }
     }

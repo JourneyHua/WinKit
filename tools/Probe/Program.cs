@@ -1092,8 +1092,11 @@ internal static class Program
         {
             Directory.CreateDirectory(left);
             Directory.CreateDirectory(right);
-            var directoryLock = new FileLockService().FindLockers(root);
-            Check("文件占用拒绝文件夹且不进入系统查询", directoryLock.Lockers.Count == 0 && directoryLock.Error?.Contains("仅支持") == true);
+            var directoryScope = new FileLockService().InspectTarget(root);
+            Check("文件占用接受文件夹并预览明确后代范围", directoryScope.IsComplete && directoryScope.IsDirectory
+                && directoryScope.DirectoryCount == 3 && directoryScope.FileCount == 0
+                && directoryScope.Entries.Any(entry => entry.Path == left)
+                && directoryScope.Entries.Any(entry => entry.Path == right));
             var lf = Path.Combine(left, "same.txt");
             var rf = Path.Combine(right, "same.txt");
             var payload = Enumerable.Range(0, 128 * 1024 + 7).Select(i => (byte)(i % 251)).ToArray();

@@ -21,11 +21,11 @@ public sealed class EnvironmentManagerViewModel : ObservableObject, IModule, IMo
     private CancellationTokenSource? _operation;
     private ToolInventory? _inventory;
     private ToolManagementPlan? _plan;
-    private bool _initialized, _disposed, _isWorking;
+    private bool _initialized, _disposed, _isWorking, _publishingTarget;
     private EnvironmentTarget? _selectedTarget;
     private DetectedTool? _selectedTool;
     private AgentConfigItem? _selectedConfig;
-    private string _searchText = "", _summaryText = "初次进入仅本机路径初检。远程/容器检测和网络版本查询均需主动点击。", _errorText = "", _planText = "选择产品并预览计划后，才能确认执行。", _versionsText = "";
+    private string _searchText = "", _summaryText = "先显示本机发现结果，再自动补全版本与来源。远程/容器连接和可用版本查询需主动点击。", _errorText = "", _planText = "选择产品并预览计划后，才能确认执行。", _versionsText = "";
     private string _requestedVersion = "", _registeredName = "", _registeredAddress = "", _registeredInstance = "", _registeredContext = "", _registeredPath = "";
     private EnvironmentTargetKind _registeredKind = EnvironmentTargetKind.Ssh;
     private EnvironmentChannel _registeredChannel = EnvironmentChannel.Ssh;
@@ -73,7 +73,7 @@ public sealed class EnvironmentManagerViewModel : ObservableObject, IModule, IMo
     public IReadOnlyList<KeyValuePair<EnvironmentChannel, string>> RegistrationChannelChoices => EnvironmentDisplay.Choices(RegistrationChannels);
     public IReadOnlyList<KeyValuePair<EnvironmentPlatform, string>> PlatformChoices => EnvironmentDisplay.Choices(Platforms);
     public IReadOnlyList<KeyValuePair<ToolScope, string>> ScopeChoices => EnvironmentDisplay.Choices(Scopes);
-    public EnvironmentTarget? SelectedTarget { get => _selectedTarget; set { if (Set(ref _selectedTarget, value)) { InvalidateInventory(); Configs.Clear(); SelectedConfig = null; OnPropertyChanged(nameof(TargetMessage)); Notify(); } } }
+    public EnvironmentTarget? SelectedTarget { get => _selectedTarget; set { if (_publishingTarget) return; if (Set(ref _selectedTarget, value)) { _operation?.Cancel(); InvalidateInventory(); Configs.Clear(); SelectedConfig = null; OnPropertyChanged(nameof(TargetMessage)); Notify(); } } }
     public DetectedTool? SelectedTool { get => _selectedTool; set { if (Set(ref _selectedTool, value)) { ClearPlan(); VersionsText = ""; Notify(); } } }
     public AgentConfigItem? SelectedConfig { get => _selectedConfig; set { if (Set(ref _selectedConfig, value)) Notify(); } }
     public string SearchText { get => _searchText; set { if (Set(ref _searchText, value)) ToolView.Refresh(); } }
@@ -143,15 +143,67 @@ public sealed class EnvironmentManagerViewModel : ObservableObject, IModule, IMo
     }
     private async Task CollectAsync(EnvironmentTarget target, bool deep, CancellationToken ct, bool preserveOnUnknown = false)
     {
-        ClearPlan(); var inventory = await _tools.DetectAsync(target, ct, deep); ct.ThrowIfCancellationRequested();
+        ClearPlan(); var inventory = await _tools.DetectAsync(target, ct); ct.ThrowIfCancellationRequested();
         if (SelectedTarget?.Id != target.Id) return;
         if (preserveOnUnknown && (inventory.Target.State != EnvironmentState.Ready || inventory.Tools.All(tool => tool.Presence == ToolPresence.Unknown)))
             throw new InvalidOperationException(inventory.Message);
-        var index = Targets.IndexOf(SelectedTarget); if (index >= 0) Targets[index] = inventory.Target;
-        _selectedTarget = inventory.Target; OnPropertyChanged(nameof(SelectedTarget)); OnPropertyChanged(nameof(TargetMessage));
+        // Collection replacement raises two-way ComboBox selection changes; these are not a user target switch.
+        _publishingTarget = true;
+        try
+        {
+            var index = Targets.IndexOf(SelectedTarget); if (index >= 0) Targets[index] = inventory.Target;
+            _selectedTarget = inventory.Target; OnPropertyChanged(nameof(SelectedTarget)); OnPropertyChanged(nameof(TargetMessage));
+        }
+        finally { _publishingTarget = false; }
         _inventory = inventory; Tools.Clear(); foreach (var tool in inventory.Tools) Tools.Add(tool);
         SelectedTool = Tools.FirstOrDefault();
-        SummaryText = $"{inventory.CollectedAt:HH:mm:ss} · {inventory.Target.Name} · 已发现 {Tools.Count(t => t.Presence == ToolPresence.Installed)}/{Tools.Count}。{inventory.Message}";
+        SummaryText = $"{inventory.CollectedAt:HH:mm:ss} · {inventory.Target.Name} · 已发现 {Tools.Count(t => t.Presence == ToolPresence.Installed)}/{Tools.Count}。{(deep ? "正在重试版本与来源" : "正在后台补全版本与来源")}，可取消。";
+        var acceptingProgress = true;
+        var progress = new Progress<ToolInventory>(updated => { if (acceptingProgress) ApplyMetadata(updated); });
+        try
+        {
+            var enriched = await _tools.EnrichAsync(inventory, ct, progress);
+            ct.ThrowIfCancellationRequested();
+            acceptingProgress = false;
+            ApplyMetadata(enriched);
+        }
+        catch (OperationCanceledException)
+        {
+            if (!_disposed && SelectedTarget?.Id == target.Id)
+            {
+                ApplyIncompleteMetadata();
+            }
+            throw;
+        }
+        finally { acceptingProgress = false; }
+
+        void ApplyIncompleteMetadata()
+        {
+            var selectedId = SelectedTool?.Definition.Id;
+            for (var i = 0; i < Tools.Count; i++)
+            {
+                var tool = Tools[i];
+                Tools[i] = tool with
+                {
+                    Version = tool.Version == "未查询版本" ? "版本未确认" : tool.Version,
+                    VersionEvidence = tool.VersionEvidence.Length == 0 ? "版本补全已取消；保留发现证据。" : tool.VersionEvidence,
+                    SourceEvidence = tool.SourceEvidence.Length == 0 ? "来源补全已取消；保留发现证据。" : tool.SourceEvidence
+                };
+            }
+            if (_inventory is not null) _inventory = _inventory with { Tools = Tools.ToArray() };
+            SelectedTool = Tools.FirstOrDefault(t => t.Definition.Id == selectedId);
+        }
+
+        void ApplyMetadata(ToolInventory updated)
+        {
+            if (_disposed || ct.IsCancellationRequested || SelectedTarget?.Id != target.Id || _inventory?.CollectedAt != inventory.CollectedAt) return;
+            var selectedId = SelectedTool?.Definition.Id;
+            _inventory = updated;
+            for (var i = 0; i < updated.Tools.Count; i++)
+                if (Tools[i] != updated.Tools[i]) Tools[i] = updated.Tools[i];
+            SelectedTool = Tools.FirstOrDefault(t => t.Definition.Id == selectedId) ?? Tools.FirstOrDefault();
+            SummaryText = $"{updated.CollectedAt:HH:mm:ss} · {updated.Target.Name} · 已发现 {Tools.Count(t => t.Presence == ToolPresence.Installed)}/{Tools.Count}。{updated.Message}";
+        }
     }
     private bool CanPreview(ToolAction action)
     {
@@ -271,7 +323,7 @@ public sealed class EnvironmentManagerViewModel : ObservableObject, IModule, IMo
         {
             await CollectAsync(target, false, ct, preserveOnUnknown: true);
             if (SelectedTarget?.Id == target.Id)
-                SummaryText = operationMessage + " 已自动刷新本机路径初检；版本与包来源需深度检测核验。 " + SummaryText;
+                SummaryText = operationMessage + " 已自动刷新本机发现结果并补全版本与来源；未确认项可深度检测重试。 " + SummaryText;
         }
         catch (OperationCanceledException)
         {

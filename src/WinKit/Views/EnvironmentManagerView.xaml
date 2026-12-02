@@ -14,8 +14,8 @@
                 <ComboBox ItemsSource="{Binding Targets}" SelectedItem="{Binding SelectedTarget}" DisplayMemberPath="DisplayName"
                           MinWidth="230" MaxWidth="430" Margin="0,0,8,8" IsEnabled="{Binding CanEdit}" AutomationProperties.Name="环境目标"/>
                 <Button Content="枚举目标" Command="{Binding DiscoverCommand}" Style="{StaticResource BtnSmall}" Margin="0,0,8,8"/>
-                <Button Content="路径初检" Command="{Binding DetectCommand}" Style="{StaticResource BtnSmall}" Margin="0,0,8,8"/>
-                <Button Content="深度检测" Command="{Binding DeepDetectCommand}" Style="{StaticResource BtnPrimary}" Margin="0,0,8,8" ToolTip="主动执行版本命令、管理器清单和默认 VS Code 扩展查询；可能访问管理器源"/>
+                <Button Content="刷新检测" Command="{Binding DetectCommand}" Style="{StaticResource BtnSmall}" Margin="0,0,8,8"/>
+                <Button Content="深度检测" Command="{Binding DeepDetectCommand}" Style="{StaticResource BtnPrimary}" Margin="0,0,8,8" ToolTip="重试路径、版本与来源检测；普通刷新也会自动补全。版本命令与管理器清单查询有时限，可能访问管理器源"/>
                 <Button Content="取消" Command="{Binding CancelCommand}" Style="{StaticResource BtnSmall}" Margin="0,0,8,8"/>
             </WrapPanel>
             <TextBlock Text="{Binding TargetMessage}" Style="{StaticResource Muted}" TextWrapping="Wrap"/>
@@ -29,7 +29,7 @@
                         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                         <TextBox Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource SearchBox}" Margin="0,0,0,8" ToolTip="搜索工具名、分组、ID 或来源" AutomationProperties.Name="搜索工具"/>
                         <DataGrid Grid.Row="1" ItemsSource="{Binding ToolView}" SelectedItem="{Binding SelectedTool}" Style="{StaticResource Grid}"
-                                  IsReadOnly="True" AutoGenerateColumns="False" IsEnabled="{Binding CanEdit}" SelectionMode="Single">
+                                  IsReadOnly="True" AutoGenerateColumns="False" SelectionMode="Single">
                             <DataGrid.Columns>
                                 <DataGridTextColumn Header="产品" Binding="{Binding Name}" ElementStyle="{StaticResource CellText}" Width="1.3*" MinWidth="125"/>
                                 <DataGridTextColumn Header="状态" Binding="{Binding StatusText}" ElementStyle="{StaticResource CellText}" Width="*" MinWidth="90"/>

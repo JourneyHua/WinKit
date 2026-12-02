@@ -83,7 +83,12 @@ internal sealed class AppUpdateInstallerPipe : IDisposable
         var message = await ReadAsync(ct).ConfigureAwait(false)
             ?? throw new IOException("更新助手在准备完成前已断开。");
         if (message.Kind == "error")
-            throw message.Code == "busy" ? new FileInUseException() : new IOException(AppUpdateInstaller.MessageForCode(message.Code));
+            throw message.Code switch
+            {
+                "busy" => new FileInUseException(),
+                "runtime-missing" => new AppUpdateRuntimeMissingException(),
+                _ => new IOException(AppUpdateInstaller.MessageForCode(message.Code))
+            };
         if (message.Kind != kind) throw new InvalidDataException("更新助手返回了错误的握手顺序。");
         return message;
     }

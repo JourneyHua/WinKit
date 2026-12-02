@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Existing version tag to publish; leave blank for build only"
+        description: "Existing version tag to publish; leave blank for validation only"
         type: string
         required: false
         default: ""
@@ -34,9 +34,7 @@ jobs:
       release_version: ${{ steps.release_version.outputs.version }}
       release_tag: ${{ steps.release_version.outputs.release_tag }}
     env:
-      PACKAGE_REF: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || inputs.release_tag || github.ref_name }}
       REQUESTED_RELEASE_TAG: ${{ inputs.release_tag }}
-      FRAMEWORK_DEPENDENT_ONLY: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
 
     steps:
       - uses: actions/checkout@v7.0.1
@@ -57,10 +55,10 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $checkedOut -cne $tagCommit) { throw "Checkout does not match the release tag" }
           git merge-base --is-ancestor $tagCommit $env:VALIDATION_COMMIT
           if ($LASTEXITCODE -ne 0) { throw "Validation revision must descend from the existing release tag" }
-          git restore --source $env:VALIDATION_COMMIT -- tools/IntegrationProbe tools/UpdateEndToEndProbe build-variants.ps1
+          git restore --source $env:VALIDATION_COMMIT -- tools/IntegrationProbe tools/UpdateEndToEndProbe
           if ($LASTEXITCODE -ne 0) { throw "Could not load current validation tools" }
           $changed = @(git diff --name-only HEAD)
-          if ($LASTEXITCODE -ne 0 -or @($changed | Where-Object { $_ -notlike "tools/IntegrationProbe/*" -and $_ -notlike "tools/UpdateEndToEndProbe/*" -and $_ -cne "build-variants.ps1" }).Count -ne 0) { throw "Release product sources were modified" }
+          if ($LASTEXITCODE -ne 0 -or @($changed | Where-Object { $_ -notlike "tools/IntegrationProbe/*" -and $_ -notlike "tools/UpdateEndToEndProbe/*" }).Count -ne 0) { throw "Release product sources were modified" }
           Write-Host "Product source: $tagCommit; validation tools: $env:VALIDATION_COMMIT"
 
       - name: Setup .NET 10
@@ -75,7 +73,7 @@ jobs:
           [xml]$project = Get-Content -LiteralPath src/WinKit/WinKit.csproj -Raw
           $version = $project.SelectSingleNode("/Project/PropertyGroup/Version").InnerText
           if ($version -notmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') { throw "Invalid release version: $version" }
-          $releaseTag = if ($env:GITHUB_REF.StartsWith("refs/tags/")) { $env:GITHUB_REF_NAME } else { $env:REQUESTED_RELEASE_TAG }
+          $releaseTag = if ($env:GITHUB_EVENT_NAME -eq "push" -and $env:GITHUB_REF.StartsWith("refs/tags/")) { $env:GITHUB_REF_NAME } else { $env:REQUESTED_RELEASE_TAG }
           if ($releaseTag -and $releaseTag -cne "v$version") {
             throw "Release tag $releaseTag does not match project version v$version"
           }
@@ -83,10 +81,7 @@ jobs:
           "release_tag=$releaseTag" >> $env:GITHUB_OUTPUT
           "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
           "version=$version" >> $env:GITHUB_OUTPUT
-          $selfContained = $env:FRAMEWORK_DEPENDENT_ONLY -ne "true"
-          $suffix = if ($selfContained) { "" } else { "-framework-dependent" }
-          "PACKAGE_SELF_CONTAINED=$($selfContained.ToString().ToLowerInvariant())" >> $env:GITHUB_ENV
-          "RELEASE_EXE=WinKit-v$version-win-x64$suffix.exe" >> $env:GITHUB_ENV
+          "RELEASE_EXE=WinKit-v$version-win-x64.exe" >> $env:GITHUB_ENV
           "RELEASE_METADATA=WinKit-v$version-win-x64.update.json" >> $env:GITHUB_ENV
 
       - name: Restore & build
@@ -123,9 +118,13 @@ jobs:
       - name: Diagnostic, remediation, process, and environment fixtures
         shell: pwsh
         run: |
-          foreach ($probe in @("ExposureProbe", "MonitorProbe", "ProcessProbe", "EnvironmentProbe", "RemediationProbe", "NetworkMutationProbe", "MutationSetterProbe", "SecurityBackupMutationProbe", "JournalPrewriteProbe")) {
+          foreach ($probe in @("ExposureProbe", "MonitorProbe", "ProcessProbe", "FileLockProbe", "EnvironmentProbe", "RemediationProbe", "NetworkMutationProbe", "MutationSetterProbe", "SecurityBackupMutationProbe", "JournalPrewriteProbe")) {
             dotnet run --project "tools/$probe/$probe.csproj" -c Release
             if ($LASTEXITCODE -ne 0) { throw "$probe failed with exit code $LASTEXITCODE" }
+            if ($probe -eq "FileLockProbe") {
+              dotnet run --project tools/FileLockProbe/FileLockProbe.csproj -c Release --no-build -- --native
+              if ($LASTEXITCODE -ne 0) { throw "FileLockProbe native fixtures failed with exit code $LASTEXITCODE" }
+            }
             if ($probe -eq "RemediationProbe") {
               ./tools/RemediationProbe/ValidatePowerShell.ps1
             }
@@ -162,13 +161,15 @@ jobs:
         shell: pwsh
         run: ./tools/WorkspaceCleanupProbe/Test-Cleanup.ps1
 
-      - name: Publish selected single EXE (asInvoker)
+      # Only releases create a distributable EXE. PR/push checks above build and validate source.
+      - name: Publish framework-dependent single EXE (asInvoker)
+        if: env.RELEASE_TAG != ''
         shell: pwsh
         run: |
           dotnet publish src/WinKit/WinKit.csproj -c Release -m:1 `
-            -t:Rebuild -r win-x64 --self-contained $env:PACKAGE_SELF_CONTAINED `
+            -t:Rebuild -r win-x64 --self-contained false `
             -p:Version=$env:RELEASE_VERSION -p:PublishSingleFile=true `
-            "-p:IncludeNativeLibrariesForSelfExtract=$env:PACKAGE_SELF_CONTAINED" -p:DebugType=embedded `
+            -p:IncludeNativeLibrariesForSelfExtract=false -p:DebugType=embedded `
             -p:PublishTrimmed=false -p:PublishAot=false `
             -o publish/preview --nologo
           if ($LASTEXITCODE -ne 0) { throw "Publish for smoke failed" }
@@ -192,7 +193,6 @@ jobs:
           if ($exeText -match 'level="requireAdministrator"') { throw "exe 的清单仍然要求提权" }
 
       - name: Update preferences regression (no EXE fixture)
-        if: env.FRAMEWORK_DEPENDENT_ONLY == 'true'
         timeout-minutes: 2
         shell: pwsh
         run: |
@@ -200,15 +200,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Update preferences regression failed with exit code $LASTEXITCODE" }
 
       - name: Update protocol self test
-        if: env.FRAMEWORK_DEPENDENT_ONLY != 'true'
+        if: env.RELEASE_TAG != ''
         timeout-minutes: 5
         shell: pwsh
         run: |
-          dotnet run --project tools/UpdateProbe/UpdateProbe.csproj -c Release -- --fixture "$PWD/publish/preview/WinKit.exe" --framework-dependent-fixture "$PWD/src/WinKit/bin/Release/net10.0-windows/WinKit.exe"
+          dotnet run --project tools/UpdateProbe/UpdateProbe.csproj -c Release -- --fixture "$PWD/publish/preview/WinKit.exe" --non-bundle-fixture "$PWD/src/WinKit/bin/Release/net10.0-windows/WinKit.exe"
           if ($LASTEXITCODE -ne 0) { throw "Update protocol selftest failed with exit code $LASTEXITCODE" }
 
       - name: Update installer transaction self test
-        if: env.FRAMEWORK_DEPENDENT_ONLY != 'true'
+        if: env.RELEASE_TAG != ''
         timeout-minutes: 5
         shell: pwsh
         run: |
@@ -216,14 +216,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Update installer selftest failed with exit code $LASTEXITCODE" }
 
       - name: Build public-update acceptance probe
-        if: env.FRAMEWORK_DEPENDENT_ONLY != 'true'
+        if: env.RELEASE_TAG != ''
         shell: pwsh
         run: |
           dotnet build tools/UpdateEndToEndProbe/UpdateEndToEndProbe.csproj -c Release --nologo -m:1
           if ($LASTEXITCODE -ne 0) { throw "Public-update probe build failed" }
 
       - name: Validate public-update observer environment
-        if: env.FRAMEWORK_DEPENDENT_ONLY != 'true'
+        if: env.RELEASE_TAG != ''
         timeout-minutes: 2
         shell: pwsh
         run: |
@@ -242,14 +242,15 @@ jobs:
       # 主清单本身就是 asInvoker（见 src/WinKit/app.manifest 的注释），
       # 所以界面自检和发布用的是同一份权限模型，不再需要为 smoke 单独换清单。
       - name: Build isolated layout-only smoke fixture
+        if: env.RELEASE_TAG != ''
         id: text_smoke
         shell: pwsh
         run: |
-          $packageKind = if ($env:FRAMEWORK_DEPENDENT_ONLY -eq "true") { "framework-dependent" } else { "self-contained" }
-          $fixture = ./tools/IntegrationProbe/Build-TextSmoke.ps1 -OutputDirectory "$PWD/ci/text-smoke" -PackageKind $packageKind
+          $fixture = ./tools/IntegrationProbe/Build-TextSmoke.ps1 -OutputDirectory "$PWD/ci/text-smoke"
           "executable=$fixture" >> $env:GITHUB_OUTPUT
 
       - name: UI smoke with assertions (isolated layout-only fixture)
+        if: env.RELEASE_TAG != ''
         timeout-minutes: 10
         shell: pwsh
         run: |
@@ -391,13 +392,8 @@ jobs:
           foreach ($check in @('ux-backup', 'ux-path', 'ux-diff', 'ux-close', 'ux-update', 'ux-uninstall', 'ux-motion', 'ux-motion-shell')) {
             if ($log -notmatch "${check}: .*result=OK") { $failures += "$check 交互回归缺失或失败" }
           }
-          $updateFixture = if ($env:FRAMEWORK_DEPENDENT_ONLY -eq "true") { "framework-dependent" } else { "self-contained" }
-          $updatePattern = if ($env:FRAMEWORK_DEPENDENT_ONLY -eq "true") {
-            "ux-update: fixture=framework-dependent .*download=cancel/retry/rejected cache=empty restart=blocked drafts=preserved result=OK"
-          } else {
-            "ux-update: (?:fixture=self-contained )?manual=retry notes=shown download=cancel/retry/verified busy=guarded restart=ready-first drafts=warned result=OK"
-          }
-          if ($log -notmatch $updatePattern -or $log -match "ux-update: fixture=(?!$updateFixture )") {
+          $updatePattern = "ux-update: fixture=framework-dependent manual=retry notes=shown download=cancel/retry/verified busy=guarded restart=ready-first drafts=warned result=OK"
+          if ($log -notmatch $updatePattern) {
             $failures += "更新界面没有验收所选包格式的预期结果"
           }
           if ($log -notmatch 'ux-errors: pages=18 buttons=unobstructed result=OK') {
@@ -428,6 +424,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Prepare verified package
+        if: env.RELEASE_TAG != ''
         id: package
         shell: pwsh
         run: |
@@ -437,57 +434,38 @@ jobs:
           ./tools/StartupProbe/Set-ArtifactIntegrity.ps1 -ExecutablePath $assetPath
           ./tools/StartupProbe/Invoke-StartupProbe.ps1 -ExecutablePath $assetPath -ExpectedVersion $env:RELEASE_VERSION -ExpectedProcessIntegrity Medium -ReportPath startup-out/default.json
           if ($LASTEXITCODE -ne 0) { throw "Final-named EXE ordinary startup failed" }
-          $packageFiles = @($env:RELEASE_EXE)
-          if ($env:PACKAGE_SELF_CONTAINED -eq "true") {
-            $asset = Get-Item -LiteralPath $assetPath
-            $metadata = [ordered]@{
-              schemaVersion = 1
-              version = $env:RELEASE_VERSION
-              rid = "win-x64"
-              fileName = $asset.Name
-              sha256 = (Get-FileHash -LiteralPath $assetPath -Algorithm SHA256).Hash.ToLowerInvariant()
-              size = [long]$asset.Length
-            }
-            $metadataPath = Join-Path $PWD $env:RELEASE_METADATA
-            [System.IO.File]::WriteAllText($metadataPath, ($metadata | ConvertTo-Json), [System.Text.UTF8Encoding]::new($false))
-            $packageFiles += $env:RELEASE_METADATA
+          $asset = Get-Item -LiteralPath $assetPath
+          $metadata = [ordered]@{
+            schemaVersion = 1
+            version = $env:RELEASE_VERSION
+            rid = "win-x64"
+            fileName = $asset.Name
+            sha256 = (Get-FileHash -LiteralPath $assetPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            size = [long]$asset.Length
           }
+          $metadataPath = Join-Path $PWD $env:RELEASE_METADATA
+          [System.IO.File]::WriteAllText($metadataPath, ($metadata | ConvertTo-Json), [System.Text.UTF8Encoding]::new($false))
+          $packageFiles = @($env:RELEASE_EXE, $env:RELEASE_METADATA)
           "files<<PACKAGE_FILES" >> $env:GITHUB_OUTPUT
           $packageFiles >> $env:GITHUB_OUTPUT
           "PACKAGE_FILES" >> $env:GITHUB_OUTPUT
 
-      - name: Upload artifacts
+      - name: Upload verified release package
+        if: env.RELEASE_TAG != ''
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: WinKit-${{ env.PACKAGE_REF }}
+          name: WinKit-${{ env.RELEASE_TAG }}
           path: ${{ steps.package.outputs.files }}
           if-no-files-found: error
 
-      - name: Build and verify optional release EXEs
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-        timeout-minutes: 10
-        shell: pwsh
-        run: ./build-variants.ps1 -SkipMotionSmoke
-
       - name: Upload ordinary startup evidence
-        if: always() && hashFiles('startup-out/*.json', 'dist/variants/*-startup.json') != ''
+        if: always() && hashFiles('startup-out/*.json') != ''
         uses: actions/upload-artifact@v7.0.2
         with:
           name: ordinary-startup
           path: |
             startup-out/*.json
-            dist/variants/*-startup.json
           if-no-files-found: warn
-
-      - name: Upload verified optional release EXEs
-        if: env.RELEASE_TAG != ''
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: release-variants
-          path: |
-            dist/variants/WinKit-v${{ env.RELEASE_VERSION }}-win-x64-compressed.exe
-            dist/variants/WinKit-v${{ env.RELEASE_VERSION }}-win-x64-framework-dependent.exe
-          if-no-files-found: error
 
   publish:
     needs: build
@@ -508,12 +486,6 @@ jobs:
           name: WinKit-${{ needs.build.outputs.release_tag }}
           path: release-assets
 
-      - name: Download verified optional EXEs
-        uses: actions/download-artifact@v8.0.2
-        with:
-          name: release-variants
-          path: release-assets
-
       - name: Check for an existing release
         id: release_state
         shell: pwsh
@@ -528,10 +500,18 @@ jobs:
           } elseif ($response.StatusCode -eq 200) {
             $release = $response.Content | ConvertFrom-Json
             if ($release.tag_name -cne $env:RELEASE_TAG) { throw "Release tag mismatch" }
+            $allowed = @($env:RELEASE_EXE, $env:RELEASE_METADATA)
+            $unexpected = @($release.assets | Where-Object { $_.name -notin $allowed })
+            if ($unexpected.Count -gt 0) {
+              throw "Existing release contains extra assets ($($unexpected.name -join ", ")); use a new version tag rather than retain a misleading multi-package release."
+            }
+            if ($release.body -notlike "*唯一发行包*" -or $release.body -notlike "*不包含 .NET 运行时*" -or $release.body -notlike "*手动下载新版 EXE 完成一次迁移*") {
+              throw "Existing release notes do not describe the framework-dependent package; use a new version tag with current runtime and migration instructions."
+            }
             "exists=true" >> $env:GITHUB_OUTPUT
           } else { throw "Release lookup failed with HTTP $($response.StatusCode)" }
 
-      - name: Update existing release assets and preserve its description
+      - name: Validate and update existing release assets
         if: steps.release_state.outputs.exists == 'true'
         shell: pwsh
         env:
@@ -540,9 +520,7 @@ jobs:
         run: |
           $files = @(
             "release-assets/$env:RELEASE_EXE",
-            "release-assets/$env:RELEASE_METADATA",
-            "release-assets/WinKit-v$env:RELEASE_VERSION-win-x64-compressed.exe",
-            "release-assets/WinKit-v$env:RELEASE_VERSION-win-x64-framework-dependent.exe"
+            "release-assets/$env:RELEASE_METADATA"
           )
           foreach ($file in $files) {
             if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Verified release asset is missing: $file" }
@@ -559,18 +537,17 @@ jobs:
           body: |
             ### 运行要求与下载说明
 
-            - **默认版**：`${{ env.RELEASE_EXE }}`，适用于 Windows 11 x64，已包含 .NET 运行时。仅此版本配套 `${{ env.RELEASE_METADATA }}`，供内置更新和手动校验使用。
-            - **压缩自包含版**：`WinKit-v${{ env.RELEASE_VERSION }}-win-x64-compressed.exe`，下载更小，不用另装 .NET。
-            - **不带运行时版**：`WinKit-v${{ env.RELEASE_VERSION }}-win-x64-framework-dependent.exe`，需要已安装 .NET 10 桌面运行时（Windows x64）。
-            - 内置更新仍下载默认版；若希望一直使用备用版，请手动下载对应文件。双击默认以普通权限启动，需要管理员时可点击「以管理员身份重新启动」。
+            - **唯一发行包**：`${{ env.RELEASE_EXE }}`，适用于 Windows 11 x64，不包含 .NET 运行时。运行前请安装 .NET 10 Desktop Runtime（Windows x64）；仅安装普通 .NET Runtime 不够。
+            - 自动补查编程语言与 AI Agent 的版本/来源；文件和文件夹工具新增安全解锁与逐项永久删除。
+            - `${{ env.RELEASE_METADATA }}` 是内置更新与手动校验使用的轻量元数据，不是第二个程序包。
+            - 旧版仅支持自包含包的内置更新器，需要手动下载新版 EXE 完成一次迁移；新版更新器检查兼容运行时后才替换程序，缺失时保留当前版本并提示安装。
+            - 双击默认以普通权限启动，需要管理员时可点击「以管理员身份重新启动」。
             - SmartScreen 提示受文件声誉、下载标记和本机策略影响。核实来源后，可在文件属性提供该选项时「解除锁定」；不保证解除标记后不再出现安全提示。详见 README。
             - 仓库配置 Probe 服务层自测与界面离屏自检门禁；本次结果以对应 Actions 日志为准，用例数随版本变化。
           fail_on_unmatched_files: true
           files: |
             release-assets/${{ env.RELEASE_EXE }}
             release-assets/${{ env.RELEASE_METADATA }}
-            release-assets/WinKit-v${{ env.RELEASE_VERSION }}-win-x64-compressed.exe
-            release-assets/WinKit-v${{ env.RELEASE_VERSION }}-win-x64-framework-dependent.exe
 
   verify-public-update:
     needs: [build, publish]
@@ -590,7 +567,7 @@ jobs:
       - name: Publish isolated older-version probe
         shell: pwsh
         run: |
-          dotnet publish tools/UpdateEndToEndProbe/UpdateEndToEndProbe.csproj -c Release -r win-x64 --self-contained true -o artifacts/update-e2e-probe --nologo -m:1
+          dotnet publish tools/UpdateEndToEndProbe/UpdateEndToEndProbe.csproj -c Release -r win-x64 --self-contained false -o artifacts/update-e2e-probe --nologo -m:1
           if ($LASTEXITCODE -ne 0) { throw "Public-update probe publish failed" }
 
       - name: Verify the public release through the production updater

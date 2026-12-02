@@ -21,7 +21,7 @@ internal static class BusyUxFixture
         Add("startup", "DeleteStartupCommand ToggleServiceRunCommand ChangeServiceStartTypeCommand ToggleTaskCommand RunTaskNowCommand");
         Add("clean", "CleanSelectedCommand EmptyRecycleBinCommand RunDismCleanCommand RecycleLargeFileCommand");
         Add("tweaks", "KillPortProcessCommand FlushDnsCommand ResetWinsockCommand ResetTcpIpCommand EditHostsCommand");
-        Add("filelock", "KillCommand KillAllCommand");
+        Add("filelock", "UnlockCommand DeleteCommand");
         Add("wupdate", "Pause7Command Pause14Command Pause35Command ResumeCommand CleanCacheCommand RestartServiceCommand");
         Add("network", "FlushDnsCommand ResetWinsockCommand ResetTcpCommand OpenHostsCommand");
         Add("duplicates", "DeleteGroupDuplicatesCommand DeleteFileCommand");

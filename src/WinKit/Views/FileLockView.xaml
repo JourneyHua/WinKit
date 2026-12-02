@@ -2,140 +2,96 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              FontFamily="Microsoft YaHei UI, Segoe UI">
-
-
-    <Grid>
+    <Grid PreviewDragOver="OnDragOver" Drop="OnDrop">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
-
-        <!-- 页面级错误条独立占行，失败时保留工具栏与恢复操作 -->
         <Border Grid.Row="0" Style="{StaticResource ErrorBar}" Margin="24,16,24,0"
                 Visibility="{Binding HasError, Converter={StaticResource BoolToVis}}">
-            <TextBlock Text="{Binding ErrorText}" Style="{StaticResource ErrorText}"
-                       AutomationProperties.LiveSetting="Polite" />
+            <ScrollViewer MaxHeight="150" VerticalScrollBarVisibility="Auto">
+                <TextBlock Text="{Binding ErrorText}" Style="{StaticResource ErrorText}" TextWrapping="Wrap"
+                           AutomationProperties.LiveSetting="Polite" />
+            </ScrollViewer>
         </Border>
-
-    <Grid Grid.Row="1" Margin="24,16,24,16">
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
-        </Grid.RowDefinitions>
-
-        <Border Grid.Row="0" Style="{StaticResource Card}" Padding="14,10" Margin="0,0,0,12"
-                Background="{DynamicResource Brush.AccentSoft}" BorderBrush="{DynamicResource Brush.AccentSoftBorder}">
-            <TextBlock Style="{StaticResource Muted}" Foreground="{DynamicResource Brush.Accent}"
-                       Text="删除或移动文件时提示“文件正在被使用”？这里用系统自带的 Restart Manager 查出到底是谁占着它，并可直接结束占用进程。仅支持文件，不支持文件夹；查询不会修改文件。" />
-        </Border>
-
-        <Grid Grid.Row="1" Margin="0,0,0,12">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-
-            <TextBox Grid.Column="0" Style="{StaticResource SearchBox}" Margin="0,0,8,0"
-                     Text="{Binding PathText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                     ToolTip="可以粘贴文件的完整路径（不支持文件夹）" />
-
-            <StackPanel Grid.Column="1" Orientation="Horizontal">
-                <Button Content="选择文件" Style="{StaticResource BtnBase}" Margin="0,0,8,0"
-                        Command="{Binding BrowseCommand}" />
-                <Button Content="查询占用" Style="{StaticResource BtnPrimary}" Margin="0,0,8,0"
-                        Command="{Binding ScanCommand}" />
-                <Button Content="清空" Style="{StaticResource BtnBase}"
-                        Command="{Binding ClearCommand}" />
-            </StackPanel>
-        </Grid>
-
-        <Grid Grid.Row="2">
+        <Grid Grid.Row="1" Margin="24,16,24,16">
             <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
-
-            <Grid Grid.Row="0" Margin="0,0,0,8">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-
-                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,8,0">
-                    <TextBlock Text="{Binding QueriedPath, StringFormat=已查询路径：{0}}"
-                               Style="{StaticResource Muted}" TextWrapping="Wrap"
-                               Visibility="{Binding HasCurrentResults, Converter={StaticResource BoolToVis}}" />
-                    <TextBlock Text="{Binding ResultText}" Style="{StaticResource Muted}" TextWrapping="Wrap" />
-                </StackPanel>
-
-                <Button Grid.Column="1" Content="结束全部占用进程" Style="{StaticResource BtnDanger}"
-                        Command="{Binding KillAllCommand}"
-                        Visibility="{Binding HasLockers, Converter={StaticResource BoolToVis}}" />
-            </Grid>
-
-            <Border Grid.Row="1" Style="{StaticResource Card}" Padding="0">
-                <DataGrid ItemsSource="{Binding Lockers}" Style="{StaticResource Grid}">
-                    <DataGrid.Columns>
-                        <DataGridTemplateColumn Header="进程" Width="1.4*" MinWidth="140" SortMemberPath="ProcessName">
-                            <DataGridTemplateColumn.CellTemplate>
-                                <DataTemplate>
-                                    <TextBlock Text="{Binding ProcessName}" Style="{StaticResource CellText}"
-                                               ToolTip="{Binding ExecutablePath}" />
-                                </DataTemplate>
-                            </DataGridTemplateColumn.CellTemplate>
-                        </DataGridTemplateColumn>
-                        <DataGridTemplateColumn Header="PID" Width="80" SortMemberPath="ProcessId">
-                            <DataGridTemplateColumn.CellTemplate>
-                                <DataTemplate>
-                                    <TextBlock Text="{Binding ProcessId}" Style="{StaticResource CellMuted}" />
-                                </DataTemplate>
-                            </DataGridTemplateColumn.CellTemplate>
-                        </DataGridTemplateColumn>
-                        <DataGridTemplateColumn Header="类型" Width="110" SortMemberPath="AppTypeText">
-                            <DataGridTemplateColumn.CellTemplate>
-                                <DataTemplate>
-                                    <TextBlock Text="{Binding AppTypeText}" Style="{StaticResource CellMuted}" />
-                                </DataTemplate>
-                            </DataGridTemplateColumn.CellTemplate>
-                        </DataGridTemplateColumn>
-                        <DataGridTemplateColumn Header="启动时间" Width="150" SortMemberPath="StartTimeText">
-                            <DataGridTemplateColumn.CellTemplate>
-                                <DataTemplate>
-                                    <TextBlock Text="{Binding StartTimeText}" Style="{StaticResource CellMuted}" />
-                                </DataTemplate>
-                            </DataGridTemplateColumn.CellTemplate>
-                        </DataGridTemplateColumn>
-                        <DataGridTemplateColumn Header="程序路径" Width="2*" MinWidth="220" SortMemberPath="ExecutablePath">
-                            <DataGridTemplateColumn.CellTemplate>
-                                <DataTemplate>
-                                    <TextBlock Text="{Binding ExecutablePath}" Style="{StaticResource CellMuted}"
-                                               ToolTip="{Binding ExecutablePath}" />
-                                </DataTemplate>
-                            </DataGridTemplateColumn.CellTemplate>
-                        </DataGridTemplateColumn>
-                        <!-- 三个按钮实测需要 198 -->
-                        <DataGridTemplateColumn Header="操作" Width="210" CanUserSort="False">
-                            <DataGridTemplateColumn.CellTemplate>
-                                <DataTemplate>
-                                    <StackPanel Orientation="Horizontal">
-                                        <Button Content="结束" Style="{StaticResource BtnSmall}" Margin="0,0,6,0"
-                                                Command="{Binding DataContext.KillCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
-                                                CommandParameter="{Binding}" />
-                                        <Button Content="定位" Style="{StaticResource BtnSmall}" Margin="0,0,6,0"
-                                                Command="{Binding DataContext.OpenFolderCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
-                                                CommandParameter="{Binding}" />
-                                        <Button Content="复制路径" Style="{StaticResource BtnSmall}"
-                                                Command="{Binding DataContext.CopyPathCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
-                                                CommandParameter="{Binding}" />
-                                    </StackPanel>
-                                </DataTemplate>
-                            </DataGridTemplateColumn.CellTemplate>
-                        </DataGridTemplateColumn>
-                    </DataGrid.Columns>
-                </DataGrid>
+            <Border Grid.Row="0" Style="{StaticResource Card}" Padding="14,10" Margin="0,0,0,12"
+                    Background="{DynamicResource Brush.AccentSoft}" BorderBrush="{DynamicResource Brush.AccentSoftBorder}">
+                <TextBlock Style="{StaticResource Muted}" Foreground="{DynamicResource Brush.Accent}"
+                           Text="查询文件或文件夹中的占用进程。文件夹会检查全部后代；符号链接、联接点和其它重解析点只处理链接本身，不进入目标。解除占用不会删除；永久删除前会显示准确范围并单独确认。" TextWrapping="Wrap" />
             </Border>
+            <Grid Grid.Row="1" Margin="0,0,0,8">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                <TextBox Grid.Column="0" Style="{StaticResource SearchBox}" Margin="0,0,8,0"
+                         Text="{Binding PathText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                         IsReadOnly="{Binding IsBusy}" ToolTip="粘贴文件或文件夹的完整路径，也可以拖入一个文件或文件夹"
+                         AutomationProperties.AutomationId="FileLockTargetPathInput" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal">
+                    <Button Content="选择文件" Style="{StaticResource BtnBase}" Margin="0,0,8,0" Command="{Binding BrowseFileCommand}" AutomationProperties.AutomationId="FileLockBrowseFileButton" />
+                    <Button Content="选择文件夹" Style="{StaticResource BtnBase}" Margin="0,0,8,0" Command="{Binding BrowseFolderCommand}" AutomationProperties.AutomationId="FileLockBrowseFolderButton" />
+                    <Button Content="查询占用" Style="{StaticResource BtnPrimary}" Margin="0,0,8,0" Command="{Binding ScanCommand}" AutomationProperties.AutomationId="FileLockScanButton" />
+                    <Button Content="取消" Style="{StaticResource BtnBase}" Margin="0,0,8,0" Command="{Binding CancelCommand}" Visibility="{Binding IsBusy, Converter={StaticResource BoolToVis}}" AutomationProperties.AutomationId="FileLockCancelButton" />
+                    <Button Content="清空" Style="{StaticResource BtnBase}" Command="{Binding ClearCommand}" AutomationProperties.AutomationId="FileLockClearButton" />
+                </StackPanel>
+            </Grid>
+            <Border Grid.Row="2" Style="{StaticResource Card}" Padding="12,9" Margin="0,0,0,10" Visibility="{Binding HasScope, Converter={StaticResource BoolToVis}}">
+                <StackPanel>
+                    <TextBlock Text="确认范围" FontWeight="SemiBold" Margin="0,0,0,4" />
+                    <TextBlock Text="{Binding ScopeText}" Style="{StaticResource Muted}" TextWrapping="Wrap" AutomationProperties.AutomationId="FileLockScopePreview" />
+                </StackPanel>
+            </Border>
+            <Grid Grid.Row="3">
+                <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                <Grid Grid.Row="0" Margin="0,0,0,8">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,8,0">
+                        <TextBlock Text="{Binding QueriedPath, StringFormat=已查询：{0}}" Style="{StaticResource Muted}" TextWrapping="Wrap" Visibility="{Binding HasCurrentResults, Converter={StaticResource BoolToVis}}" />
+                        <TextBlock Text="{Binding ResultText}" Style="{StaticResource Muted}" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal">
+                        <Button Content="解除占用" Style="{StaticResource BtnBase}" Margin="0,0,8,0" Command="{Binding UnlockCommand}" Visibility="{Binding HasLockers, Converter={StaticResource BoolToVis}}" AutomationProperties.AutomationId="FileLockUnlockButton" />
+                        <Button Content="永久删除…" Style="{StaticResource BtnDanger}" Command="{Binding DeleteCommand}" Visibility="{Binding HasScope, Converter={StaticResource BoolToVis}}" AutomationProperties.AutomationId="FileLockDeleteButton" />
+                    </StackPanel>
+                </Grid>
+                <Border Grid.Row="1" Style="{StaticResource Card}" Padding="0">
+                    <DataGrid ItemsSource="{Binding Lockers}" Style="{StaticResource Grid}" IsReadOnly="True" AutomationProperties.AutomationId="FileLockResultsGrid">
+                        <DataGrid.Columns>
+                            <DataGridTemplateColumn Header="进程" Width="1.3*" MinWidth="130" SortMemberPath="ProcessName">
+                                <DataGridTemplateColumn.CellTemplate><DataTemplate><TextBlock Text="{Binding ProcessName}" Style="{StaticResource CellText}" ToolTip="{Binding ExecutablePath}" /></DataTemplate></DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTemplateColumn Header="PID" Width="70" SortMemberPath="ProcessId">
+                                <DataGridTemplateColumn.CellTemplate><DataTemplate><TextBlock Text="{Binding ProcessId}" Style="{StaticResource CellMuted}" /></DataTemplate></DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTemplateColumn Header="类型" Width="100" SortMemberPath="AppTypeText">
+                                <DataGridTemplateColumn.CellTemplate><DataTemplate><TextBlock Text="{Binding AppTypeText}" Style="{StaticResource CellMuted}" /></DataTemplate></DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTemplateColumn Header="启动时间" Width="145" SortMemberPath="StartTimeText">
+                                <DataGridTemplateColumn.CellTemplate><DataTemplate><TextBlock Text="{Binding StartTimeText}" Style="{StaticResource CellMuted}" /></DataTemplate></DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTemplateColumn Header="占用项" Width="2*" MinWidth="180">
+                                <DataGridTemplateColumn.CellTemplate><DataTemplate><TextBlock Text="{Binding LockedPaths[0]}" Style="{StaticResource CellMuted}" ToolTip="{Binding LockedPaths}" TextTrimming="CharacterEllipsis" /></DataTemplate></DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTemplateColumn Header="程序路径" Width="2*" MinWidth="180" SortMemberPath="ExecutablePath">
+                                <DataGridTemplateColumn.CellTemplate><DataTemplate><TextBlock Text="{Binding ExecutablePath}" Style="{StaticResource CellMuted}" ToolTip="{Binding ExecutablePath}" TextTrimming="CharacterEllipsis" /></DataTemplate></DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTemplateColumn Header="操作" Width="155" CanUserSort="False">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate><StackPanel Orientation="Horizontal">
+                                        <Button Content="定位" Style="{StaticResource BtnSmall}" Margin="0,0,6,0" Command="{Binding DataContext.OpenFolderCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}" CommandParameter="{Binding}" />
+                                        <Button Content="复制路径" Style="{StaticResource BtnSmall}" Command="{Binding DataContext.CopyPathCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}" CommandParameter="{Binding}" />
+                                    </StackPanel></DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </Border>
+            </Grid>
         </Grid>
-    </Grid>
     </Grid>
 </UserControl>

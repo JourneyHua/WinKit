@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Principal;
@@ -65,6 +66,7 @@ internal static class Program
             if (!await service.ValidateDownloadAsync(download, cancellationToken).ConfigureAwait(false))
                 throw new InvalidDataException("The production update service did not validate the downloaded release.");
 
+            AppUpdateRuntimeCompatibility.EnsureAvailable(target);
             var installer = new AppUpdateInstaller();
             await using var restart = await installer.PrepareRestartAsync(download, cancellationToken).ConfigureAwait(false);
             if (!restart.Ready)
@@ -72,7 +74,10 @@ internal static class Program
 
             await restart.AllowExitAsync(cancellationToken).ConfigureAwait(false);
             var report = new ProbeReport(
-                SchemaVersion: 1,
+                SchemaVersion: 2,
+                Deployment: "framework-dependent-single-file",
+                RequiredRuntime: "Microsoft.WindowsDesktop.App/10.0/win-x64",
+                RuntimeCompatibilityChecked: true,
                 ExpectedVersion: expectedText,
                 ReleaseVersion: release.VersionText,
                 ReleaseUri: release.ReleaseUri.AbsoluteUri,
@@ -155,6 +160,9 @@ internal static class Program
 
     private sealed record ProbeReport(
         int SchemaVersion,
+        string Deployment,
+        string RequiredRuntime,
+        bool RuntimeCompatibilityChecked,
         string ExpectedVersion,
         string ReleaseVersion,
         string ReleaseUri,

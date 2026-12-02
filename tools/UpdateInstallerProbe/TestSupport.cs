@@ -51,7 +51,7 @@ internal sealed record Fixture(string Path, Version Version, string Hash, long S
         using var pe = new PEReader(file, PEStreamOptions.LeaveOpen);
         Assert.True(pe.PEHeaders.CoffHeader.Machine == Machine.Amd64
             && pe.PEHeaders.PEHeader?.Magic == PEMagic.PE32Plus && !pe.PEHeaders.IsDll,
-            "--fixture must be the published AMD64 self-contained WinKit.exe.");
+            "--fixture must be the published AMD64 framework-dependent single-file WinKit.exe.");
         var info = FileVersionInfo.GetVersionInfo(path);
         Assert.True(info.FilePrivatePart == 0 && info.ProductPrivatePart == 0,
             "The fixture must have a zero fourth version component.");
@@ -106,9 +106,9 @@ internal sealed class World : IDisposable
         Release = fixture.Release();
     }
     internal Task<AppUpdateInstallerTransaction> PrepareAsync(CancellationToken ct = default,
-        string? target = null, string? package = null, string? oldHash = null, AppUpdateRelease? release = null) =>
+        string? target = null, string? package = null, string? oldHash = null, AppUpdateRelease? release = null, Action? runtimeCheck = null) =>
         AppUpdateInstallerTransaction.PrepareAsync(target ?? Target, oldHash ?? OldHash,
-            package ?? Package, release ?? Release, Environment.ProcessId, 0, ct);
+            package ?? Package, release ?? Release, Environment.ProcessId, 0, ct, runtimeCheck);
     internal async Task AssertOriginalAsync()
     {
         Assert.True(File.Exists(Target), "Failure removed the original pathname.");

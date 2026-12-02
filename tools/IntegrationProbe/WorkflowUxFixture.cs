@@ -136,15 +136,23 @@ internal static class WorkflowUxFixture
         var definition = DevelopmentCatalog.GetAll().First(tool => tool.Commands.Length > 0);
         var old = new DetectedTool(definition, ToolPresence.Installed, "fixture-old-version", @"C:\fixture\old.exe", "npm", "previous successful inventory");
         var pathOutput = JsonSerializer.Serialize(new[] { new { Id = definition.Id, Path = @"C:\fixture\updated.exe" } });
-        var success = new FakeRunner((_, index, _) => new(0, index == 1 ? "WINKIT_READY" : pathOutput));
+        var success = new FakeRunner((_, index, _) => new(0, index switch
+        {
+            1 => "WINKIT_READY",
+            2 => pathOutput,
+            3 => "fixture-refreshed-version",
+            _ => throw new InvalidOperationException("Unexpected automatic metadata command")
+        }));
         using (var vm = CreateEnvironment(root, success, old))
         {
             Wait(RefreshAfterMutation(vm, EnvironmentTarget.Local));
             var current = vm.Tools.Single(tool => tool.Definition.Id == definition.Id);
-            check(success.Commands.Count == 2 && current.Executable == @"C:\fixture\updated.exe" && current.Version == "未查询版本",
-                "Local environment mutation automatically reruns connection and path-only detection");
-            check(current.SourceManager.Length == 0 && vm.SummaryText.Contains("已自动刷新本机路径初检") && vm.SummaryText.Contains("深度检测"),
-                "Automatic refresh does not invent a package source or a verified version");
+            check(success.Commands.Count == 3 && current.Executable == @"C:\fixture\updated.exe" && current.Version == "fixture-refreshed-version"
+                && current.VersionEvidence.Contains("可执行路径"),
+                "Local environment mutation automatically reruns connection and path detection then confirms the discovered executable version");
+            check(current.SourceManager.Length == 0 && current.RegisteredSource.Length == 0 && current.PackageVersion.Length == 0
+                && current.SourceEvidence.Length > 0 && vm.SummaryText.Contains("已自动刷新本机发现结果并补全版本与来源") && vm.SummaryText.Contains("深度检测"),
+                "Automatic enrichment keeps source explicitly unconfirmed without manager registration while independently verifying the executable version");
             check(GetField(vm, "_plan") is null && GetField(vm, "_inventory") is ToolInventory,
                 "Successful automatic refresh replaces stale inventory and invalidates the old execution plan");
         }

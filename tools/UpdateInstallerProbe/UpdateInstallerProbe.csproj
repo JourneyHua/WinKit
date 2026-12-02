@@ -9,6 +9,7 @@
     <RootNamespace>WinKit.UpdateInstallerProbe</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="..\..\src\WinKit\Services\AppUpdateRuntimeCompatibility.cs" Link="Services\AppUpdateRuntimeCompatibility.cs" />
     <Compile Include="..\..\src\WinKit\Services\AppUpdateInstaller.cs" Link="Services\AppUpdateInstaller.cs" />
     <Compile Include="..\..\src\WinKit\Services\AppUpdateInstallerProtocol.cs" Link="Services\AppUpdateInstallerProtocol.cs" />
     <Compile Include="..\..\src\WinKit\Services\AppUpdateInstallerNative.cs" Link="Services\AppUpdateInstallerNative.cs" />

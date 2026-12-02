@@ -40,13 +40,13 @@ Windows 11 上的一站式轻量系统管家：**体检与维护（一键体检�
 ## 运行要求
 
 - Windows 11 x64
-- 官方发布为 **win-x64 自包含单 EXE**，已包含 .NET 运行时，无需安装器、解压或另装 Desktop Runtime
+- 官方发布为 **win-x64 单 EXE，不包含 .NET 运行时**；运行前需安装 [.NET 10 Desktop Runtime（Windows x64）](https://dotnet.microsoft.com/download/dotnet/10.0)，仅安装普通 .NET Runtime 不够
 - 以普通权限启动（`asInvoker`）；浏览页面不弹提权框，需要管理员的操作会说明原因，可按需点击「以管理员身份重新启动」（见下文「权限模型」）
 
 ## 快速开始
 
 1. 从[本仓库 Releases](https://github.com/JourneyHua/WinKit/releases/latest) 下载最新版 `WinKit-v<版本>-win-x64.exe`，放到准备长期保留的位置。
-2. 双击下载的 EXE，默认以普通权限启动。若 Windows 显示安全提示，请先核实下载来源，再参考下文的 SmartScreen 说明。
+2. 确认已安装 .NET 10 Desktop Runtime（Windows x64），双击下载的 EXE，默认以普通权限启动。若 Windows 显示安全提示，请先核实下载来源，再参考下文的 SmartScreen 说明。
 3. 首页先看状态、指标与待处理问题；各问题提供原因、处理建议及对应入口。普通权限下可随时通过首页或左下角的「以管理员身份重新启动」入口重启应用。
 4. 修改前阅读确认与范围说明；支持快照的操作可点「撤销上一步」，或在「备份与还原」回滚本次会话。PATH 编辑先保留为草稿，点击「应用 PATH 更改」才写入。部分资源管理器设置需重启资源管理器后可见。
 
@@ -58,11 +58,12 @@ Windows 11 上的一站式轻量系统管家：**体检与维护（一键体检�
 
 ## 单 EXE 与应用更新
 
-- **直接运行**：运行时与原生依赖已打入单个 EXE，无需安装。
-- **WinKit 自身更新**：默认在后台最多每 24 小时检查一次本仓库的正式稳定版，可在设置中关闭；左侧「WinKit 更新」可打开更新面板。检查只读取发布及校验信息，点击「下载独立 EXE」后才传输未压缩的 Windows x64 自包含 EXE，显示进度并可取消、重试；不下载完整压缩包，也不会退回依赖外部运行时的版本。下载完成核对大小、SHA-256、程序版本和自包含单文件结构。启动时清理已安装或较旧的正式包，只保留高于当前版本的最新待安装包；下载成功后清理其它包及超过一小时的 GUID 临时文件，被占用文件留待下次。HTTPS 连接检查证书吊销状态，证书或吊销检查网络不可用时给出重试提示；检查与下载各自说明连续 60 秒未收到数据的超时。
-- **重启并更新**：看过发布说明后，点击「重启并更新」才替换当前程序。助手先就绪再关闭窗口；仅写入原位置确实需要权限时请求 UAC，取消或准备失败会保留当前窗口。成功后保持原文件路径、文件名和原来的使用身份，并清理更新期间的原文件保护副本；已安装的下载包在下次启动时清理，不提供长期旧版手动回退。其它窗口或维护任务占用时提示先正常退出再重试；已替换成功但无法自动重新打开时明确提示已更新、请手动启动原路径程序。准备时校验失败会清除失效的下载就绪状态，可重新下载。
+- **直接运行**：下载一个 EXE 即可，无需解压；.NET 10 Desktop Runtime（Windows x64）需在电脑上另行安装。
+- **WinKit 自身更新**：默认在后台最多每 24 小时检查一次本仓库的正式稳定版，可在设置中关闭；左侧「WinKit 更新」可打开更新面板。检查只读取发布及校验信息，点击「下载独立 EXE」后才传输不包含运行时的 Windows x64 单 EXE，显示进度并可取消、重试。下载完成核对大小、SHA-256、程序版本、单文件结构和运行时要求。启动时清理已安装或较旧的正式包，只保留高于当前版本的最新待安装包；下载成功后清理其它包及超过一小时的 GUID 临时文件，被占用文件留待下次。HTTPS 连接检查证书吊销状态，证书或吊销检查网络不可用时给出重试提示；检查与下载各自说明连续 60 秒未收到数据的超时。
+- **重启并更新**：看过发布说明后，点击「重启并更新」才替换当前程序。替换前检查兼容的 .NET 10 x64 Desktop Runtime；缺失时保留当前版本并提示安装，不静默安装运行时。助手先就绪再关闭窗口；仅写入原位置确实需要权限时请求 UAC，取消或准备失败会保留当前窗口。成功后保持原文件路径、文件名和原来的使用身份，并清理更新期间的原文件保护副本；已安装的下载包在下次启动时清理，不提供长期旧版手动回退。其它窗口或维护任务占用时提示先正常退出再重试；已替换成功但无法自动重新打开时明确提示已更新、请手动启动原路径程序。准备时校验失败会清除失效的下载就绪状态，可重新下载。
 - **未完成的工作**：有未应用的 PATH 草稿时不能重启更新。点「查看 PATH 更改」返回草稿，应用或舍弃后再更新。应用管理中原有的 winget 与 Scoop 功能完整保留；本仓库不通过这些包管理器发行 WinKit。
-- **单文件运行时**：首次启动会由 .NET 将必要的原生组件释放到当前用户的临时缓存，更新也会短暂使用助手与同卷暂存文件；启动和下次准备更新会清理闲置助手，运行或锁定的副本留待下次处理。无需手动解压或安装运行时。
+- **一次迁移**：旧版仅接受自包含包的内置更新器无法直接接受新格式。请先安装兼容 Desktop Runtime，再从 Release 手动下载新版 EXE 完成一次迁移，之后使用新版内置更新。
+- **临时文件**：更新会短暂使用助手与同卷暂存文件；启动和下次准备更新会清理闲置助手，运行或锁定的副本留待下次处理。
 - **权限与反馈**：页面内说明按需提权；支持快照的改动显示可撤销反馈，撤销/回滚失败保留记录供重试。只读采集不锁导航；写入限制重复执行并保护退出，更新准备阶段才冻结导航。受保护操作未完成时，关闭请求会延迟，也可取消关闭。取消关闭、返回处理 PATH 草稿或助手放弃等待后，更新重启状态复位，保留的有效下载包可再次尝试。
 - **残留与还原**：应用和右键菜单的卸载残留在页内展示；备份还原先预览全部目标，确认时重新核对快照内容哈希。
 - **PATH 草稿**：用户与系统分别保留未应用更改，刷新、切换作用域不会悄悄丢稿；发现外部更改时先解决冲突。
@@ -174,9 +175,10 @@ Windows 11 上的一站式轻量系统管家：**体检与维护（一键体检�
 
 ### 文件占用解锁
 
-- 删除或移动文件时提示“文件正在被使用”，在这里粘贴具体文件路径（或点「选择文件」，不支持文件夹）→「查询占用」，用系统自带的 **Restart Manager** 查询占用进程，显示 PID、类型（桌面程序/后台服务/资源管理器）、启动时间与程序路径。
-- 支持单个「结束」或「结束全部占用进程」，确认框显示本次已查询路径与明确进程列表，只结束所列进程、不包含子进程。修改路径立即清空旧结果，查询/结束期间禁用操作；执行前重新核对 PID、启动身份与路径，结束后异步复查。系统关键进程（PID 0/4）、自身及身份不全的目标不可结束。
-- 若 Restart Manager 查询失败（例如受限会话/沙箱里返回错误码 29），会退回到 DLL/EXE/OCX「已加载模块扫描」；结果只说明进程加载了该模块。独占读取仅以共享/锁冲突判断被占用，其它读取错误保留未知；未发现占用也只代表本次查询。
+- 目标可以是具体文件或文件夹。点击「查询占用」先生成只读范围预览：文件夹递归列出全部后代；符号链接、联接点等重解析点只作为链接本身处理，绝不进入目标，也不跨出所选目录。预览范围或身份发生变化时，后续操作会拒绝并要求重新查询。
+- 「解除占用」与「强制删除」是分开的操作：解除占用只处理明确列出的占用进程，不删除目标；删除保护不阻止只读查询和独立解锁。先尝试向单个非关键进程发送正常关闭请求；只有用户在列出具体目标后再次确认，才允许强制结束该进程。PID 0/4、自身、身份不完整或无法核实路径的进程不可操作；不结束子进程、不调用原始句柄关闭。
+- 「强制删除」是明确的永久且不可逆操作，必须确认完整预览范围；必要时先完成上述优雅关闭，并由用户再次确认强制结束。删除按后代逆序逐项执行，重解析点不跟随；每项提交时固定对象和实际父目录，重新核验文件身份与范围，阻止并发重命名后越界删除。不安排重启删除、不接管所有权、不改 ACL；失败或取消会报告失败及仍未删除的项目，不假装完整成功。即使占用查询不完整，也只逐项尝试已确认范围；拒绝结束进程不会自动取消已确认的永久删除，界面会明确说明这两个决定。
+- 文件夹占用查询只向 Restart Manager 注册后代中的普通文件；目录句柄和重解析点不在覆盖内，会单独提示，不能据此宣称整个文件夹均已解锁。若文件查询失败（例如受限会话/沙箱里返回错误码 29），会退回到 DLL/EXE/OCX「已加载模块扫描」并明确标记覆盖不完整；结果只说明进程加载了该模块。独占读取仅以共享/锁冲突判断被占用，其它读取错误保留未知；未发现占用也只代表本次查询。
 
 ### 文件与文件夹对比
 
@@ -323,7 +325,7 @@ Windows 11 上的一站式轻量系统管家：**体检与维护（一键体检�
 
 ### 语言与 AI Agent
 
-- **检测不等于管理**：目录覆盖 Python/Node.js/Java/.NET/Go/Rust/C/C++ 等语言与包/构建工具，以及 Claude Code、Codex、Gemini CLI、OpenCode、Qwen、Aider、Goose、Amp、Copilot CLI、Cursor/Windsurf 和常见编辑器扩展。初检仅查 PATH、有限已知位置与用户登记路径，不递归磁盘或任意项目；深度检测才查询版本与包来源。未在检测范围发现不等于全机未安装，失败/不完整保留未知。
+- **检测不等于管理**：目录覆盖 Python/Node.js/Java/.NET/Go/Rust/C/C++ 等语言与包/构建工具，以及 Claude Code、Codex、Gemini CLI、OpenCode、Qwen、Aider、Goose、Amp、Copilot CLI、Cursor/Windsurf 和常见编辑器扩展。初检仅查 PATH、有限已知位置与用户登记路径，不递归磁盘或任意项目；首次发现和普通刷新会先展示快速结果，再在后台独立补查版本与包来源，深度检测可手动重试。未在检测范围发现不等于全机未安装，失败/不完整保留未知并显示证据与原因。
 - **状态分开看**：目标显示未配置/未运行/不可达/权限不足/不支持/未知/就绪；「就绪」仅指当前身份能执行探测。环境类型、动作与作用域下拉同样显示中文。工具显示已发现/未在检测范围发现/未知/不支持；有版本或路径也不保证有可用的管理动作。可登记明确安装目录或项目虚拟环境，MSVC 仍依赖已配置的开发者环境。
 - **来源核实后再管理**：常见受支持来源包括 `npm` 全局包、`uv tool`、默认 VS Code 配置的 `code` 扩展，以及 Windows `winget` 的特定产品。npm/uv 必须把包清单与可执行路径/前缀对应；WinGet 产品匹配不证明最初安装渠道或当前 PATH 命中的版本；不把 Cursor/Windsurf/远端编辑器的扩展当作默认 VS Code 扩展。来源未知、冲突、旧包与新包并存时拒绝猜测更新/卸载。
 - **按组合开放**：例如 npm 的 Codex/Gemini CLI、uv 的 Aider、code 的 Roo/Continue，以及部分 WinGet 语言/桌面工具有经核实的计划；不是目录里的所有项目都可安装。OpenCode 的 `@opencode/cli`（旧 `opencode-ai`）与 Amp 的 `@ampcode/cli`（旧 `@sourcegraph/amp`）区分识别，不静默迁移；当前二者在本机 Windows 仅检测，符合条件的 POSIX/WSL 目标才开放相应 npm 管理。Claude 原生安装不冒充 npm 包卸载。
@@ -407,8 +409,8 @@ SDK 装在用户目录（避免 UAC）：`%USERPROFILE%\dotnet-sdk\dotnet.exe`�
 # 编译
 dotnet build WinKit.slnx
 
-# 发布（win-x64 自包含单 EXE；项目仅在 publish 时启用）
-dotnet publish src/WinKit/WinKit.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=embedded -p:PublishTrimmed=false -p:PublishAot=false -o dist/publish
+# 发布（win-x64 单 EXE，不带运行时；项目仅在 publish 时启用）
+dotnet publish src/WinKit/WinKit.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=false -p:DebugType=embedded -p:PublishTrimmed=false -p:PublishAot=false -o dist/publish
 
 # 生成带版本名的 EXE 和配套更新元数据（Windows）
 .\build.cmd
@@ -486,7 +488,7 @@ dotnet run --project tools/MutationSetterProbe -c Release
 # 产品 DLL + WPF 集成夹具：TEMP、CLI 目录、包和产物都留在工具目录内，详见 tools/IntegrationProbe/README.md
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/IntegrationProbe/Run.ps1
 
-# 更新协议与下载：使用已发布的自包含 EXE 作为只读夹具
+# 更新协议与下载：使用已发布的不带运行时单 EXE 作为只读夹具
 dotnet run --project tools/UpdateProbe -- --fixture dist/publish/WinKit.exe
 
 # Windows 文件替换事务：仅写入探针自己的临时目录，不执行夹具
@@ -499,7 +501,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/StartupProbe/Test-
 pwsh -NoProfile -File tools/StartupProbe/Test-BoundedProcess.ps1
 ```
 
-`build.cmd` 在 `dist/` 生成 `WinKit-v<版本>-win-x64.exe` 与 `WinKit-v<版本>-win-x64.update.json`，并把普通启动检查报告写入 `dist/WinKit-v<版本>-startup.json`。前两者是内置更新使用的默认 EXE 和配套元数据；普通 solution build 与 Probe 仍使用框架依赖构建，避免项目引用受自包含设置影响。
+`build.cmd` 在 `dist/` 生成 `WinKit-v<版本>-win-x64.exe` 与 `WinKit-v<版本>-win-x64.update.json`，并把普通启动检查报告写入 `dist/WinKit-v<版本>-startup.json`。前两者是唯一发行 EXE（不带运行时）和配套元数据；普通 solution build 与 Probe 保持多文件框架依赖构建。
 
 Probe 自测会在低完整性级别（受限令牌/沙箱）下自动跳过写入类用例并标注 `SKIP`，只读用例照常执行；
 要覆盖快照写入与撤销，请在正常桌面会话（中完整性以上）运行。
@@ -536,7 +538,7 @@ Probe 自测会在低完整性级别（受限令牌/沙箱）下自动跳过写�
 
 `build.cmd` 在最终命名的 EXE 上设置普通 Medium 完整性标签，再以默认环境、不带参数打开真实主窗口，验证导航可交互、连续稳定至少 3 秒并正常关闭。它不请求管理员权限，不修改 TEMP 或目录的权限；标签处理只针对本次指定的输出 EXE，并核对文件字节、实际 DACL 规则、所有者和组保持不变。Windows 可能在设置标签时更新 `AutoInherited` 状态位；校验仅允许该位归一化，仍严格检查访问规则及继承保护等其余设置。
 
-某些构建工作区会让文件继承 Low 完整性标签；这样的 EXE 启动后进程也会降为 Low，无法向普通 Medium TEMP 解包，可能在进入托管代码前报 `Failure processing application bundle` / `Error code: 5`。旧的特殊 smoke 入口或自定义解包目录不能替代普通启动验收。使用裸 `dotnet publish` 时，请对最终交付副本执行以下步骤；复制到另一个继承 Low 的目录后也应重新检查。
+某些构建工作区会让文件继承 Low 完整性标签；这样的 EXE 启动后进程也会降为 Low，可能无法访问普通 Medium TEMP 或用户配置。历史自包含包还可能在解包前报 `Failure processing application bundle` / `Error code: 5`。特殊 smoke 入口或自定义临时目录不能替代普通启动验收。使用裸 `dotnet publish` 时，请对最终交付副本执行以下步骤；复制到另一个继承 Low 的目录后也应重新检查。
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/StartupProbe/Set-ArtifactIntegrity.ps1 -ExecutablePath dist/publish/WinKit.exe
@@ -551,28 +553,21 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/StartupProbe/Invoke-St
 
 `tools/PerformanceProbe` 对符合探针契约的已编译程序集打开真实 WPF 窗口，记录概览启动、首次进入与返回应用管理 10 次、子页切换和空闲阶段的时长、CPU、私有内存、工作集、分配量及所观察到的子进程。当前夹具故意保留上次 `filelock` 设置，但断言本次启动为 `overview`；仍恢复旧页面的旧程序集需要匹配的探针，不能把不同启动页的耗时直接视为同一基线。它不会自动重编译主应用，也不会强制 GC。构建与运行方法、采样限制见 [性能探针说明](tools/PerformanceProbe/README.md)。应使用相同环境按顺序运行，核对结果中的程序集哈希、数据数量和错误；页面未成功加载或枚举为空不能算作性能改善。缓存仅保留在本次会话，手动刷新或重新体检会重新采集。
 
-### 备用构建：压缩自包含版和不带运行时版
+### 唯一发行包
 
-在装有 .NET 10 SDK、x64 Desktop Runtime 和 PowerShell 7.4+ 的 Windows 上，运行 `pwsh -File ./build-variants.ps1`。脚本从同一份源码构建两个单文件 EXE，在实际窗口里跑动效自检，并打印精确字节数和 SHA-256；默认输出到 `dist/variants/`。每个变体还会设为中完整性标签并做无参数普通启动检查，报告写入 `<输出目录>/<变体>-startup.json`；动效自检的进程信息、输出和 `motion.log` 保留在 `<变体>-smoke-<id>` 目录；无论成功或异常，finally 都会输出已生成的 `motion.log`，保留原失败。`-SkipMotionSmoke` 跳过动效自检，`-MotionSmokeTimeoutSeconds`（1–600，默认 90）调整等待上限。同版本重复构建可用 `-OutputDirectory` 指定新目录，不会覆盖已有 EXE。
-
-| 文件名后缀 | 什么时候选 |
-| --- | --- |
-| `-win-x64-compressed.exe` | 想减小下载体积，又不想另装任何运行时。仍是自包含 EXE。 |
-| `-win-x64-framework-dependent.exe` | 电脑已经有 [.NET 10 Desktop Runtime（Windows x64）](https://dotnet.microsoft.com/download/dotnet/10.0)，希望下载更小的 EXE。仅装普通 .NET Runtime 不够。 |
-
-两份备用版可从 [Release](https://github.com/JourneyHua/WinKit/releases/latest) 直接下载，无需解压。`package-variants` 工作流也会提供相同格式的 Actions 构建产物，供发布前验证；失败时上传已生成的 startup JSON 与 smoke 目录供排查。只有默认版配套 `.update.json`；内置更新始终下载默认版。若希望保留所选格式，请手动下载对应的新版 EXE。
+`build.cmd` 与发版 CI 都生成 `WinKit-v<版本>-win-x64.exe`，不包含 .NET 运行时。运行需要 [.NET 10 Desktop Runtime（Windows x64）](https://dotnet.microsoft.com/download/dotnet/10.0)。Release 仅附这个 EXE 与 `.update.json`；不再构建压缩自包含版或备用版本。更新器在替换前检查兼容运行时；运行时缺失时保留当前文件并显示安装提示。
 
 更新元数据使用 UTF-8 JSON，固定字段为 `schemaVersion: 1`、字符串 `version`（如 `1.12.0`）、`rid: "win-x64"`、`fileName`（完整 EXE 文件名）、`sha256`（64 位十六进制 SHA-256）与 `size`（64 位整数，EXE 字节数）。哈希和大小都由最终上传的 EXE 计算，发布说明由 GitHub Release 正文提供。标签必须为 `v<项目版本>`，CI 会核对标签、项目版本以及 EXE 的 ProductVersion/FileVersion，并拒绝包含额外散件的发布目录。
 
 ### CI 质量门槛
 
-`build-and-release` 统一处理 `master` 推送、面向 `master` 的 pull request、`v*` 标签及手动构建检查；同一分支或 PR 的新运行取消旧检查；同一标签的发布运行避免并行，并保留正在执行的发布。同一提交推送 `master` 时只自动启动这一条工作流。普通 `master` 推送只生成 `WinKit-v<版本>-win-x64-framework-dependent.exe`，界面 smoke 夹具也不包含运行时；下载后需要 .NET 10 Desktop Runtime（Windows x64），不生成自动更新元数据。`package-variants` 仅保留手动触发，用于单独验证两个可选 EXE；标签发布及主工作流的手动预检仍包含自包含默认包和两个变体。
+`build-and-release` 处理 `master` 推送、面向 `master` 的 pull request、`v*` 标签及手动检查。同一分支或 PR 的新运行取消旧检查；同一标签避免并行，并保留正在执行的发布。普通 push/PR 与手动留空只构建源码并运行回归，不 publish、不生成或上传发行 EXE。只有标签或手动指定现有 `release_tag` 才构建不带运行时的单文件发行包、布局夹具和轻量更新元数据；不再提供额外变体或变体工作流。
 
-`v*` 标签或主工作流手动指定现有 `release_tag` 时会创建/更新对应 Release；手动留空则只构建验收，不发布。已有 Release 重发只替换附件并保留正文；仅不存在的 Release 生成通用下载说明及自动提交说明。build job 仅有 `contents: read`，独立 publish job 在非 PR 且标签非空时使用 `contents: write`；公开更新验证等待构建和发布完成。主构建限时 45 分钟；以工作流断言和本次运行日志为准，以下不是当前工作树已通过测试的声明。
+`v*` 标签或主工作流手动指定现有 `release_tag` 时会创建/更新对应 Release；手动留空则只进行源码构建和回归，不生成发行包。已有 Release 仅在资产没有额外版本、正文已说明无运行时要求与一次手动迁移时才允许替换规范附件；存在旧变体或过时说明时拒绝重发，要求使用新版本标签。新 Release 生成通用下载说明及自动提交说明。build job 仅有 `contents: read`，独立 publish job 在非 PR 且标签非空时使用 `contents: write`；公开更新验证等待构建和发布完成。主构建限时 45 分钟；以工作流断言和本次运行日志为准，以下不是当前工作树已通过测试的声明。
 
-1. **服务层自测**：`tools/Probe --selftest`、`--diff-disk-selftest`、`--ui-settings-selftest`、`--recovery-selftest`、`--selftest-cleanup-selftest` 与 npm、软件快照、结果集、注册表剩余审查、导航生命周期、报告缓存专项，暴露面、监测、进程、环境变量、处置、网络写入、右键菜单写入回滚、安全处置/备份写入与快照预写日志夹具，以及在专用 TEMP 下引用 Release 产品 DLL 的 IntegrationProbe 与 PerformanceProbe，返回非零即失败；另检查产物完整性标签、启动身份策略、有时限的进程等待与工作区清理隔离夹具。用例数随代码变化，不固定为某个总数。上述自测参数属于 Probe，不是 `WinKit.exe` 的参数。
-2. **界面离屏自检**：从同一源码生成隔离的布局夹具，运行 `asInvoker`、win-x64 单 EXE；普通 `master` 推送使用框架依赖格式，其余构建使用自包含格式。夹具仅在源码副本中替换截图辅助实现，并按包格式选择更新界面验收路径，绝不发布。Release 使用未经该替换的正式 EXE，并单独验收嵌入清单与默认普通启动。布局夹具检查进程退出码、`SMOKE OK`、模块渲染数量达到工作流要求及关键模块数据、空态/错误原因。另检查列宽拖动、子视图隐藏、应用操作列未挤压或横向溢出、拖放过滤器与原生接收器状态（不等于实际跨完整性拖放）、非模态导航/可撤销反馈，以及 18 页错误提示均不遮挡操作按钮。
-3. **更新协议与替换事务**：普通 `master` 推送运行无需 EXE 的 `--preferences-only` 偏好、时钟和文件锁回归；界面夹具还验证框架依赖下载被生产校验拒绝、缓存清空、不能重启且窗口与 PATH 草稿保留。完整协议、成功就绪后的界面交互和替换事务在 PR、标签及手动构建中使用自包含 EXE 验证。更新探针检查正式版筛选、来源及重定向限制、24 小时节流、流式进度、取消/失败清理、版本与自包含单文件校验，并拒绝同版本的框架依赖 EXE；下载合同还覆盖缓存保留、检查/下载阶段超时、证书连接失败反馈与单响应读取令牌复用；事务探针覆盖原路径替换、占用、取消、闲置助手清扫、busy 管道传播、更新结果通知、硬链接/目录重解析点防护，以及失败保留原文件和成功后的临时保护清理。IntegrationProbe 另覆盖取消已提交更新后的准备令牌与重启状态通知。
+1. **服务层自测**：`tools/Probe --selftest`、`--diff-disk-selftest`、`--ui-settings-selftest`、`--recovery-selftest`、`--selftest-cleanup-selftest` 与 npm、软件快照、结果集、注册表剩余审查、导航生命周期、报告缓存专项，暴露面、监测、进程、文件与文件夹解锁/删除、环境变量、处置、网络写入、右键菜单写入回滚、安全处置/备份写入与快照预写日志夹具，以及在专用 TEMP 下引用 Release 产品 DLL 的 IntegrationProbe 与 PerformanceProbe，返回非零即失败；另检查产物完整性标签、启动身份策略、有时限的进程等待与工作区清理隔离夹具。用例数随代码变化，不固定为某个总数。上述自测参数属于 Probe，不是 `WinKit.exe` 的参数。
+2. **发行布局自检**：仅发版时从同一源码生成隔离的布局夹具，运行 `asInvoker`、不带运行时的 win-x64 单 EXE。夹具仅在源码副本中替换截图辅助实现，验证更新下载成功及就绪后的界面交互，绝不发布。Release 使用未经该替换的正式 EXE，并单独验收嵌入清单与默认普通启动。布局夹具检查进程退出码、`SMOKE OK`、模块渲染数量达到工作流要求及关键模块数据、空态/错误原因。另检查列宽拖动、子视图隐藏、应用操作列未挤压或横向溢出、拖放过滤器与原生接收器状态（不等于实际跨完整性拖放）、非模态导航/可撤销反馈，以及 18 页错误提示均不遮挡操作按钮。
+3. **更新协议与替换事务**：所有事件运行无需发行 EXE 的 `--preferences-only` 偏好、时钟和文件锁回归。完整协议、成功就绪后的界面交互和替换事务仅发版时使用不带运行时的单 EXE 验证。更新探针检查正式版筛选、来源及重定向限制、24 小时节流、流式进度、取消/失败清理、版本与单文件结构及兼容的 x64 Desktop Runtime 校验，并拒绝普通多文件 apphost；下载合同还覆盖缓存保留、检查/下载阶段超时、证书连接失败反馈与单响应读取令牌复用；事务探针覆盖原路径替换、占用、取消、闲置助手清扫、busy 管道传播、更新结果通知、硬链接/目录重解析点防护，以及失败保留原文件和成功后的临时保护清理。IntegrationProbe 另覆盖取消已提交更新后的准备令牌与重启状态通知。
 4. **发布清单与普通启动核对**：直接读取 exe 中嵌入的清单，要求 `level="asInvoker"`，拒绝 `level="requireAdministrator"`；最终命名的 EXE 还必须无参数、默认环境通过真实主窗口交互和正常关闭检查，并核对进程 SID 与完整性。这用于验证启动权限模型，不用于保证 SmartScreen 行为。
 5. **公开包真实更新**：标签发行完成后，在独立 Windows job 中运行低版本单 EXE 探针，通过生产服务从本仓库正式 Release 下载新版，完成助手就绪、旧进程退出、同路径替换和新 GUI 启动；核对 SHA-256、版本、用户 SID、完整性级别、更新成功提示以及临时保护清理。探针仅在自己创建的 GUID 临时目录运行，不替换用户已有程序。
 

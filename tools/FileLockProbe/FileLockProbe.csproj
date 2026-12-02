@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="NativeFixtures.cs" />
+    <Compile Include="VmProbeStubs.cs" />
+    <Compile Include="IModuleStub.cs" />
+    <Compile Include="../../src/WinKit/ViewModels/FileLockViewModel.cs" Link="FileLockViewModel.cs" />
+    <Compile Include="../../src/WinKit/Services/FileOperationService.cs" Link="FileOperationService.cs" />
+    <Compile Include="../../src/WinKit/Services/FileLockService.cs" Link="FileLockService.cs" />
+    <Compile Include="../../src/WinKit/Services/ProcessTargetIdentity.cs" Link="ProcessTargetIdentity.cs" />
+  </ItemGroup>
+</Project>

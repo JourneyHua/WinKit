@@ -11,7 +11,7 @@
     <RootNamespace>WinKit</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets/WinKit.ico</ApplicationIcon>
-    <Version>1.18.0</Version>
+    <Version>1.19.0</Version>
     <InformationalVersion>$(Version)</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>WinKit 系统管家</Product>
@@ -24,13 +24,16 @@
     <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
   </PropertyGroup>
 
-  <!-- dotnet publish sets _IsPublishing; ordinary solution/Probe builds stay framework-dependent. -->
+  <!-- Releases are framework-dependent single files; ordinary solution/Probe builds stay multi-file. -->
   <PropertyGroup Condition="'$(_IsPublishing)' == 'true'">
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
-    <SelfContained>true</SelfContained>
+    <SelfContained>false</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
+    <RuntimeFrameworkVersion>10.0.0</RuntimeFrameworkVersion>
+    <RollForward>LatestPatch</RollForward>
+    <AppHostDotNetSearch>EnvironmentVariable;Global</AppHostDotNetSearch>
     <EnableCompressionInSingleFile>false</EnableCompressionInSingleFile>
-    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <IncludeNativeLibrariesForSelfExtract>false</IncludeNativeLibrariesForSelfExtract>
     <DebugType>embedded</DebugType>
     <PublishTrimmed>false</PublishTrimmed>
     <PublishAot>false</PublishAot>

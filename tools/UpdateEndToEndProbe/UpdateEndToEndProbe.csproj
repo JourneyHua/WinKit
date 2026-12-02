@@ -3,9 +3,13 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
-    <SelfContained>true</SelfContained>
+    <SelfContained>false</SelfContained>
+    <UseWPF>true</UseWPF>
+    <RuntimeFrameworkVersion>10.0.0</RuntimeFrameworkVersion>
+    <RollForward>LatestPatch</RollForward>
+    <AppHostDotNetSearch>EnvironmentVariable;Global</AppHostDotNetSearch>
     <PublishSingleFile>true</PublishSingleFile>
-    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <IncludeNativeLibrariesForSelfExtract>false</IncludeNativeLibrariesForSelfExtract>
     <PublishTrimmed>false</PublishTrimmed>
     <PublishAot>false</PublishAot>
     <EnableCompressionInSingleFile>false</EnableCompressionInSingleFile>
@@ -25,6 +29,7 @@
     <Compile Include="..\..\src\WinKit\Services\AppUpdateService.cs" Link="Services\AppUpdateService.cs" />
     <Compile Include="..\..\src\WinKit\Services\AppUpdateModels.cs" Link="Services\AppUpdateModels.cs" />
     <Compile Include="..\..\src\WinKit\Services\AppUpdatePreferences.cs" Link="Services\AppUpdatePreferences.cs" />
+    <Compile Include="..\..\src\WinKit\Services\AppUpdateRuntimeCompatibility.cs" Link="Services\AppUpdateRuntimeCompatibility.cs" />
     <Compile Include="..\..\src\WinKit\Services\AppUpdateInstaller.cs" Link="Services\AppUpdateInstaller.cs" />
     <Compile Include="..\..\src\WinKit\Services\AppUpdateInstallerNative.cs" Link="Services\AppUpdateInstallerNative.cs" />
     <Compile Include="..\..\src\WinKit\Services\AppUpdateInstallerTransaction.cs" Link="Services\AppUpdateInstallerTransaction.cs" />

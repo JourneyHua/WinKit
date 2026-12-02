@@ -45,26 +45,69 @@ public sealed class ToolManagementService
         var tools = catalog.Select(d => new DetectedTool(d,
             paths.ContainsKey(d.Id) ? ToolPresence.Installed : complete && d.Commands.Length > 0 ? ToolPresence.NotFound : ToolPresence.Unknown,
             paths.ContainsKey(d.Id) ? "未查询版本" : "", paths.GetValueOrDefault(d.Id) ?? "", "", d.Notes.Length > 0 ? d.Notes : "PATH 与有限已知路径；不代表全部安装")).ToList();
-        if (deep)
+        var inventory = new ToolInventory(target, tools.AsReadOnly(), new ReadOnlyDictionary<string, string>(managers), DateTimeOffset.Now, string.Join("；", messages));
+        return deep ? await EnrichAsync(inventory, ct).ConfigureAwait(false) : inventory;
+    }
+
+    // Enrich the exact discovery snapshot: never rescan paths or discard positive discovery evidence.
+    public async Task<ToolInventory> EnrichAsync(ToolInventory inventory, CancellationToken ct = default, IProgress<ToolInventory>? progress = null)
+    {
+        if (inventory.Target.State != EnvironmentState.Ready) return inventory;
+        var target = inventory.Target;
+        var tools = inventory.Tools.ToArray();
+        var gate = new object();
+        ToolInventory Snapshot(string message) => inventory with { Tools = Array.AsReadOnly(tools.ToArray()), Message = inventory.Message.Length == 0 ? message : inventory.Message + "；" + message };
+        void Update(int index, Func<DetectedTool, DetectedTool> change)
         {
-            using var throttle = new SemaphoreSlim(4);
-            var versions = await Task.WhenAll(tools.Select(async (tool, index) =>
+            lock (gate)
             {
-                if (tool.Presence != ToolPresence.Installed || tool.Definition.VersionArguments.Length == 0 || tool.Definition.Kind == ManagedToolKind.VirtualEnvironment || tool.Definition.Id is "flutter" or "dart") return (index, tool);
-                await throttle.WaitAsync(ct).ConfigureAwait(false);
-                try
-                {
-                    var result = await _runner.RunAsync(EnvironmentTransport.Command(target, tool.Executable, tool.Definition.VersionArguments, TimeSpan.FromSeconds(4)), ct).ConfigureAwait(false);
-                    var version = CleanVersion(result.StandardOutput.Length > 0 ? result.StandardOutput : result.StandardError);
-                    return (index, tool with { Version = result.Success && version.Length > 0 ? version : "版本未确认", Evidence = tool.Evidence + (result.Success ? "" : "；版本查询 " + result.Failure) });
-                }
-                finally { throttle.Release(); }
-            })).ConfigureAwait(false);
-            foreach (var (index, tool) in versions) tools[index] = tool;
-            await ReadManagedSourcesAsync(target, tools, managers, messages, ct).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+                tools[index] = change(tools[index]);
+                progress?.Report(Snapshot("已显示发现结果；正在后台补全版本与来源，可取消。"));
+            }
         }
-        else messages.Add("初检只读路径；点“深度检测”查询版本、包来源与 VS Code 扩展。未扫描任意项目或磁盘目录。");
-        return new(target, tools.AsReadOnly(), new ReadOnlyDictionary<string, string>(managers), DateTimeOffset.Now, string.Join("；", messages));
+        using var throttle = new SemaphoreSlim(4);
+        var versions = inventory.Tools.Select(async (tool, index) =>
+        {
+            if (tool.Presence != ToolPresence.Installed || tool.Executable.Length == 0) return;
+            if (tool.Definition.VersionArguments.Length == 0 || tool.Definition.Kind == ManagedToolKind.VirtualEnvironment || tool.Definition.Id is "flutter" or "dart")
+            {
+                Update(index, current => current with { Version = "版本未确认", VersionEvidence = "未自动执行此工具的版本命令；避免初始化、更新或不受支持的查询。" });
+                return;
+            }
+            await throttle.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                var result = await _runner.RunAsync(EnvironmentTransport.Command(target, tool.Executable, tool.Definition.VersionArguments, TimeSpan.FromSeconds(4)), ct).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+                var version = CleanVersion(result.StandardOutput.Length > 0 ? result.StandardOutput : result.StandardError);
+                Update(index, current => current with { Version = result.Success && version.Length > 0 ? version : "版本未确认", VersionEvidence = result.Success && version.Length > 0 ? "由当前可执行路径的版本命令确认。" : result.Success ? "版本命令未返回版本文本。" : "版本查询：" + result.Failure });
+            }
+            finally { throttle.Release(); }
+        }).ToArray();
+        async Task SourcesAsync()
+        {
+            var sources = inventory.Tools.ToList();
+            var messages = new List<string>();
+            await ReadManagedSourcesAsync(target, sources, new Dictionary<string, string>(inventory.Managers, StringComparer.OrdinalIgnoreCase), messages, ct).ConfigureAwait(false);
+            for (var i = 0; i < sources.Count; i++)
+            {
+                var source = sources[i];
+                var reason = source.SourceEvidence.Length > 0 ? source.SourceEvidence : "未获得与此工具匹配的受支持管理器登记或所有权证据。";
+                if (source.SourceManager.Length == 0 && messages.Count > 0) reason += " " + string.Join("；", messages);
+                Update(i, current => current with
+                {
+                    Presence = current.Presence == ToolPresence.Installed ? current.Presence : source.Presence,
+                    SourceManager = source.SourceManager, SourcePackage = source.SourcePackage, Scope = source.Scope,
+                    SourceEvidence = reason, RegisteredSource = source.RegisteredSource, PackageVersion = source.PackageVersion,
+                    Version = current.Executable.Length == 0 && source.Presence == ToolPresence.Installed ? (source.Version.Length > 0 ? source.Version : "版本未确认（仅包登记）") : current.Version,
+                    VersionEvidence = current.Executable.Length == 0 && source.Presence == ToolPresence.Installed ? (source.Definition.ExtensionId.Length > 0 ? "版本来自默认 VS Code profile 的扩展登记。" : "只有包管理器登记，未发现可执行路径；登记版本单独展示。") : current.VersionEvidence
+                });
+            }
+        }
+        await Task.WhenAll(versions.Append(SourcesAsync())).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        lock (gate) return Snapshot("版本与来源补全完成；未确认字段保留原因，可用深度检测重试。未扫描任意项目或磁盘目录。");
     }
     private static string BuildPathProbe(EnvironmentPlatform platform, IReadOnlyList<RegisteredToolPath> registered, IReadOnlyList<ManagedToolDefinition> catalog)
     {
@@ -131,7 +174,8 @@ public sealed class ToolManagementService
         {
             var npm = await Run("npm", "ls", "--global", "--depth=0", "--json").ConfigureAwait(false);
             var prefix = await Run("npm", "prefix", "--global").ConfigureAwait(false);
-            if (npm.Success && prefix.Success && IsAbsoluteToolRoot(prefix.StandardOutput.Trim(), target.Platform))
+            var prefixVerified = prefix.Success && IsAbsoluteToolRoot(prefix.StandardOutput.Trim(), target.Platform);
+            if (npm.Success)
             {
                 try
                 {
@@ -144,14 +188,13 @@ public sealed class ToolManagementService
                         if (packages.Length == 0) continue;
                         var package = dependencies.GetProperty(packages[0]);
                         var root = prefix.StandardOutput.Trim().Replace('\\', '/').TrimEnd('/') + "/";
-                        var executable = tool.Executable.Replace('\\', '/');
-                        var sourceMatches = executable.Length == 0 || executable.StartsWith(root, target.Platform == EnvironmentPlatform.Windows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
-                        tools[i] = tool with { Presence = ToolPresence.Installed, SourceManager = packages.Length == 1 && sourceMatches ? "npm" : "来源冲突", SourcePackage = string.Join(" + ", packages), Scope = "npm 全局 prefix", Version = package.TryGetProperty("version", out var version) ? version.GetString() ?? "未知" : "未知", Evidence = sourceMatches && packages.Length == 1 ? "npm 全局包清单 + prefix 已确认；旧包名只识别，不自动迁移" : "发现多个包或当前可执行路径不属于此 npm prefix；请手动确认来源" };
+                        var sourceMatches = prefixVerified && MatchesManagedExecutable(tool, root, target.Platform, npm: true);
+                        tools[i] = tool with { Presence = ToolPresence.Installed, SourceManager = !prefixVerified ? "" : packages.Length == 1 && sourceMatches && tool.SourceManager.Length == 0 ? "npm" : "来源冲突", SourcePackage = string.Join(" + ", packages), RegisteredSource = "npm 全局包登记", Scope = "npm 全局 prefix", PackageVersion = package.TryGetProperty("version", out var version) && version.ValueKind == JsonValueKind.String ? version.GetString() ?? "未知" : "未知", SourceEvidence = sourceMatches && packages.Length == 1 ? "npm 全局包登记 + 同 prefix 下对应命令的直接路径匹配；未验证 shim 内容；旧包名只识别，不自动迁移" : !prefixVerified ? "npm 已登记此包，但 prefix 未确认：" + (prefix.Success ? "不是绝对路径" : prefix.Failure) + "；登记不证明可执行路径来源" : "npm 已登记此包，但存在多个包、缺少可执行路径或路径不是此 prefix 下对应命令的直接 shim；请手动确认来源" };
                     }
                 }
-                catch (Exception ex) when (ex is JsonException or InvalidOperationException) { messages.Add("npm 来源未确认"); }
+                catch (Exception ex) when (ex is JsonException or InvalidOperationException) { messages.Add("npm 来源未确认：清单格式无效。"); }
             }
-            else messages.Add("npm 包/prefix 清单不完整；未推断来源");
+            else messages.Add("npm 包/prefix 清单不完整；" + (!npm.Success ? npm.Failure : !prefix.Success ? prefix.Failure : "prefix 不是绝对路径") + "；未推断来源");
         }
         if (managers.ContainsKey("uv"))
         {
@@ -165,10 +208,10 @@ public sealed class ToolManagementService
                 var match = Regex.Match(uv.StandardOutput, "(?m)^" + Regex.Escape(tool.Definition.UvPackage) + @"\s+v?(?<v>[^\s]+)");
                 if (!match.Success) continue;
                 var root = bin.StandardOutput.Trim().Replace('\\', '/').TrimEnd('/') + "/";
-                var sourceMatches = tool.Executable.Length == 0 || tool.Executable.Replace('\\', '/').StartsWith(root, target.Platform == EnvironmentPlatform.Windows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
-                tools[i] = tool with { Presence = ToolPresence.Installed, SourceManager = sourceMatches && tool.SourceManager.Length == 0 ? "uv" : "来源冲突", SourcePackage = tool.Definition.UvPackage, Scope = "用户 uv tool", Version = match.Groups["v"].Value, Evidence = sourceMatches ? "uv tool list + tool dir --bin 已确认独立工具环境" : "uv 有此工具，但当前可执行路径在其他来源；不自动切换或卸载" };
+                var sourceMatches = MatchesManagedExecutable(tool, root, target.Platform, npm: false);
+                tools[i] = tool with { Presence = ToolPresence.Installed, SourceManager = sourceMatches && tool.SourceManager.Length == 0 ? "uv" : "来源冲突", SourcePackage = tool.Definition.UvPackage, RegisteredSource = "uv tool 登记", Scope = "用户 uv tool", PackageVersion = match.Groups["v"].Value, SourceEvidence = sourceMatches ? "uv tool 登记 + tool dir --bin 中对应命令的直接路径匹配；不证明原始安装渠道" : "uv 已登记此工具，但缺少可执行路径或路径不是工具 bin 下对应命令；不自动切换或卸载" };
             }
-            else messages.Add("uv 清单/二进制目录未确认；未推断来源");
+            else messages.Add("uv 清单/二进制目录未确认；" + (!uv.Success ? uv.Failure : !bin.Success ? bin.Failure : "bin 不是绝对路径") + "；未推断来源");
         }
         if (target.Platform == EnvironmentPlatform.Windows && managers.ContainsKey("winget"))
         {
@@ -183,10 +226,10 @@ public sealed class ToolManagementService
                     if (line is null)
                     { if (tool.Definition.Kind == ManagedToolKind.Desktop && tool.Presence == ToolPresence.Unknown) tools[i] = tool with { Presence = ToolPresence.NotFound, Evidence = "WinGet 完整清单未发现此 ID；仍不代表全部手动安装" }; continue; }
                     var after = line[(line.IndexOf(id, StringComparison.OrdinalIgnoreCase) + id.Length)..].Trim();
-                    tools[i] = tool with { Presence = ToolPresence.Installed, SourceManager = "winget", Version = after.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? tool.Version, Evidence = "winget list 精确产品 ID 匹配，不证明最初安装渠道或当前 PATH 版本；动作只针对该产品 ID，执行前重新核验", Scope = "由原安装器决定" };
+                    tools[i] = tool with { Presence = ToolPresence.Installed, SourceManager = "winget", RegisteredSource = "WinGet 精确产品 ID 登记（不是可执行路径所有权）", PackageVersion = after.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "未知", SourceEvidence = "winget list 精确产品 ID 匹配，不证明最初安装渠道或当前 PATH 版本；动作只针对该产品 ID，执行前重新核验", Scope = "由原安装器决定" };
                 }
             }
-            else messages.Add("winget 清单不可用；未接受来源协议或更改源设置");
+            else messages.Add("winget 清单不可用：" + winget.Failure + "；未接受来源协议或更改源设置");
         }
         if (managers.ContainsKey("code"))
         {
@@ -196,10 +239,21 @@ public sealed class ToolManagementService
             {
                 var tool = tools[i]; if (tool.Definition.ExtensionId.Length == 0) continue;
                 var extension = extensions.StandardOutput.Split('\n').Select(x => x.Trim()).FirstOrDefault(x => x.StartsWith(tool.Definition.ExtensionId + "@", StringComparison.OrdinalIgnoreCase));
-                tools[i] = tool with { Presence = extension is null ? ToolPresence.NotFound : ToolPresence.Installed, SourceManager = extension is null ? "" : "code", Scope = "VS Code 默认用户扩展", Version = extension is null ? "" : extension[(extension.LastIndexOf('@') + 1)..], Evidence = "仅 code CLI 默认 profile；不代表 Cursor/Windsurf/远程扩展宿主" };
+                tools[i] = tool with { Presence = extension is null && tool.Presence != ToolPresence.Installed ? ToolPresence.NotFound : ToolPresence.Installed, SourceManager = extension is null ? "" : "code", RegisteredSource = extension is null ? "" : "VS Code 默认 profile 扩展登记", Scope = "VS Code 默认用户扩展", PackageVersion = extension is null ? "" : extension[(extension.LastIndexOf('@') + 1)..], Version = tool.Executable.Length > 0 || extension is null ? tool.Version : extension[(extension.LastIndexOf('@') + 1)..], SourceEvidence = extension is null ? "默认 VS Code profile 未登记此扩展；已发现的可执行路径仍保留" : "仅 code CLI 默认 profile；不代表 Cursor/Windsurf/远程扩展宿主" };
             }
+            else messages.Add("VS Code 扩展清单未确认：" + extensions.Failure);
         }
     }
+    private static bool MatchesManagedExecutable(DetectedTool tool, string root, EnvironmentPlatform platform, bool npm)
+    {
+        if (!IsAbsoluteToolRoot(tool.Executable, platform)) return false;
+        var executable = tool.Executable.Replace('\\', '/');
+        var bin = root.TrimEnd('/') + (npm && platform == EnvironmentPlatform.Posix ? "/bin/" : "/");
+        var comparison = platform == EnvironmentPlatform.Windows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var suffixes = platform == EnvironmentPlatform.Windows ? (npm ? new[] { "", ".cmd", ".ps1", ".exe" } : new[] { "", ".exe" }) : new[] { "" };
+        return tool.Definition.Commands.Any(command => suffixes.Any(suffix => executable.Equals(bin + command + suffix, comparison)));
+    }
+
     private static bool IsAbsoluteToolRoot(string value, EnvironmentPlatform platform) => value.Length > 1 && !value.Any(char.IsControl) && (platform == EnvironmentPlatform.Posix ? value.StartsWith('/') : value.Length > 3 && char.IsLetter(value[0]) && value[1] == ':' && value[2] is '\\' or '/');
     private static string CleanVersion(string text)
     {
@@ -269,7 +323,7 @@ public sealed class ToolManagementService
         var current = await DetectCoreAsync(plan.Target, ct, deep: true, plan.Tool.Definition, plan.Manager).ConfigureAwait(false);
         var tool = current.Tools.First(x => x.Definition.Id == plan.Tool.Definition.Id);
         if (!current.CanManage || tool.Presence != plan.Tool.Presence || tool.SourceManager != plan.Tool.SourceManager || tool.SourcePackage != plan.Tool.SourcePackage || tool.Executable != plan.Tool.Executable ||
-            plan.Action != ToolAction.Install && tool.Version != plan.Tool.Version ||
+            plan.Action != ToolAction.Install && (tool.Version != plan.Tool.Version || tool.PackageVersion != plan.Tool.PackageVersion || tool.RegisteredSource != plan.Tool.RegisteredSource) ||
             !current.Managers.TryGetValue(plan.Manager, out var managerPath) || !plan.Summary.StartsWith(managerPath + " ", StringComparison.Ordinal))
             return new(false, "环境/版本/来源已变化或无法核验，未执行；请重新检测与预览。");
         foreach (var command in plan.Commands)

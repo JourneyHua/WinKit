@@ -54,6 +54,7 @@
     <Compile Include="..\..\src\WinKit\Services\SystemTweakService.cs" Link="Services\SystemTweakService.cs" />
     <Compile Include="..\..\src\WinKit\Services\DriverManagerService.cs" Link="Services\DriverManagerService.cs" />
     <Compile Include="..\..\src\WinKit\Services\SystemOverviewService.cs" Link="Services\SystemOverviewService.cs" />
+    <Compile Include="..\..\src\WinKit\Services\FileOperationService.cs" Link="Services\FileOperationService.cs" />
     <Compile Include="..\..\src\WinKit\Services\FileLockService.cs" Link="Services\FileLockService.cs" />
     <Compile Include="..\..\src\WinKit\Services\EventLogService.cs" Link="Services\EventLogService.cs" />
     <Compile Include="..\..\src\WinKit\Services\WindowsUpdateService.cs" Link="Services\WindowsUpdateService.cs" />

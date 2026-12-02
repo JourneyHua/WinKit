@@ -9,7 +9,8 @@
 ## 构建与打包
 - `dotnet build WinKit.slnx -c Release --nologo` 构建应用和基础 Probe，其余探针单独构建。
 - SDK 可使用 PATH 中的 .NET 10，或 `%USERPROFILE%/dotnet-sdk/dotnet.exe`。
-- `build.cmd` 生成默认自包含单 EXE 与更新元数据；`build-variants.ps1` 需要 PowerShell 7.4+。
+- `build.cmd` 生成不带运行时的 win-x64 单 EXE 与更新元数据；运行需 .NET 10 Desktop Runtime（Windows x64）。
+- CI 的 push/PR/手动留空只验证源码；标签或手动指定现有 `release_tag` 才 publish、打包和发布。
 - 打包脚本会启动真实 GUI 并调整指定产物的完整性标签，不等于纯编译。
 - 发布约束与完整验证入口在 `.github/workflows/release.yml`；不把单次本地构建视为发布验收。
 

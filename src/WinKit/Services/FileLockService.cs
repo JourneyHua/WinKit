@@ -15,56 +15,165 @@ public sealed class FileLocker
     public string StartTimeText { get; init; } = "";
     public long? StartTimeUtcTicks { get; init; }
     public ProcessTargetIdentity Identity => new(ProcessId, StartTimeUtcTicks, ExecutablePath);
-    public bool CanKill { get; init; } = true;
+    public bool CanKill { get; init; }
+    public bool CanGracefullyClose { get; init; }
+    public bool IsCritical { get; init; }
     public string Note { get; init; } = "";
+    public IReadOnlyList<string> LockedPaths { get; init; } = [];
 }
 
-/// <summary>
-/// 用 Windows Restart Manager 查“谁占着这个文件”。不支持目录查询。
-/// 这是系统自带能力（安装程序判断文件占用用的就是它），比遍历句柄安全得多。
-/// </summary>
-public sealed class FileLockService
+public sealed record FileLockScanResult(
+    IReadOnlyList<FileLocker> Lockers,
+    bool IsComplete,
+    IReadOnlyList<string> Errors,
+    IReadOnlyList<string> SkippedReparsePoints,
+    IReadOnlyList<string> SkippedDirectories)
+{
+    public string? ErrorText => Errors.Count == 0 ? null : string.Join("\n", Errors);
+    public bool HasLimitedDirectoryCoverage => SkippedDirectories.Count > 0;
+}
+
+/// <summary>用 Restart Manager 查询文件或目录范围内的占用，并通过已核验身份请求关闭或结束单个进程。</summary>
+public sealed class FileLockService : IFileLockViewService
 {
     private const int ErrorMoreData = 234;
     private const int ErrorSuccess = 0;
+    private readonly FileOperationService _fileOperations;
+    private readonly IFileLockProcessActions _processActions;
+    private readonly Func<string, (List<FileLocker> Lockers, string? Error)> _restartManagerQuery;
+
+    public FileLockService() : this(new FileOperationService(), new VerifiedFileLockProcessActions()) { }
+
+    internal FileLockService(FileOperationService fileOperations, IFileLockProcessActions processActions,
+        Func<string, (List<FileLocker> Lockers, string? Error)>? restartManagerQuery = null)
+    {
+        _fileOperations = fileOperations;
+        _processActions = processActions;
+        _restartManagerQuery = restartManagerQuery ?? QueryRestartManager;
+    }
+
+    public FileOperationPreview InspectTarget(string path, CancellationToken cancellationToken = default)
+        => _fileOperations.Inspect(path, cancellationToken);
+
+    public FileLockScanResult ScanTarget(FileOperationPreview scope, CancellationToken cancellationToken = default)
+    {
+        if (scope.Root is null || !scope.IsComplete)
+            return new([], false, scope.Issues.Count > 0 ? scope.Issues : ["无法完整读取目标范围。"], [], []);
+
+        var errors = new List<string>();
+        var skippedReparse = new List<string>();
+        var skippedDirectories = new List<string>();
+        var merged = new Dictionary<string, FileLocker>(StringComparer.OrdinalIgnoreCase);
+        var complete = true;
+        foreach (var entry in scope.Entries)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (entry.IsReparsePoint)
+            {
+                // Restart Manager may resolve a link to its target; skip it so queries stay within the selected tree.
+                skippedReparse.Add(entry.Path);
+                continue;
+            }
+            if (entry.IsDirectory)
+            {
+                // Restart Manager rejects directory resources; do not report that limitation as a file-query failure.
+                skippedDirectories.Add(entry.Path);
+                continue;
+            }
+
+            var (lockers, error) = _restartManagerQuery(entry.Path);
+            if (error is not null)
+            {
+                complete = false;
+                errors.Add($"占用查询不完整：{entry.Path}：{error}");
+                var fallback = ScanLoadedModules(entry.Path);
+                foreach (var locker in fallback) MergeLocker(merged, locker, entry.Path);
+                var sharing = ProbeExclusiveOpen(entry.Path);
+                if (sharing == true && fallback.Count == 0)
+                    errors.Add($"检测到共享冲突，但无法识别占用进程：{entry.Path}");
+                continue;
+            }
+
+            foreach (var locker in lockers) MergeLocker(merged, locker, entry.Path);
+        }
+
+        var ordered = merged.Values.OrderBy(locker => locker.ProcessName, StringComparer.CurrentCulture)
+            .ThenBy(locker => locker.ProcessId).ToArray();
+        return new FileLockScanResult(ordered, complete, errors, skippedReparse, skippedDirectories);
+    }
 
     public (List<FileLocker> Lockers, string? Error) FindLockers(string path)
     {
-        // 输入无效时直接返回，不进入下面的兜底：否则“路径不存在”会被追加独占读取结论，DLL/EXE 名还会触发全进程模块扫描。
-        if (string.IsNullOrWhiteSpace(path))
-            return (new List<FileLocker>(), "请先选择或输入文件路径");
-
-        if (Directory.Exists(path))
-            return (new List<FileLocker>(), "仅支持查询文件占用，请选择文件夹中的具体文件");
-        if (!File.Exists(path))
-            return (new List<FileLocker>(), "文件不存在");
-
-        path = NormalizeModulePath(path);
-
-        var (rmLockers, rmError) = QueryRestartManager(path);
-        if (rmError is null) return (rmLockers, null);
-
-        // Restart Manager 在受限会话里连不上（错误码 29）：退回到“已加载模块”扫描，
-        // 至少能定位把 DLL/EXE 装进进程的那些程序，并说明文件是否真的被锁。
-        var fallback = ScanLoadedModules(path);
-        var sharing = ProbeExclusiveOpen(path);
-
-        var note = rmError;
-        if (fallback.Count == 0)
-            note += sharing switch
-            {
-                true => "\n文件当前存在共享冲突（无法独占打开）。",
-                false => "\n文件当前可以独占打开，可能并未被占用。",
-                null => "\n无法通过独占读取确认占用状态（可能是权限不足或其它读取错误）。"
-            };
-
-        return (fallback, note);
+        if (string.IsNullOrWhiteSpace(path)) return ([], "请先选择或输入文件或文件夹路径。");
+        var scope = InspectTarget(path);
+        if (scope.Root is null) return ([], scope.Issues.FirstOrDefault() ?? "目标不存在或不可读取。");
+        var result = ScanTarget(scope);
+        return (result.Lockers.ToList(), result.ErrorText);
     }
 
-    private static bool? ProbeExclusiveOpen(string path)
+    public bool TargetMatchesCurrent(FileOperationPreview scope, CancellationToken cancellationToken = default)
+        => _fileOperations.MatchesCurrent(scope, cancellationToken);
+
+    public FileOperationResult DeleteTarget(FileOperationPreview scope, CancellationToken cancellationToken = default)
+        => _fileOperations.Delete(scope, cancellationToken);
+
+    public (bool Ok, string Message) RequestGracefulClose(FileLocker locker)
+    {
+        if (!locker.CanGracefullyClose)
+            return (false, string.IsNullOrWhiteSpace(locker.Note) ? "该进程不是可核验的普通桌面程序，不能请求关闭。" : locker.Note);
+        return _processActions.RequestGracefulClose(locker);
+    }
+
+    public (bool Ok, string Message) ForceTerminate(FileLocker locker)
+    {
+        if (!locker.CanKill)
+            return (false, string.IsNullOrWhiteSpace(locker.Note) ? "该进程身份或非关键状态无法确认，不能结束。" : locker.Note);
+        return _processActions.ForceTerminate(locker);
+    }
+
+    // Kept as a narrow compatibility alias; all callers still pass through the same verified single-process path.
+    public (bool Ok, string Message) Kill(FileLocker locker) => ForceTerminate(locker);
+
+    internal static bool IsVerifiedNonCriticalIdentity(ProcessTargetIdentity expected,
+        ProcessTargetIdentity current, bool isCritical)
+    {
+        if (isCritical || expected.ProcessId <= 4 || expected.ProcessId == Environment.ProcessId
+            || !expected.IsKnown || string.IsNullOrWhiteSpace(expected.ExecutablePath)
+            || !Path.IsPathFullyQualified(expected.ExecutablePath)) return false;
+        return expected.Validate(current).Ok;
+    }
+
+    private static void MergeLocker(Dictionary<string, FileLocker> merged, FileLocker locker, string path)
+    {
+        var key = $"{locker.ProcessId}|{locker.StartTimeUtcTicks}|{locker.ExecutablePath}";
+        if (!merged.TryGetValue(key, out var previous))
+        {
+            merged.Add(key, CopyWithPaths(locker, [path]));
+            return;
+        }
+        if (previous.LockedPaths.Contains(path, StringComparer.OrdinalIgnoreCase)) return;
+        merged[key] = CopyWithPaths(previous, previous.LockedPaths.Append(path).ToArray());
+    }
+
+    private static FileLocker CopyWithPaths(FileLocker source, IReadOnlyList<string> paths) => new()
+    {
+        ProcessId = source.ProcessId,
+        ProcessName = source.ProcessName,
+        AppName = source.AppName,
+        ExecutablePath = source.ExecutablePath,
+        AppTypeText = source.AppTypeText,
+        StartTimeText = source.StartTimeText,
+        StartTimeUtcTicks = source.StartTimeUtcTicks,
+        CanKill = source.CanKill,
+        CanGracefullyClose = source.CanGracefullyClose,
+        IsCritical = source.IsCritical,
+        Note = source.Note,
+        LockedPaths = paths
+    };
+
+    private bool? ProbeExclusiveOpen(string path)
     {
         if (Directory.Exists(path)) return null;
-
         try
         {
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
@@ -72,87 +181,178 @@ public sealed class FileLockService
         }
         catch (IOException ex)
         {
-            // 只有共享/锁冲突能说明占用；路径消失、设备 I/O 错误不能冒充占用。
             return (ex.HResult & 0xFFFF) is 32 or 33 ? true : null;
         }
-        catch (Exception)
-        {
-            return null;
-        }
+        catch { return null; }
     }
 
-    private static List<FileLocker> ScanLoadedModules(string path)
+    private List<FileLocker> ScanLoadedModules(string path)
     {
         var results = new List<FileLocker>();
-        var target = NormalizeModulePath(path);
-
-        // 只有 DLL/EXE 这类会作为模块被加载的文件才能用这招
         var ext = Path.GetExtension(path);
-        if (!ext.Equals(".dll", StringComparison.OrdinalIgnoreCase) &&
-            !ext.Equals(".exe", StringComparison.OrdinalIgnoreCase) &&
-            !ext.Equals(".ocx", StringComparison.OrdinalIgnoreCase))
-            return results;
+        if (!ext.Equals(".dll", StringComparison.OrdinalIgnoreCase)
+            && !ext.Equals(".exe", StringComparison.OrdinalIgnoreCase)
+            && !ext.Equals(".ocx", StringComparison.OrdinalIgnoreCase)) return results;
 
+        var target = NormalizeModulePath(path);
         foreach (var process in Process.GetProcesses())
         {
             try
             {
                 if (process.Id is 0 or 4) continue;
-
                 ProcessModuleCollection modules;
-                try
-                {
-                    modules = process.Modules;
-                }
-                catch (Exception)
-                {
-                    // 32 位进程 / 权限不足读不到模块列表
-                    continue;
-                }
-
+                try { modules = process.Modules; }
+                catch { continue; }
                 var hit = false;
                 for (var i = 0; i < modules.Count; i++)
                 {
-                    var file = modules[i].FileName;
-                    if (string.IsNullOrWhiteSpace(file)) continue;
-                    if (!NormalizeModulePath(file).Equals(target, StringComparison.OrdinalIgnoreCase)) continue;
+                    var modulePath = modules[i].FileName;
+                    if (string.IsNullOrWhiteSpace(modulePath)) continue;
+                    if (!NormalizeModulePath(modulePath).Equals(target, StringComparison.OrdinalIgnoreCase)) continue;
                     hit = true;
                     break;
                 }
-
                 if (!hit) continue;
 
                 var identity = ProcessTargetIdentity.Capture(process);
                 var startTime = identity.StartTimeUtcTicks is long ticks ? new DateTime(ticks, DateTimeKind.Utc) : (DateTime?)null;
-                var exePath = identity.ExecutablePath;
-
+                var safe = _processActions.IsVerifiedNonCritical(identity);
+                var hasWindow = process.MainWindowHandle != IntPtr.Zero;
                 results.Add(new FileLocker
                 {
                     ProcessId = process.Id,
                     ProcessName = process.ProcessName,
                     AppName = process.ProcessName,
-                    ExecutablePath = exePath,
+                    ExecutablePath = identity.ExecutablePath,
                     AppTypeText = "已加载该模块",
                     StartTimeText = startTime?.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") ?? "",
-                    StartTimeUtcTicks = startTime?.Ticks,
-                    CanKill = process.Id > 4 && process.Id != Environment.ProcessId && startTime.HasValue,
-                    Note = "由已加载模块扫描得出"
+                    StartTimeUtcTicks = identity.StartTimeUtcTicks,
+                    CanKill = safe,
+                    CanGracefullyClose = safe && hasWindow,
+                    IsCritical = !safe,
+                    Note = safe ? "由已加载模块扫描得出" : "进程身份或非关键状态无法确认"
                 });
             }
-            catch (Exception)
-            {
-                // 进程退出 / 无权访问
-            }
-            finally
-            {
-                process.Dispose();
-            }
+            catch { }
+            finally { process.Dispose(); }
         }
-
-        return results.OrderBy(l => l.ProcessName, StringComparer.CurrentCulture).ToList();
+        return results.OrderBy(locker => locker.ProcessName, StringComparer.CurrentCulture).ToList();
     }
 
-    // GetLongPathName 展开 8.3 短名称；读取失败时仍保留完整路径，不能因此匹配到别的文件。
+    private (List<FileLocker> Lockers, string? Error) QueryRestartManager(string path)
+    {
+        var lockers = new List<FileLocker>();
+        var key = new StringBuilder(33);
+        var result = RmStartSession(out var session, 0, key);
+        if (result != ErrorSuccess)
+        {
+            var hint = result == 29
+                ? "无法连接 Restart Manager 服务（错误码 29）；占用列表无法完整核验。"
+                : $"无法启动 Restart Manager 会话（错误码 {result}）";
+            return (lockers, hint);
+        }
+
+        try
+        {
+            result = RmRegisterResources(session, 1, [path], 0, null, 0, null);
+            if (result != ErrorSuccess) return (lockers, $"登记资源失败（错误码 {result}）");
+
+            uint needed = 0;
+            uint count = 0;
+            RM_PROCESS_INFO[]? infos = null;
+            for (var attempt = 0; attempt < 4; attempt++)
+            {
+                result = RmGetList(session, out needed, ref count, infos, out _);
+                if (result == ErrorSuccess) break;
+                if (result != ErrorMoreData) return (lockers, $"查询占用进程失败（错误码 {result}）");
+                count = needed;
+                infos = new RM_PROCESS_INFO[checked((int)count)];
+            }
+            if (result == ErrorSuccess && count == 0) return (lockers, null);
+            if (result != ErrorSuccess || infos is null)
+                return (lockers, $"查询占用进程失败（错误码 {result}），结果不完整，请重试");
+
+            for (var i = 0; i < count && i < infos.Length; i++)
+            {
+                var info = infos[i];
+                var pid = info.Process.dwProcessId;
+                if (pid <= 0) continue;
+                var name = info.strAppName;
+                var exePath = "";
+                var startText = "";
+                long? startTicks = null;
+                var canKill = false;
+                var canClose = false;
+                var critical = info.ApplicationType == RM_APP_TYPE.RmCritical;
+                var note = "";
+                try
+                {
+                    using var process = Process.GetProcessById(pid);
+                    var identity = ProcessTargetIdentity.Capture(process);
+                    if (string.IsNullOrWhiteSpace(name)) name = process.ProcessName;
+                    exePath = identity.ExecutablePath;
+                    var startTime = identity.StartTimeUtcTicks is long ticks ? new DateTime(ticks, DateTimeKind.Utc) : (DateTime?)null;
+                    var rmFileTime = ((long)info.Process.ProcessStartTime.dwHighDateTime << 32)
+                        | (uint)info.Process.ProcessStartTime.dwLowDateTime;
+                    var startMatches = startTime.HasValue && rmFileTime > 0 && startTime.Value.ToFileTimeUtc() == rmFileTime;
+                    if (startMatches)
+                    {
+                        startTicks = identity.StartTimeUtcTicks;
+                        startText = startTime!.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
+                        var verified = _processActions.IsVerifiedNonCritical(identity);
+                        canKill = !critical && verified;
+                        var userApplication = info.ApplicationType is RM_APP_TYPE.RmMainWindow or RM_APP_TYPE.RmOtherWindow;
+                        canClose = canKill && userApplication && process.MainWindowHandle != IntPtr.Zero;
+                        if (!canKill) note = critical ? "Restart Manager 标记为系统关键进程，不能结束" : "进程身份或非关键状态无法确认，请刷新查询";
+                    }
+                    else
+                    {
+                        critical |= pid is 0 or 4 || pid == Environment.ProcessId;
+                        note = "进程启动身份无法确认或已变化，请刷新查询";
+                    }
+                    if (pid is 0 or 4 || pid == Environment.ProcessId)
+                    {
+                        critical = true;
+                        canKill = false;
+                        canClose = false;
+                        note = "系统关键进程或 WinKit 自身，不能操作";
+                    }
+                }
+                catch
+                {
+                    note = "进程已退出或无权访问，身份无法确认";
+                }
+
+                lockers.Add(new FileLocker
+                {
+                    ProcessId = pid,
+                    ProcessName = string.IsNullOrWhiteSpace(name) ? $"PID {pid}" : name,
+                    AppName = info.strAppName,
+                    ExecutablePath = exePath,
+                    AppTypeText = info.ApplicationType switch
+                    {
+                        RM_APP_TYPE.RmMainWindow => "桌面程序",
+                        RM_APP_TYPE.RmOtherWindow => "普通窗口程序",
+                        RM_APP_TYPE.RmService => "后台服务",
+                        RM_APP_TYPE.RmExplorer => "资源管理器",
+                        RM_APP_TYPE.RmConsole => "控制台程序",
+                        RM_APP_TYPE.RmCritical => "系统关键进程",
+                        _ => "其它"
+                    },
+                    StartTimeText = startText,
+                    StartTimeUtcTicks = startTicks,
+                    CanKill = canKill,
+                    CanGracefullyClose = canClose,
+                    IsCritical = critical,
+                    Note = note
+                });
+            }
+        }
+        finally { _ = RmEndSession(session); }
+
+        return (lockers.OrderBy(locker => locker.ProcessName, StringComparer.CurrentCulture).ToList(), null);
+    }
+
     internal static string NormalizeModulePath(string path)
     {
         var full = Path.GetFullPath(path);
@@ -166,137 +366,6 @@ public sealed class FileLockService
             length = GetLongPathName(full, buffer, (uint)buffer.Capacity);
         }
         return length > 0 && length < buffer.Capacity ? buffer.ToString() : full;
-    }
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern uint GetLongPathName(string shortPath, StringBuilder longPath, uint bufferLength);
-
-    private (List<FileLocker> Lockers, string? Error) QueryRestartManager(string path)
-    {
-        var lockers = new List<FileLocker>();
-
-        var key = new StringBuilder(33);
-        var result = RmStartSession(out var session, 0, key);
-        if (result != ErrorSuccess)
-        {
-            // 29 = ERROR_WRITE_FAULT：RPC 连不上 Restart Manager 服务（受限会话/沙箱里常见）
-            var hint = result == 29
-                ? "无法连接 Restart Manager 服务（错误码 29）。受限会话或沙箱环境会出现该错误，请在正常桌面会话中以管理员身份运行。"
-                : $"无法启动 Restart Manager 会话（错误码 {result}）";
-            return (lockers, hint);
-        }
-
-        try
-        {
-            var files = new[] { path };
-            result = RmRegisterResources(session, (uint)files.Length, files, 0, null, 0, null);
-            if (result != ErrorSuccess)
-                return (lockers, $"登记资源失败（错误码 {result}）");
-
-            uint needed = 0;
-            uint count = 0;
-            RM_PROCESS_INFO[]? infos = null;
-
-            for (var attempt = 0; attempt < 4; attempt++)
-            {
-                result = RmGetList(session, out needed, ref count, infos, out _);
-                if (result == ErrorSuccess) break;
-                if (result != ErrorMoreData) return (lockers, $"查询占用进程失败（错误码 {result}）");
-
-                count = needed;
-                infos = new RM_PROCESS_INFO[count];
-            }
-
-            // 首次查询成功且数量为 0 时，API 不会分配数组，这是正常的“无占用”。
-            if (result == ErrorSuccess && count == 0) return (lockers, null);
-
-            if (result != ErrorSuccess || infos is null)
-            {
-                // 重试耗尽仍拿不到：说明进程列表一直在变，不能当成“没有占用”
-                return (lockers, $"查询占用进程失败（错误码 {result}），结果不完整，请重试");
-            }
-
-            for (var i = 0; i < count && i < infos.Length; i++)
-            {
-                var info = infos[i];
-                var pid = info.Process.dwProcessId;
-                if (pid <= 0) continue;
-
-                var name = info.strAppName;
-                var exePath = "";
-                var startText = "";
-                long? startTimeUtcTicks = null;
-                var canKill = true;
-                var note = "";
-
-                try
-                {
-                    using var process = Process.GetProcessById(pid);
-                    var identity = ProcessTargetIdentity.Capture(process);
-                    if (string.IsNullOrWhiteSpace(name)) name = process.ProcessName;
-                    exePath = identity.ExecutablePath;
-                    var startTime = identity.StartTimeUtcTicks is long ticks ? new DateTime(ticks, DateTimeKind.Utc) : (DateTime?)null;
-                    var rmFileTime = ((long)info.Process.ProcessStartTime.dwHighDateTime << 32)
-                        | (uint)info.Process.ProcessStartTime.dwLowDateTime;
-                    if (startTime.HasValue && rmFileTime > 0
-                        && startTime.Value.ToFileTimeUtc() == rmFileTime)
-                    {
-                        startText = startTime.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
-                        startTimeUtcTicks = startTime.Value.Ticks;
-                    }
-                    else
-                    {
-                        canKill = false;
-                        note = "进程启动身份无法确认或已变化，请刷新查询";
-                    }
-
-                    if (pid is 0 or 4 || pid == Environment.ProcessId || info.ApplicationType == RM_APP_TYPE.RmCritical)
-                    {
-                        canKill = false;
-                        note = "系统关键进程，不能结束";
-                    }
-                }
-                catch (Exception)
-                {
-                    canKill = false;
-                    note = "进程已退出或无权访问";
-                }
-
-                lockers.Add(new FileLocker
-                {
-                    ProcessId = pid,
-                    ProcessName = string.IsNullOrWhiteSpace(name) ? $"PID {pid}" : name,
-                    AppName = info.strAppName,
-                    ExecutablePath = exePath,
-                    AppTypeText = info.ApplicationType switch
-                    {
-                        RM_APP_TYPE.RmMainWindow => "桌面程序",
-                        RM_APP_TYPE.RmService => "后台服务",
-                        RM_APP_TYPE.RmExplorer => "资源管理器",
-                        RM_APP_TYPE.RmConsole => "控制台程序",
-                        RM_APP_TYPE.RmCritical => "系统关键进程",
-                        _ => "其它"
-                    },
-                    StartTimeText = startText,
-                    StartTimeUtcTicks = startTimeUtcTicks,
-                    CanKill = canKill,
-                    Note = note
-                });
-            }
-        }
-        finally
-        {
-            RmEndSession(session);
-        }
-
-        return (lockers.OrderBy(l => l.ProcessName, StringComparer.CurrentCulture).ToList(), null);
-    }
-
-    public (bool Ok, string Message) Kill(FileLocker locker)
-    {
-        if (!locker.CanKill)
-            return (false, string.IsNullOrWhiteSpace(locker.Note) ? "该进程不能结束，请刷新查询" : locker.Note);
-        return ProcessService.TerminateProcess(locker.Identity);
     }
 
     private enum RM_APP_TYPE
@@ -321,19 +390,12 @@ public sealed class FileLockService
     private struct RM_PROCESS_INFO
     {
         public RM_UNIQUE_PROCESS Process;
-
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
-        public string strAppName;
-
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)]
-        public string strServiceShortName;
-
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string strAppName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string strServiceShortName;
         public RM_APP_TYPE ApplicationType;
         public uint AppStatus;
         public uint TSSessionId;
-
-        [MarshalAs(UnmanagedType.Bool)]
-        public bool bRestartable;
+        [MarshalAs(UnmanagedType.Bool)] public bool bRestartable;
     }
 
     [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
@@ -343,20 +405,121 @@ public sealed class FileLockService
     private static extern int RmEndSession(uint pSessionHandle);
 
     [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
-    private static extern int RmRegisterResources(
-        uint pSessionHandle,
-        uint nFiles,
-        string[] rgsFilenames,
-        uint nApplications,
-        [In] RM_UNIQUE_PROCESS[]? rgApplications,
-        uint nServices,
-        string[]? rgsServiceNames);
+    private static extern int RmRegisterResources(uint pSessionHandle, uint nFiles, string[] rgsFilenames,
+        uint nApplications, [In] RM_UNIQUE_PROCESS[]? rgApplications, uint nServices, string[]? rgsServiceNames);
 
     [DllImport("rstrtmgr.dll")]
-    private static extern int RmGetList(
-        uint dwSessionHandle,
-        out uint pnProcInfoNeeded,
-        ref uint pnProcInfo,
-        [In, Out] RM_PROCESS_INFO[]? rgAffectedApps,
-        out uint lpdwRebootReasons);
+    private static extern int RmGetList(uint dwSessionHandle, out uint pnProcInfoNeeded, ref uint pnProcInfo,
+        [In, Out] RM_PROCESS_INFO[]? rgAffectedApps, out uint lpdwRebootReasons);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint GetLongPathName(string shortPath, StringBuilder longPath, uint bufferLength);
+}
+
+public interface IFileLockViewService
+{
+    FileOperationPreview InspectTarget(string path, CancellationToken cancellationToken = default);
+    FileLockScanResult ScanTarget(FileOperationPreview scope, CancellationToken cancellationToken = default);
+    bool TargetMatchesCurrent(FileOperationPreview scope, CancellationToken cancellationToken = default);
+    FileOperationResult DeleteTarget(FileOperationPreview scope, CancellationToken cancellationToken = default);
+    (bool Ok, string Message) RequestGracefulClose(FileLocker locker);
+    (bool Ok, string Message) ForceTerminate(FileLocker locker);
+}
+
+internal interface IFileLockProcessActions
+{
+    bool IsVerifiedNonCritical(ProcessTargetIdentity expected);
+    (bool Ok, string Message) RequestGracefulClose(FileLocker locker);
+    (bool Ok, string Message) ForceTerminate(FileLocker locker);
+}
+
+internal sealed class VerifiedFileLockProcessActions : IFileLockProcessActions
+{
+    public bool IsVerifiedNonCritical(ProcessTargetIdentity expected)
+    {
+        if (!expected.IsKnown || expected.ProcessId <= 4 || expected.ProcessId == Environment.ProcessId
+            || string.IsNullOrWhiteSpace(expected.ExecutablePath) || !Path.IsPathFullyQualified(expected.ExecutablePath)) return false;
+        return TryOpenVerified(expected, out var process, out _) && DisposeAfter(process, IsNonCritical(process));
+    }
+
+    public (bool Ok, string Message) RequestGracefulClose(FileLocker locker)
+    {
+        if (!locker.CanGracefullyClose) return (false, "该进程没有可核验的用户窗口，不能请求关闭。");
+        if (!TryOpenVerified(locker.Identity, out var process, out var error)) return (false, error);
+        using (process)
+        {
+            if (!IsNonCritical(process)) return (false, "无法确认该进程为非关键进程，已拒绝请求关闭。");
+            if (process.MainWindowHandle == IntPtr.Zero) return (false, "进程已没有可关闭的主窗口，请刷新占用状态。");
+            return process.CloseMainWindow()
+                ? (true, $"已向 {locker.ProcessName} (PID {locker.ProcessId}) 请求正常关闭；应用可提示保存未保存的数据。")
+                : (false, "应用未接受正常关闭请求，请刷新占用状态。");
+        }
+    }
+
+    public (bool Ok, string Message) ForceTerminate(FileLocker locker)
+    {
+        if (!locker.CanKill) return (false, "该进程身份或非关键状态无法确认，不能结束。");
+        if (!TryOpenVerified(locker.Identity, out var process, out var error)) return (false, error);
+        using (process)
+        {
+            if (!IsNonCritical(process)) return (false, "无法确认该进程为非关键进程，已拒绝结束。");
+            if (process.HasExited) return (false, $"PID {locker.ProcessId} 已退出，请刷新查询。");
+            try { process.Kill(entireProcessTree: false); }
+            catch (Exception ex) { return (false, $"无法结束 PID {locker.ProcessId}：{ex.Message}"); }
+            return process.WaitForExit(3000)
+                ? (true, $"已结束单个进程（PID {locker.ProcessId}），未结束其子进程。")
+                : (false, $"已发出结束请求，但 PID {locker.ProcessId} 在 3 秒内没有退出，请刷新确认。");
+        }
+    }
+
+    private static bool TryOpenVerified(ProcessTargetIdentity expected, out Process process, out string error)
+    {
+        process = null!;
+        if (!expected.IsKnown || expected.ProcessId <= 4 || expected.ProcessId == Environment.ProcessId
+            || string.IsNullOrWhiteSpace(expected.ExecutablePath) || !Path.IsPathFullyQualified(expected.ExecutablePath))
+        {
+            error = "PID 或完整进程身份不可验证，已拒绝操作。";
+            return false;
+        }
+        try
+        {
+            process = Process.GetProcessById(expected.ProcessId);
+            _ = process.SafeHandle;
+            var current = ProcessTargetIdentity.Capture(process);
+            var validation = FileLockService.IsVerifiedNonCriticalIdentity(expected, current, isCritical: false);
+            if (!validation)
+            {
+                process.Dispose();
+                error = $"PID {expected.ProcessId} 的进程身份已变化或无法确认，已拒绝操作；请刷新查询。";
+                return false;
+            }
+            error = "";
+            return true;
+        }
+        catch (Exception ex)
+        {
+            process?.Dispose();
+            error = $"无法打开并核验 PID {expected.ProcessId}：{ex.Message}";
+            return false;
+        }
+    }
+
+    private static bool IsNonCritical(Process process)
+    {
+        try
+        {
+            return IsProcessCritical(process.SafeHandle.DangerousGetHandle(), out var critical) && !critical;
+        }
+        catch { return false; }
+    }
+
+    private static bool DisposeAfter(Process process, bool result)
+    {
+        process.Dispose();
+        return result;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsProcessCritical(IntPtr process, [MarshalAs(UnmanagedType.Bool)] out bool critical);
 }

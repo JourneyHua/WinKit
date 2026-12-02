@@ -16,6 +16,7 @@ tools/ReportProbe/results.json
 ci-temp/
 ci/
 tools/*Probe/artifacts/
+tools/FileLockProbe/.temp/
 # Local agent worktrees and isolated build artifacts
 .agents/
 .artifacts/

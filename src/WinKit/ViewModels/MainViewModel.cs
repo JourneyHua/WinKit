@@ -473,7 +473,7 @@ public sealed class MainViewModel : ObservableObject
             vm.ToggleTaskCommand, vm.RunTaskNowCommand],
         SystemCleanViewModel vm => [vm.CleanSelectedCommand, vm.EmptyRecycleBinCommand, vm.RunDismCleanCommand, vm.RecycleLargeFileCommand],
         SystemTweakViewModel vm => [vm.KillPortProcessCommand, vm.FlushDnsCommand, vm.ResetWinsockCommand, vm.ResetTcpIpCommand, vm.EditHostsCommand],
-        FileLockViewModel vm => [vm.KillCommand, vm.KillAllCommand],
+        FileLockViewModel vm => [vm.UnlockCommand, vm.DeleteCommand],
         WindowsUpdateViewModel vm => [vm.Pause7Command, vm.Pause14Command, vm.Pause35Command, vm.ResumeCommand, vm.CleanCacheCommand, vm.RestartServiceCommand],
         NetworkViewModel vm => [vm.FlushDnsCommand, vm.ResetWinsockCommand, vm.ResetTcpCommand, vm.OpenHostsCommand],
         DuplicateViewModel vm => [vm.DeleteGroupDuplicatesCommand, vm.DeleteFileCommand],

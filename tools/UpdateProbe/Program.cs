@@ -12,9 +12,9 @@ internal static class Program
     {
         if (args is ["--preferences-only"]) return await PreferenceFixtures.RunAsync();
         if (args.Length is not (2 or 4) || args[0] != "--fixture"
-            || (args.Length == 4 && args[2] != "--framework-dependent-fixture"))
+            || (args.Length == 4 && args[2] != "--non-bundle-fixture"))
         {
-            Console.Error.WriteLine("Usage: dotnet run --project tools/UpdateProbe/UpdateProbe.csproj -- --fixture <published self-contained WinKit.exe> [--framework-dependent-fixture <FDD WinKit.exe>]");
+            Console.Error.WriteLine("Usage: dotnet run --project tools/UpdateProbe/UpdateProbe.csproj -- --fixture <published framework-dependent single-file WinKit.exe> [--non-bundle-fixture <ordinary WinKit apphost.exe>]");
             Console.Error.WriteLine("Or: WinKit.UpdateProbe --preferences-only (isolated clock, lock and persistence fixtures; no EXE required)");
             Console.Error.WriteLine("The fixture is read only; all downloads use a fake HTTP handler and are never executed.");
             return 2;
@@ -25,7 +25,7 @@ internal static class Program
         try
         {
             var fixture = await Fixture.LoadAsync(args[1]);
-            var frameworkDependentFixture = args.Length == 4 ? await Fixture.LoadAsync(args[3]) : null;
+            var nonBundleFixture = args.Length == 4 ? await Fixture.LoadAsync(args[3]) : null;
             root = Path.Combine(Path.GetTempPath(), "WinKit-UpdateProbe-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             Console.WriteLine($"Fixture version {fixture.VersionText}; simulated installed version {fixture.CurrentVersion}; {fixture.Bytes.LongLength:N0} bytes.");
@@ -56,9 +56,9 @@ internal static class Program
                 ("tampered and missing caches are revalidated", () => TamperedCacheAsync(root, fixture)),
                 ("pre-cancelled operations and disposed service", () => LifetimeAsync(root, fixture))
             };
-            if (frameworkDependentFixture is not null)
-                cases.Add(("trusted framework-dependent EXE cannot be downloaded or reused",
-                    () => FrameworkDependentAsync(root, frameworkDependentFixture)));
+            if (nonBundleFixture is not null)
+                cases.Add(("ordinary non-bundle apphost cannot be downloaded or reused",
+                    () => NonBundleAsync(root, nonBundleFixture)));
             foreach (var (name, run) in cases)
             {
                 try
@@ -609,7 +609,9 @@ internal static class Program
     private static async Task ExecutableIntegrityAsync(string root, Fixture fixture)
     {
         foreach (var mode in new[] { "not-PE", "wrong-architecture", "DLL", "file-version", "product-version",
-            "bundle-missing-marker", "bundle-offset-zero", "bundle-offset-outside", "bundle-truncated-manifest" })
+            "bundle-missing-marker", "bundle-offset-zero", "bundle-offset-outside", "bundle-truncated-manifest",
+            "bundle-wrong-tfm", "bundle-wrong-runtime", "bundle-wrong-desktop", "bundle-wrong-rid",
+            "bundle-compressed", "bundle-extra-exe", "bundle-runtime-included", "bundle-included-frameworks" })
         {
             var payload = mode switch
             {
@@ -682,20 +684,20 @@ internal static class Program
         await Assert.ThrowsAsync<ObjectDisposedException>(() => w.Service.DownloadAsync(release));
     }
 
-    private static async Task FrameworkDependentAsync(string root, Fixture fixture)
+    private static async Task NonBundleAsync(string root, Fixture fixture)
     {
         using var w = new World(root, fixture);
         var release = await w.CheckAsync();
-        Assert.Equal(fixture.Sha256, release.Sha256, "FDD fixture has the independently trusted hash");
+        Assert.Equal(fixture.Sha256, release.Sha256, "Non-bundle fixture has the independently trusted hash");
         await Assert.ThrowsAsync<InvalidDataException>(() => w.Service.DownloadAsync(release));
-        Assert.True(!File.Exists(w.Destination), "An FDD apphost must not be published even when size, hash, AMD64 PE and versions match.");
+        Assert.True(!File.Exists(w.Destination), "An ordinary apphost must not be published even when size, hash, AMD64 PE and versions match.");
         w.AssertNoIncompleteFiles();
         Directory.CreateDirectory(w.Service.DownloadDirectory);
         await File.WriteAllBytesAsync(w.Destination, fixture.Bytes);
         Assert.True(!await w.Service.ValidateDownloadAsync(new AppUpdateDownload(w.Destination, release)),
-            "An FDD apphost manually present at the canonical cache path must not become install-ready.");
+            "An ordinary apphost manually present at the canonical cache path must not become install-ready.");
         await Assert.ThrowsAsync<InvalidDataException>(() => w.Service.DownloadAsync(release));
-        Assert.Equal(2, w.Http.Count(w.Feed.ExecutableUri), "An invalid FDD cache must be rejected and fetched again rather than reused");
+        Assert.Equal(2, w.Http.Count(w.Feed.ExecutableUri), "An invalid non-bundle cache must be rejected and fetched again rather than reused");
         w.AssertNoIncompleteFiles();
     }
 

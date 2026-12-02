@@ -12,6 +12,7 @@ internal sealed class AppUpdateInstallerTransaction : IDisposable
     private readonly string _displaced;
     private readonly string _oldHash;
     private readonly AppUpdateRelease _release;
+    private readonly Action _ensureRuntimeCompatible;
     private readonly DirectoryPins _directories;
     private readonly FileIdentity _oldIdentity;
     private FileStream? _old;
@@ -33,9 +34,10 @@ internal sealed class AppUpdateInstallerTransaction : IDisposable
         return [prefix + ".original", prefix + ".previous"];
     }
 
-    private AppUpdateInstallerTransaction(string target, string oldHash, AppUpdateRelease release)
+    private AppUpdateInstallerTransaction(string target, string oldHash, AppUpdateRelease release, Action? ensureRuntimeCompatible)
     {
         _target = NormalizePath(target); _oldHash = oldHash; _release = release;
+        _ensureRuntimeCompatible = ensureRuntimeCompatible ?? (() => AppUpdateRuntimeCompatibility.EnsureAvailable(_target));
         _directories = new DirectoryPins(_target);
         var prefix = Path.Combine(Path.GetDirectoryName(_target)!, ".winkit-update-" + TransactionId);
         _stage = prefix + ".new"; _backup = prefix + ".original"; _displaced = prefix + ".previous";
@@ -44,9 +46,10 @@ internal sealed class AppUpdateInstallerTransaction : IDisposable
     }
 
     internal static async Task<AppUpdateInstallerTransaction> PrepareAsync(string target, string oldHash,
-        string package, AppUpdateRelease trusted, int parentPid, int coordinatorPid, CancellationToken ct)
+        string package, AppUpdateRelease trusted, int parentPid, int coordinatorPid, CancellationToken ct,
+        Action? ensureRuntimeCompatible = null)
     {
-        var transaction = new AppUpdateInstallerTransaction(target, oldHash, trusted);
+        var transaction = new AppUpdateInstallerTransaction(target, oldHash, trusted, ensureRuntimeCompatible);
         try
         {
             if (!string.Equals(await HashAsync(transaction._old!, ct).ConfigureAwait(false), oldHash, StringComparison.OrdinalIgnoreCase))
@@ -69,6 +72,7 @@ internal sealed class AppUpdateInstallerTransaction : IDisposable
             if (!string.Equals(await HashAsync(transaction._protectedOld, ct).ConfigureAwait(false), oldHash, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("无法保护原程序，更新已停止。");
             EnsureNoOtherInstances(target, parentPid, coordinatorPid);
+            transaction._ensureRuntimeCompatible();
             return transaction;
         }
         catch { transaction.Dispose(); throw; }
@@ -109,6 +113,7 @@ internal sealed class AppUpdateInstallerTransaction : IDisposable
             throw new InvalidDataException("原程序在替换前已变化。");
         _originalAvailableAtTarget = true;
         ct.ThrowIfCancellationRequested();
+        _ensureRuntimeCompatible(); // Recheck after preparation, immediately before the first rename.
         try
         {
             // Windows has no compare-file-ID-and-replace API. Move the fixed original object to a unique

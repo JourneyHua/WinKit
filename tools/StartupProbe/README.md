@@ -50,11 +50,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/StartupProbe/Test-
 
 身份策略回归只加载实际的纯策略函数，覆盖普通同级、High 观察器与 Medium 应用、错误 SID、错误 RID 和不支持的观察器；不会启动应用或更改 token。
 
-## 打包 motion 冒烟的有界等待
+## 有界进程等待
 
-`build-variants.ps1` 的 motion 冒烟使用 `Invoke-BoundedProcess.ps1`，要求 PowerShell 7.4+。默认最多等待 90 秒，可用 `-MotionSmokeTimeoutSeconds 1..600` 调整。脚本记录本次启动的 PID、UTC 创建时间、实际映像路径和退出码，并保留原始进程句柄；超时后仅在原进程仍存活且身份再次匹配时终止该进程，回收等待最多五秒，不按名称终止，也不终止进程树。
+`Invoke-BoundedProcess.ps1` 供调用方在指定时限内运行进程，要求 PowerShell 7.4+。调用时使用 `-TimeoutSeconds` 指定上限。脚本记录本次启动的 PID、UTC 创建时间、实际映像路径和退出码，并保留原始进程句柄；超时后仅在原进程仍存活且身份再次匹配时终止该进程，回收等待最多五秒，不按名称终止，也不终止进程树。
 
-每次 motion 运行会在输出目录创建唯一的 `<变体>-smoke-<id>` 目录，保留 `process.json`、标准输出、标准错误和应用生成的 `motion.log`。这些诊断不在构建 scratch 内，打包失败后的 scratch 清理不会删除它们。进程若在原生映像可查询前已经退出，身份字段可能为空，但退出码和输出仍会保留；无法核实身份的存活进程不会被强制终止，并在报告中记录拒绝清理。
+调用方指定报告和标准输出/错误的保存位置，并负责保留诊断。进程若在原生映像可查询前已经退出，身份字段可能为空，但退出码和输出仍会保留；无法核实身份的存活进程不会被强制终止，并在报告中记录拒绝清理。
 
 专项夹具只启动系统 PowerShell 子进程，不启动 WinKit、发布 EXE 或调整权限和设置：
 

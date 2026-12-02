@@ -165,7 +165,9 @@ try {
     }
     if (-not [System.IO.File]::Exists($reportPath)) { throw 'The probe exited successfully without its required handshake report.' }
     $report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
-    if ($report.SchemaVersion -ne 1 -or $report.ExpectedVersion -cne $ExpectedVersion -or
+    if ($report.SchemaVersion -ne 2 -or $report.Deployment -cne 'framework-dependent-single-file' -or
+        $report.RequiredRuntime -cne 'Microsoft.WindowsDesktop.App/10.0/win-x64' -or -not $report.RuntimeCompatibilityChecked -or
+        $report.ExpectedVersion -cne $ExpectedVersion -or
         $report.ReleaseVersion -cne $ExpectedVersion -or -not $report.ReadyHandshake -or -not $report.ExitAllowed -or
         $report.ProcessId -ne $oldProcess.Id -or
         -not [string]::Equals([System.IO.Path]::GetFullPath($report.TargetPath), $target, [StringComparison]::OrdinalIgnoreCase) -or

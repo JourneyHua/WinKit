@@ -57,7 +57,7 @@ public sealed class AppUpdateInstaller
         notice = null;
         if (args.Length != 4 || args[0] != ResultSwitch || args[1] is not ("updated" or "failed") ||
             !AppUpdateVersion.TryParse(args[2], out _, out var prerelease) || prerelease ||
-            args[3] is not ("complete" or "replace-failed" or "restart-failed" or "verification-failed" or "busy")) return false;
+            args[3] is not ("complete" or "replace-failed" or "restart-failed" or "verification-failed" or "busy" or "runtime-missing")) return false;
         if ((args[1] == "updated") != (args[3] is "complete" or "restart-failed")) return false;
         notice = new(args[1] == "updated", args[2], MessageForCode(args[3]));
         return true;
@@ -83,6 +83,7 @@ public sealed class AppUpdateInstaller
         if (!Path.GetExtension(target).Equals(".exe", StringComparison.OrdinalIgnoreCase) ||
             !IsSingleFileDeployment())
             throw new InvalidOperationException("请使用 WinKit 正式发布的独立单 EXE 版本进行原路径更新。");
+        AppUpdateRuntimeCompatibility.EnsureAvailable(target);
         using var targetDirectories = new DirectoryPins(target);
         using var original = OpenReadPinned(target);
         var oldHash = await HashAsync(original, ct).ConfigureAwait(false);
@@ -273,7 +274,12 @@ public sealed class AppUpdateInstaller
                 recoveryPaths = ValidateRecoveryPaths(result, original.Path, transactionId);
                 recoveryConfirmed = true;
                 if (result.Code != "complete")
-                    throw result.Code == "busy" ? new FileInUseException() : new IOException("更新执行器未能完成替换。");
+                    throw result.Code switch
+                    {
+                        "busy" => new FileInUseException(),
+                        "runtime-missing" => new AppUpdateRuntimeMissingException(),
+                        _ => new IOException("更新执行器未能完成替换。")
+                    };
             }
             else
             {
@@ -462,6 +468,7 @@ public sealed class AppUpdateInstaller
     internal static string MessageForCode(string code) => code switch
     {
         "complete" => "WinKit 已更新到新版本。",
+        "runtime-missing" => AppUpdateRuntimeCompatibility.InstallationGuidance,
         "busy" => "另一个 WinKit 窗口、维护任务或其它程序仍在使用原文件；请先正常退出它，再重试。",
         "cancelled" => "更新已取消，当前窗口和原程序均已保留。",
         "permission" => "无法在原路径更新程序；请检查该目录的写入权限后重试。",
@@ -472,10 +479,11 @@ public sealed class AppUpdateInstaller
 
     internal static string RestartCode(bool updated, string code) => updated
         ? code == "restart-failed" ? code : "complete"
-        : code is "verification-failed" or "busy" ? code : "replace-failed";
+        : code is "verification-failed" or "busy" or "runtime-missing" ? code : "replace-failed";
 
     internal static string CodeFor(Exception ex) => ex switch
     {
+        AppUpdateRuntimeMissingException => "runtime-missing",
         FileInUseException => "busy",
         OperationCanceledException => "cancelled",
         UnauthorizedAccessException => "permission",

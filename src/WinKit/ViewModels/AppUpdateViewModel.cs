@@ -256,7 +256,7 @@ public sealed class AppUpdateViewModel : ObservableObject, IDisposable
                     ErrorText = "";
                 }
                 _release = release;
-                StatusText = IsReady ? "独立 EXE 已核验，可在方便时重启更新。" : "可下载完整独立 EXE；下载期间可继续工作，完成后由你选择重启更新。";
+                StatusText = IsReady ? "单文件 EXE 已核验，可在方便时重启更新。" : "可下载完整单文件 EXE；下载期间可继续工作，完成后由你选择重启更新。";
             }
         }
         catch (OperationCanceledException) { if (!_closed && _showCheckOutcome) StatusText = "已取消检查，可随时重试。"; }
@@ -265,7 +265,7 @@ public sealed class AppUpdateViewModel : ObservableObject, IDisposable
             if (!_closed && _showCheckOutcome)
             {
                 ErrorText = ex is InvalidDataException
-                    ? "兼容的 Windows x64 独立 EXE 或校验信息暂不可用。请稍后重新检查；若持续失败，请向发布者反馈以下详情。\n详情：" + ex.Message
+                    ? "兼容的 Windows x64 单文件 EXE 或校验信息暂不可用。请稍后重新检查；若持续失败，请向发布者反馈以下详情。\n详情：" + ex.Message
                     : "检查失败，可稍后点击“检查更新”重试。详情：" + ex.Message;
                 StatusText = "当前程序未更改，可重新检查。";
             }
@@ -282,7 +282,7 @@ public sealed class AppUpdateViewModel : ObservableObject, IDisposable
         _isDownloading = true;
         DownloadPercent = 0;
         ProgressText = "";
-        StatusText = "正在下载完整独立 EXE；你可以继续使用工具。";
+        StatusText = "正在下载完整单文件 EXE；你可以继续使用工具。";
         _operation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         NotifyState();
         try
@@ -297,7 +297,7 @@ public sealed class AppUpdateViewModel : ObservableObject, IDisposable
             _download = await _service.DownloadAsync(release, progress, _operation.Token);
             if (_closed) return;
             DownloadPercent = 100;
-            StatusText = "独立 EXE 已下载并通过校验；点击“重启并更新”后才会替换当前程序。";
+            StatusText = "单文件 EXE 已下载并通过校验；点击“重启并更新”后才会替换当前程序。";
         }
         catch (OperationCanceledException) { if (!_closed) StatusText = "已取消下载。当前程序未更改，可重新下载。"; }
         catch (Exception ex)
@@ -305,7 +305,7 @@ public sealed class AppUpdateViewModel : ObservableObject, IDisposable
             if (!_closed)
             {
                 ErrorText = ex is InvalidDataException
-                    ? "独立 EXE 未通过完整性或兼容性校验。请先点击“检查更新”，再重新下载。\n详情：" + ex.Message
+                    ? "单文件 EXE 未通过完整性或兼容性校验。请先点击“检查更新”，再重新下载。\n详情：" + ex.Message
                     : "下载失败，可重新下载。详情：" + ex.Message;
                 StatusText = "当前程序未更改。";
             }
@@ -348,7 +348,9 @@ public sealed class AppUpdateViewModel : ObservableObject, IDisposable
                 _restartFailed = true;
                 if (ex is InvalidDataException) _download = null;
                 ErrorText = "无法开始更新：" + ex.Message;
-                StatusText = IsReady ? "当前窗口保留，可以重试。" : "当前窗口保留，请重新下载。";
+                StatusText = ex is AppUpdateRuntimeMissingException
+                    ? "当前程序和版本已保留。请手动安装 x64 .NET 10 Windows Desktop Runtime 后重试。"
+                    : IsReady ? "当前窗口保留，可以重试。" : "当前窗口保留，请重新下载。";
             }
         }
         finally { _isPreparing = false; EndOperation(); }

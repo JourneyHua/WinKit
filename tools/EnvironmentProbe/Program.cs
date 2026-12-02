@@ -19,19 +19,26 @@ internal static class Program
     private static int _checks;
     private static string _root = "";
     [STAThread]
-    public static int Main()
+    public static int Main(string[] args)
     {
         _root = Path.Combine(AppContext.BaseDirectory, "fixtures-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_root);
         try
         {
             Console.WriteLine("EnvironmentProbe: fake runners/local PowerShell remoting stand-ins; no installs, removals or remote connections.");
+            if (args.Contains("--automatic-metadata"))
+            {
+                AutomaticMetadata();
+                Console.WriteLine($"PASS: {_checks} automatic metadata assertions.");
+                return 0;
+            }
             CatalogAndTransport();
             WinRmExitStatusAsync().GetAwaiter().GetResult();
             DetectionAndProvenanceAsync().GetAwaiter().GetResult();
             PlanGatesAsync().GetAwaiter().GetResult();
             TargetsAndRegistriesAsync().GetAwaiter().GetResult();
             ConfigurationAsync().GetAwaiter().GetResult();
+            AutomaticMetadata();
             ViewAndLifecycle();
             Console.WriteLine($"PASS: {_checks} assertions across catalog, quoting, provenance, plans, targets, config and WPF view.");
             return 0;
@@ -145,11 +152,22 @@ internal static class Program
         Check(Tool(await service.DetectAsync(EnvironmentTarget.Local), "python").Presence == ToolPresence.Unknown, "truncated valid JSON not absent");
         r.ProbeOutput = null; r.ProbeTruncated = false;
         var deep = await service.DetectAsync(EnvironmentTarget.Local, deep: true);
-        Check(Tool(deep, "codex") is { SourceManager: "npm", SourcePackage: "@openai/codex", Version: "1.0.0" }, "npm current package and prefix confirmed");
+        Check(Tool(deep, "codex") is { SourceManager: "npm", SourcePackage: "@openai/codex", Version: "fixture-version", PackageVersion: "1.0.0" }, "npm current package and prefix confirmed");
         r.Paths["codex"] = @"D:\other\codex.cmd";
         Check(Tool(await service.DetectAsync(EnvironmentTarget.Local, deep: true), "codex").SourceManager == "来源冲突", "PATH prefix collision blocks source inference");
+        r.Paths["codex"] = @"C:\Fake\npm\nested\codex.cmd";
+        var nested = await service.DetectAsync(EnvironmentTarget.Local, deep: true);
+        Check(Tool(nested, "codex") is { SourceManager: "来源冲突", PackageVersion: "1.0.0", Presence: ToolPresence.Installed }, "nested npm path is not accepted as package ownership");
+        Throws<InvalidOperationException>(() => service.CreatePlan(nested, Tool(nested, "codex"), ToolAction.Update), "ambiguous nested path cannot enable management");
+        r.Paths["codex"] = @"C:\Fake\npm\npm.cmd";
+        Check(Tool(await service.DetectAsync(EnvironmentTarget.Local, deep: true), "codex").SourceManager == "来源冲突", "another command under npm prefix cannot claim this executable");
+        r.Paths.Remove("codex");
+        var registration = await service.DetectAsync(EnvironmentTarget.Local, deep: true);
+        Check(Tool(registration, "codex") is { Presence: ToolPresence.Installed, Executable: "", PackageVersion: "1.0.0", SourceManager: "来源冲突" } && Tool(registration, "codex").VersionEvidence.Contains("只有包管理器登记"), "npm registration without executable stays distinct from path evidence");
+        Throws<InvalidOperationException>(() => service.CreatePlan(registration, Tool(registration, "codex"), ToolAction.Uninstall), "package-only evidence cannot enable executable management");
         r.Paths["codex"] = @"C:\Fake\npm\codex.cmd"; r.NpmPrefix = "relative";
-        Check(Tool(await service.DetectAsync(EnvironmentTarget.Local, deep: true), "codex").SourceManager == "", "invalid npm prefix blocks inference");
+        var invalidPrefix = Tool(await service.DetectAsync(EnvironmentTarget.Local, deep: true), "codex");
+        Check(invalidPrefix.SourceManager == "" && invalidPrefix.PackageVersion == "1.0.0" && invalidPrefix.RegisteredSource.Contains("npm") && invalidPrefix.SourceEvidence.Contains("prefix 未确认"), "invalid npm prefix preserves registration while blocking source inference");
         r.NpmPrefix = @"C:\Fake\npm"; r.NpmSuccess = false;
         Check(Tool(await service.DetectAsync(EnvironmentTarget.Local, deep: true), "codex").SourceManager == "", "failed npm list not authoritative");
         r.NpmSuccess = true; r.Paths["amp"] = @"C:\Fake\npm\amp.cmd"; r.Packages["@sourcegraph/amp"] = "0.9.0";
@@ -163,10 +181,15 @@ internal static class Program
         Check(Tool(uv, "aider") is { SourceManager: "uv", SourcePackage: "aider-chat" }, "uv inventory plus tool bin root");
         r.Paths["aider"] = @"D:\other\aider.exe";
         Check(Tool(await service.DetectAsync(EnvironmentTarget.Local, deep: true), "aider").SourceManager == "来源冲突", "uv executable mismatch blocked");
+        r.Paths["aider"] = @"C:\Fake\uvbin\nested\aider.exe";
+        Check(Tool(await service.DetectAsync(EnvironmentTarget.Local, deep: true), "aider").SourceManager == "来源冲突", "uv nested path cannot establish executable ownership");
+        r.Paths.Remove("aider");
+        var uvRegistration = Tool(await service.DetectAsync(EnvironmentTarget.Local, deep: true), "aider");
+        Check(uvRegistration.Executable.Length == 0 && uvRegistration.SourceManager == "来源冲突" && uvRegistration.RegisteredSource.Contains("uv"), "uv registration without executable cannot claim managed source");
         r.Paths["winget"] = @"C:\Fake\winget.exe"; r.Paths["code"] = @"C:\Fake\code.cmd";
         r.WingetOutput = "Git Git.Git 2.50.0 winget\n"; r.Extensions = "Continue.continue@1.2.3\n";
         var extra = await service.DetectAsync(EnvironmentTarget.Local, deep: true);
-        Check(Tool(extra, "git").SourceText.Contains("产品匹配") && Tool(extra, "git").Evidence.Contains("不证明"), "winget identity match does not promise PATH origin");
+        Check(Tool(extra, "git").SourceText.Contains("产品匹配") && Tool(extra, "git").SourceEvidence.Contains("不证明"), "winget identity match does not promise PATH origin");
         Check(Tool(extra, "continue").SourceManager == "code" && Tool(extra, "cline").Presence == ToolPresence.NotFound, "extension inventory explicit default profile");
         Check(!ToolManagementService.IsCompletePathProbe("python\t/usr/bin/python\n", EnvironmentPlatform.Posix) && ToolManagementService.IsCompletePathProbe("WINKIT_PATH_DONE\n", EnvironmentPlatform.Posix), "POSIX completion sentinel required");
         Check(ToolManagementService.ParsePathProbe("python\t/usr/bin/python3\nWINKIT_PATH_DONE\n", EnvironmentPlatform.Posix)["python"] == "/usr/bin/python3", "POSIX parser bounded path format");
@@ -307,6 +330,48 @@ internal static class Program
         await ThrowsAsync<InvalidOperationException>(() => configs.CreateBackupAsync([row], Path.Combine(_root, "stale-local.json")), "remote scan invalidates stale local backup authorization");
         Console.WriteLine("PASS: temporary-file config metadata, redaction, atomic merge and confirmation receipts");
     }
+    private static void AutomaticMetadata()
+    {
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+        static TaskCompletionSource<bool> Gate() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runner = new FakeRunner { VersionGate = Gate(), SourceGate = Gate() };
+        var busy = new List<bool>();
+        using var vm = new EnvironmentManagerViewModel(_ => { }, busy.Add, runner, Registry("auto"), Paths("auto"), Path.Combine(_root, "autohome"));
+        DetectedTool Codex() => vm.Tools.Single(x => x.Definition.Id == "codex");
+        vm.OnActivated(); PumpUntil(() => vm.Tools.Count >= 70);
+        Check(vm.IsWorking && Codex().Presence == ToolPresence.Installed && Codex().Version == "未查询版本", "discovered tools are visible before blocked metadata finishes");
+        runner.SourceGate.SetResult(true); PumpUntil(() => Codex().SourceManager == "npm");
+        Check(vm.IsWorking && Codex().Version == "未查询版本", "source enrichment does not wait for version commands");
+        vm.SelectedTool = Codex(); runner.VersionGate.SetResult(true); PumpUntil(() => !vm.IsWorking);
+        Console.WriteLine($"Initial activation: presence={Codex().Presence}; version={Codex().Version}; source={Codex().SourceManager}; commands={runner.Calls.Count}");
+        Check(Codex().Version == "fixture-version" && Codex().SourceManager == "npm", "initial activation automatically enriches version and source without deep detect");
+        Check(Codex().PackageVersion == "1.0.0" && Codex().VersionEvidence.Contains("可执行路径"), "executable version and registered package version remain independent");
+        Check(vm.SelectedTool?.Definition.Id == "codex", "progressive replacement preserves selected tool");
+        runner.VersionGate = null; runner.SourceGate = Gate();
+        vm.Refresh(); PumpUntil(() => Codex().Version == "fixture-version");
+        Check(vm.IsWorking && Codex().SourceManager.Length == 0, "normal refresh publishes version while source inventory is blocked");
+        runner.SourceGate.SetResult(true); PumpUntil(() => !vm.IsWorking);
+        Check(Codex().Version == "fixture-version" && Codex().SourceManager == "npm", "normal refresh automatically enriches version and source without deep detect");
+        runner.SourceGate = null; runner.VersionResult = new(-1, TimedOut: true);
+        vm.Refresh(); PumpUntil(() => !vm.IsWorking);
+        Check(Codex().Presence == ToolPresence.Installed && Codex().Version == "版本未确认" && Codex().VersionEvidence.Contains("超时") && Codex().SourceManager == "npm", "version timeout preserves detected presence and independent source with explicit reason");
+        runner.VersionResult = null; runner.NpmSuccess = false;
+        vm.Refresh(); PumpUntil(() => !vm.IsWorking);
+        Check(Codex().Presence == ToolPresence.Installed && Codex().Version == "fixture-version" && Codex().SourceManager.Length == 0 && Codex().SourceEvidence.Contains("命令返回"), "failed source inventory preserves presence and executable version with explicit reason");
+        runner.NpmSuccess = true; vm.DeepDetectCommand.Execute(null); PumpUntil(() => !vm.IsWorking);
+        Check(Codex().SourceManager == "npm", "deep detect remains an explicit metadata retry");
+        runner.VersionGate = Gate(); runner.SourceGate = Gate();
+        vm.Refresh(); PumpUntil(() => vm.Tools.Count >= 70 && Codex().Version == "未查询版本");
+        vm.CancelCommand.Execute(null); PumpUntil(() => !vm.IsWorking);
+        Check(runner.CancellationObserved && Codex().Presence == ToolPresence.Installed && Codex().VersionEvidence.Contains("取消") && Codex().SourceEvidence.Contains("取消"), "cancel keeps discoveries and marks incomplete fields explicitly");
+        runner.VersionGate = Gate(); runner.SourceGate = null; runner.IgnoreMetadataCancellation = true;
+        vm.Refresh(); PumpUntil(() => vm.Tools.Count >= 70 && Codex().SourceManager == "npm");
+        vm.SelectedTarget = Ssh; runner.VersionGate.SetResult(true); PumpUntil(() => !vm.IsWorking);
+        Check(vm.Tools.Count == 0 && vm.SelectedTarget == Ssh && !runner.Calls.Any(c => c.Executable == "ssh.exe"), "late metadata cannot repopulate switched target or auto-connect it");
+        Check(busy.Count == 0 && runner.Mutations == 0, "automatic metadata never locks navigation or executes management mutations");
+        Console.WriteLine("PASS: real ViewModel automatic metadata, progressive independent fields, retries, cancellation and stale target safety");
+    }
+
     private static void ViewAndLifecycle()
     {
         var app = new Application();
@@ -318,7 +383,7 @@ internal static class Program
         using var vm = new EnvironmentManagerViewModel(_ => { }, busy.Add, runner, Registry("vm"), Paths("vm"), Path.Combine(_root, "vmhome"));
         Check(runner.Calls.IsEmpty && vm.Tools.Count == 0, "constructor performs no command scan");
         vm.OnActivated(); PumpUntil(() => !vm.IsWorking);
-        Check(vm.Tools.Count >= 70 && runner.Calls.All(c => !c.Arguments.Contains("--exec") && c.Executable != "ssh.exe"), "first activation local finite path probe only");
+        Check(vm.Tools.Count >= 70 && runner.Calls.All(c => !c.Arguments.Contains("--exec") && c.Executable != "ssh.exe"), "first activation stays local while automatically enriching metadata");
         Check(busy.Count == 0, "read scan does not lock global navigation");
         vm.DeepDetectCommand.Execute(null); PumpUntil(() => !vm.IsWorking);
         vm.SelectedTool = vm.Tools.Single(x => x.Definition.Id == "codex");
@@ -328,6 +393,15 @@ internal static class Program
         var view = new EnvironmentManagerView { DataContext = vm, Width = 1120, Height = 700, Background = (Brush)app.Resources["Brush.Window"] };
         var bindingErrors = new BindingErrors(); PresentationTraceSources.DataBindingSource.Listeners.Add(bindingErrors);
         view.Measure(new Size(1120, 700)); view.Arrange(new Rect(0, 0, 1120, 700)); view.UpdateLayout();
+        runner.VersionGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        runner.SourceGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        vm.Refresh(); PumpUntil(() => !vm.IsWorking || vm.Tools.Any(t => t.Definition.Id == "codex" && t.Version == "未查询版本"));
+        Console.WriteLine($"Bound refresh: working={vm.IsWorking}; target={vm.SelectedTarget?.Id ?? "<null>"}; tools={vm.Tools.Count}; summary={vm.SummaryText}; error={vm.ErrorText}");
+        var grid = Descendants<DataGrid>(view).Single();
+        Check(vm.IsWorking && grid.IsEnabled && vm.SelectedTarget?.Id == EnvironmentTarget.Local.Id, "bound WPF view keeps discovered rows readable during metadata enrichment");
+        vm.SelectedTool = vm.Tools.Single(t => t.Definition.Id == "codex");
+        runner.SourceGate.SetResult(true); runner.VersionGate.SetResult(true); PumpUntil(() => !vm.IsWorking);
+        Check(vm.SelectedTool is { Version: "fixture-version", SourceManager: "npm" } && vm.SelectedTarget?.Id == EnvironmentTarget.Local.Id, "bound WPF refresh preserves target and selected tool through progressive replacements");
         var tabs = Descendants<TabControl>(view).Single();
         foreach (var index in new[] { 0, 1, 2 }) { tabs.SelectedIndex = index; view.UpdateLayout(); Check(tabs.SelectedContent is not null, "tab content loaded with production resources"); }
         tabs.SelectedIndex = 0; view.UpdateLayout();
@@ -379,11 +453,22 @@ internal static class Program
         public int Mutations { get; private set; }
         public bool BlockPathProbe { get; set; }
         public bool CancellationObserved { get; private set; }
+        public TaskCompletionSource<bool>? VersionGate { get; set; }
+        public TaskCompletionSource<bool>? SourceGate { get; set; }
+        public bool IgnoreMetadataCancellation { get; set; }
+        public EnvironmentCommandResult? VersionResult { get; set; }
         public EnvironmentCommandResult ManagementResult { get; set; } = new(0);
         public async Task<EnvironmentCommandResult> RunAsync(EnvironmentCommand command, CancellationToken cancellationToken = default)
         {
             if (cancellationToken.IsCancellationRequested) return new(-1, Cancelled: true);
             Calls.Enqueue(command); var script = Script(command); EnvironmentCommandResult result;
+            var versionQuery = script.Contains("'--version'") || script.Contains("'-version'") || script.Contains("'version'");
+            var metadataGate = versionQuery ? VersionGate : script.Contains("'ls' '--global'") ? SourceGate : null;
+            if (metadataGate is not null)
+            {
+                try { await metadataGate.Task.WaitAsync(IgnoreMetadataCancellation ? CancellationToken.None : cancellationToken); }
+                catch (OperationCanceledException) { CancellationObserved = true; return new(-1, Cancelled: true); }
+            }
             if (BlockPathProbe && script.Contains("$items="))
             {
                 try { await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken); }
@@ -402,7 +487,7 @@ internal static class Program
             else if (script.Contains("'list' '--disable-interactivity'")) result = new(0, WingetOutput);
             else if (script.Contains("'--list-extensions'")) result = new(0, Extensions);
             else if (script.Contains("'install'") || script.Contains("'uninstall'") || script.Contains("'upgrade'")) { Mutations++; result = ManagementResult; }
-            else if (script.Contains("'--version'") || script.Contains("'-version'") || script.Contains("'version'")) result = new(0, "fixture-version");
+            else if (script.Contains("'--version'") || script.Contains("'-version'") || script.Contains("'version'")) result = VersionResult ?? new(0, "fixture-version");
             else if (script.Contains("python3 -c")) result = new(0, "[]");
             else throw new InvalidOperationException("Unexpected fake command: " + command.Preview);
             return result;

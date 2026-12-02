@@ -42,14 +42,15 @@ public sealed record ManagedToolDefinition(string Id, string Name, ManagedToolKi
     string Notes = "", string[]? KnownPaths = null, string[]? LegacyNpmPackages = null);
 
 public sealed record DetectedTool(ManagedToolDefinition Definition, ToolPresence Presence, string Version,
-    string Executable, string SourceManager, string Evidence, string Scope = "未知", string SourcePackage = "")
+    string Executable, string SourceManager, string Evidence, string Scope = "未知", string SourcePackage = "",
+    string VersionEvidence = "", string SourceEvidence = "", string RegisteredSource = "", string PackageVersion = "")
 {
     public string Name => Definition.Name;
     public string KindText => Definition.Kind.Display();
     public string Group => Definition.Group;
     public string StatusText => Presence switch { ToolPresence.Installed => "已发现", ToolPresence.NotFound => "未在检测范围发现", ToolPresence.Unsupported => "此目标不支持", _ => "未知" };
-    public string SourceText => string.IsNullOrEmpty(SourceManager) ? "来源未确认" : (SourceManager == "winget" ? "WinGet 产品匹配" : SourceManager) + (SourcePackage.Length > 0 ? " · " + SourcePackage : "");
-    public string Detail => $"{Definition.Notes}\n{Evidence}\n路径：{Executable}\n作用域：{Scope}\n官网：{Definition.OfficialUrl}";
+    public string SourceText => string.IsNullOrEmpty(SourceManager) ? "来源未确认" : (SourceManager switch { "winget" => "WinGet 产品匹配（非 PATH 来源）", "npm" => "npm 登记/命令路径匹配", "uv" => "uv 登记/命令路径匹配", _ => SourceManager }) + (SourcePackage.Length > 0 ? " · " + SourcePackage : "");
+    public string Detail => $"{Definition.Notes}\n{Evidence}\n可执行路径：{(Executable.Length == 0 ? "未发现；包登记不证明 PATH 命中" : Executable)}\n版本证据：{(VersionEvidence.Length == 0 ? "等待版本查询或没有可查询的可执行路径" : VersionEvidence)}\n来源证据：{(SourceEvidence.Length == 0 ? "等待来源核实" : SourceEvidence)}\n包管理器登记：{(RegisteredSource.Length == 0 ? "未确认" : RegisteredSource)}\n登记版本：{(PackageVersion.Length == 0 ? "未确认" : PackageVersion)}\n作用域：{Scope}\n官网：{Definition.OfficialUrl}";
     public string SearchText => $"{Name} {Group} {KindText} {Definition.Id} {Version} {SourceManager}";
     public string SupportText => DevelopmentPackageEvidence.Describe(Definition);
 }

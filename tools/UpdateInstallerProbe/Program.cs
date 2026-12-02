@@ -11,7 +11,7 @@ internal static class Program
     {
         if (args.Length != 2 || args[0] != "--fixture")
         {
-            Console.Error.WriteLine("Usage: dotnet run --project tools/UpdateInstallerProbe/UpdateInstallerProbe.csproj -- --fixture <published self-contained WinKit.exe>");
+            Console.Error.WriteLine("Usage: dotnet run --project tools/UpdateInstallerProbe/UpdateInstallerProbe.csproj -- --fixture <published framework-dependent single-file WinKit.exe>");
             return 2;
         }
         if (!OperatingSystem.IsWindows())
@@ -34,7 +34,11 @@ internal static class Program
                 ("helper sweeps remove only idle owned images and reject links", () => HelperCleanupAsync(root)),
                 ("recovery paths are normalized, bounded and isolated", () => RecoveryPathsAsync(root)),
                 ("renamed handles retain exact path and file identity", () => RenameIdentityAsync(root)),
-                ("successful original-path replacement and complete cleanup", () => SuccessAsync(root, fixture)),
+                ("successful FDD original-path replacement and complete cleanup", () => SuccessAsync(root, fixture)),
+                ("runtime roots and roll-forward follow x64 host selection", () => RuntimePolicyAsync(root)),
+                ("runtime files reject corruption, wrong architecture and unresolved Core patch", () => RuntimeFilesAsync(root)),
+                ("missing runtime refuses Prepare and preserves original", () => MissingRuntimeAsync(root, fixture, afterPrepare: false)),
+                ("runtime removed after Prepare refuses Apply and preserves original", () => MissingRuntimeAsync(root, fixture, afterPrepare: true)),
                 ("prepared handles prevent target, staging and ancestor mutation", () => PinsAsync(root, fixture)),
                 ("Dispose without Apply preserves original and cleans protection", () => AbandonAsync(root, fixture)),
                 ("cancelled Prepare preserves the original", () => CancelPrepareAsync(root, fixture)),
@@ -118,6 +122,11 @@ internal static class Program
     {
         var busy = new AppUpdateInstallerNative.FileInUseException();
         Assert.Equal("busy", AppUpdateInstaller.CodeFor(busy), "Instance occupancy has a typed busy code");
+        Assert.Equal("runtime-missing", AppUpdateInstaller.CodeFor(new AppUpdateRuntimeMissingException()), "Runtime refusal has a typed code");
+        Assert.Equal("runtime-missing", AppUpdateInstaller.RestartCode(false, "runtime-missing"), "The retained original preserves runtime refusal");
+        Assert.True(AppUpdateInstaller.TryReadRestartNotice([AppUpdateInstaller.ResultSwitch, "failed", "1.18.0", "runtime-missing"], out var missingNotice)
+            && missingNotice is { Updated: false } && missingNotice.Message.Contains("x64 .NET 10", StringComparison.Ordinal)
+            && missingNotice.Message.Contains("手动安装", StringComparison.Ordinal), "Runtime refusal explains manual installation and retained version.");
         Assert.Equal("busy", AppUpdateInstaller.RestartCode(false, "busy"), "Restarting the old image preserves busy");
         Assert.Equal("restart-failed", AppUpdateInstaller.RestartCode(true, "restart-failed"), "A new image retry preserves restart failure");
         Assert.True(AppUpdateInstaller.TryReadRestartNotice([AppUpdateInstaller.ResultSwitch, "failed", "1.17.0", "busy"], out var busyNotice) &&
@@ -132,6 +141,8 @@ internal static class Program
         using var sender = new AppUpdateInstallerPipe(writer, capability);
         await sender.SendAsync(new() { Kind = "error", Code = "busy" }, CancellationToken.None);
         await Assert.ThrowsAsync<AppUpdateInstallerNative.FileInUseException>(() => reader.ExpectAsync("ready", CancellationToken.None));
+        await sender.SendAsync(new() { Kind = "error", Code = "runtime-missing" }, CancellationToken.None);
+        await Assert.ThrowsAsync<AppUpdateRuntimeMissingException>(() => reader.ExpectAsync("ready", CancellationToken.None));
     }
 
     private static async Task HelperCleanupAsync(string root)
@@ -228,6 +239,127 @@ internal static class Program
         Assert.Equal(fixture.Size, new FileInfo(w.Target).Length, "Installed size is exact");
         Assert.Equal(fixture.Hash, await Fixture.HashAsync(w.Package), "Applying must not alter or consume the downloaded package");
         Assert.Equal(1, Directory.EnumerateFiles(w.AppDirectory).Count(), "No DLL, runtime, backup or stage is left beside the single EXE");
+        w.AssertClean();
+    }
+
+    private static Task RuntimePolicyAsync(string root)
+    {
+        var environmentRoot = Path.Combine(root, "runtime-env-x64");
+        var genericRoot = Path.Combine(root, "runtime-env-generic");
+        var registeredRoot = Path.Combine(root, "runtime-registered");
+        var defaultRoot = Path.Combine(root, "runtime-default");
+        foreach (var directory in new[] { environmentRoot, genericRoot, registeredRoot, defaultRoot }) Directory.CreateDirectory(directory);
+        string? EnvironmentRoot(string name) => name == "DOTNET_ROOT_X64" ? environmentRoot : name == "DOTNET_ROOT" ? genericRoot : null;
+        Assert.Equal(environmentRoot, AppUpdateRuntimeCompatibility.ResolveRoot(EnvironmentRoot, () => registeredRoot, defaultRoot), "x64 environment root wins");
+        Assert.True(!AppUpdateRuntimeCompatibility.IsCompatibleRoot(environmentRoot), "An existing but empty winning root is incompatible, never merged with another root.");
+        Directory.Delete(environmentRoot);
+        Assert.Equal(genericRoot, AppUpdateRuntimeCompatibility.ResolveRoot(EnvironmentRoot, () => registeredRoot, defaultRoot), "A missing x64 root allows generic DOTNET_ROOT");
+        Directory.Delete(genericRoot);
+        Assert.Equal(registeredRoot, AppUpdateRuntimeCompatibility.ResolveRoot(EnvironmentRoot, () => registeredRoot, defaultRoot), "Registered x64 installation precedes default");
+        Directory.Delete(registeredRoot);
+        Assert.Equal(registeredRoot, AppUpdateRuntimeCompatibility.ResolveRoot(EnvironmentRoot, () => registeredRoot, defaultRoot), "An invalid registered installation does not fall back");
+        Assert.Equal(defaultRoot, AppUpdateRuntimeCompatibility.ResolveRoot(_ => null, () => null, defaultRoot), "Default is used only without higher-priority roots");
+        Assert.True(AppUpdateRuntimeCompatibility.IsSupportedRollForward(null, null)
+            && AppUpdateRuntimeCompatibility.IsSupportedRollForward("LatestPatch", "0")
+            && AppUpdateRuntimeCompatibility.IsSupportedRollForward("Minor", null), "Stable normal patch policies are accepted.");
+        foreach (var policy in new[] { "Disable", "Major", "LatestMajor", "LatestMinor", "invalid" })
+            Assert.True(!AppUpdateRuntimeCompatibility.IsSupportedRollForward(policy, null), "An unsupported environment policy cannot produce a readiness claim: " + policy);
+        Assert.True(!AppUpdateRuntimeCompatibility.IsSupportedRollForward(null, "1"), "Preview runtime selection is not claimed compatible.");
+        return Task.CompletedTask;
+    }
+
+    private static async Task RuntimeFilesAsync(string root)
+    {
+        // Read installed runtime files, copy only the inspected set into an owned disposable tree.
+        // Never alter an environment variable, registered installation or original runtime file.
+        var sourceCore = System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory();
+        var installed = Path.GetFullPath(Path.Combine(sourceCore, "..", "..", ".."));
+        string LatestStable(string directory, bool framework) => Directory.GetDirectories(directory)
+            .Select(item => (Path: item, Version: Version.TryParse(Path.GetFileName(item), out var version) ? version : null))
+            .Where(item => item.Version is not null && item.Version.Build >= 0 && item.Version.Revision < 0
+                && (!framework || item.Version is { Major: 10, Minor: 0 }))
+            .OrderByDescending(item => item.Version).First().Path;
+        var sourceDesktop = LatestStable(Path.Combine(installed, "shared", "Microsoft.WindowsDesktop.App"), framework: true);
+        var sourceHost = LatestStable(Path.Combine(installed, "host", "fxr"), framework: false);
+        var copy = Path.Combine(root, "isolated-runtime-files");
+        var core = Path.Combine(copy, "shared", "Microsoft.NETCore.App", Path.GetFileName(Path.TrimEndingDirectorySeparator(sourceCore)));
+        var desktop = Path.Combine(copy, "shared", "Microsoft.WindowsDesktop.App", Path.GetFileName(sourceDesktop));
+        var host = Path.Combine(copy, "host", "fxr", Path.GetFileName(sourceHost));
+        void CopySet(string source, string destination, params string[] names)
+        {
+            Directory.CreateDirectory(destination);
+            foreach (var name in names) File.Copy(Path.Combine(source, name), Path.Combine(destination, name));
+        }
+        CopySet(sourceCore, core, "Microsoft.NETCore.App.deps.json", "coreclr.dll", "clrjit.dll", "hostpolicy.dll", "System.Private.CoreLib.dll");
+        CopySet(sourceDesktop, desktop, "Microsoft.WindowsDesktop.App.deps.json", "Microsoft.WindowsDesktop.App.runtimeconfig.json",
+            "PresentationNative_cor3.dll", "wpfgfx_cor3.dll", "PresentationFramework.dll", "PresentationCore.dll", "WindowsBase.dll");
+        CopySet(sourceHost, host, "hostfxr.dll");
+        Assert.True(AppUpdateRuntimeCompatibility.IsCompatibleRoot(copy), "The inspected files from a valid x64 .NET10 Desktop installation are compatible.");
+        var nextHostMajor = Version.Parse(Path.GetFileName(sourceHost)).Major + 1;
+        var previewTwo = Path.Combine(copy, "host", "fxr", nextHostMajor + ".0.0-preview.2");
+        var previewTen = Path.Combine(copy, "host", "fxr", nextHostMajor + ".0.0-preview.10");
+        CopySet(sourceHost, previewTwo, "hostfxr.dll");
+        Directory.CreateDirectory(previewTen);
+        await File.WriteAllBytesAsync(Path.Combine(previewTen, "hostfxr.dll"), [0, 1, 2, 3]);
+        Assert.True(!AppUpdateRuntimeCompatibility.IsCompatibleRoot(copy), "hostfxr preview.10 outranks preview.2 numerically; a corrupt winning host cannot fall back.");
+        File.Copy(Path.Combine(sourceHost, "hostfxr.dll"), Path.Combine(previewTen, "hostfxr.dll"), overwrite: true);
+        Assert.True(AppUpdateRuntimeCompatibility.IsCompatibleRoot(copy), "A valid winning preview host can resolve the required stable frameworks.");
+        var invalidHost = Path.Combine(copy, "host", "fxr", (nextHostMajor + 1) + ".0.0-01");
+        Directory.CreateDirectory(invalidHost);
+        await File.WriteAllBytesAsync(Path.Combine(invalidHost, "hostfxr.dll"), [0, 1, 2, 3]);
+        Assert.True(AppUpdateRuntimeCompatibility.IsCompatibleRoot(copy), "Invalid SemVer directories are ignored by hostfxr resolution.");
+        var managed = Path.Combine(desktop, "PresentationCore.dll");
+        File.Move(managed, managed + ".held");
+        Assert.True(!AppUpdateRuntimeCompatibility.IsCompatibleRoot(copy), "Missing Desktop files cannot satisfy readiness.");
+        File.Move(managed + ".held", managed);
+        var native = Path.Combine(core, "coreclr.dll");
+        var originalNative = await File.ReadAllBytesAsync(native);
+        var wrongArchitecture = (byte[])originalNative.Clone();
+        var peOffset = BinaryPrimitives.ReadInt32LittleEndian(wrongArchitecture.AsSpan(0x3c, 4));
+        BinaryPrimitives.WriteUInt16LittleEndian(wrongArchitecture.AsSpan(peOffset + 4, 2), 0xAA64);
+        await File.WriteAllBytesAsync(native, wrongArchitecture);
+        Assert.True(!AppUpdateRuntimeCompatibility.IsCompatibleRoot(copy), "ARM64 runtime DLLs cannot satisfy the x64 apphost.");
+        await File.WriteAllBytesAsync(native, [0, 1, 2, 3]);
+        Assert.True(!AppUpdateRuntimeCompatibility.IsCompatibleRoot(copy), "Corrupted runtime DLLs cannot satisfy readiness.");
+        await File.WriteAllBytesAsync(native, originalNative);
+        var config = Path.Combine(desktop, "Microsoft.WindowsDesktop.App.runtimeconfig.json");
+        var originalConfig = await File.ReadAllTextAsync(config);
+        await File.WriteAllTextAsync(config, "{\"runtimeOptions\":{\"framework\":{\"name\":\"Microsoft.NETCore.App\",\"version\":\"10.0.999\"}}}");
+        Assert.True(!AppUpdateRuntimeCompatibility.IsCompatibleRoot(copy), "Desktop cannot claim readiness when its required Core patch is absent.");
+        await File.WriteAllTextAsync(config, originalConfig);
+        var wrongRuntime = Path.Combine(Path.GetDirectoryName(desktop)!, "11.0.0");
+        Directory.Move(desktop, wrongRuntime);
+        Assert.True(!AppUpdateRuntimeCompatibility.IsCompatibleRoot(copy), "A .NET11 desktop runtime is not a .NET10 substitute.");
+        Directory.Move(wrongRuntime, desktop);
+        Assert.True(AppUpdateRuntimeCompatibility.IsCompatibleRoot(copy), "Restoring the isolated compatible runtime permits readiness again.");
+    }
+
+    private static async Task MissingRuntimeAsync(string root, Fixture fixture, bool afterPrepare)
+    {
+        using var w = new World(root, fixture);
+        var available = afterPrepare;
+        var checks = 0;
+        void CheckRuntime()
+        {
+            checks++;
+            if (!available) throw new AppUpdateRuntimeMissingException();
+            AppUpdateRuntimeCompatibility.EnsureAvailable(w.Target);
+        }
+        if (afterPrepare)
+        {
+            using (var transaction = await w.PrepareAsync(runtimeCheck: CheckRuntime))
+            {
+                Assert.Equal(1, checks, "Prepare performs a runtime compatibility check");
+                available = false;
+                await Assert.ThrowsAsync<AppUpdateRuntimeMissingException>(() => transaction.ApplyAsync(0, CancellationToken.None));
+                Assert.True(File.Exists(w.Target), "Runtime refusal leaves the original path present while its exact handle is protected.");
+            }
+            Assert.Equal(2, checks, "Apply rechecks immediately before the first replacement rename");
+        }
+        else
+            await Assert.ThrowsAsync<AppUpdateRuntimeMissingException>(async () => { using var unexpected = await w.PrepareAsync(runtimeCheck: CheckRuntime); });
+        await w.AssertOriginalAsync();
+        Assert.Equal(fixture.Hash, await Fixture.HashAsync(w.Package), "Runtime refusal retains the verified candidate for retry");
         w.AssertClean();
     }
 
