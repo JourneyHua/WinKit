@@ -10,6 +10,7 @@ receives 32-bit DIB frames through 128px and a PNG-compressed 256px frame.
 from __future__ import annotations
 
 import argparse
+import math
 from io import BytesIO
 from pathlib import Path
 import struct
@@ -28,78 +29,72 @@ SUPERSAMPLE = 8
 
 
 def render_icon(size: int) -> Image.Image:
-    """Draw the same hand-built monogram with an optically heavier small W."""
-    scale = size * SUPERSAMPLE / 256
+    """Draw the selected modular core, with simpler 16-24px contours."""
     side = size * SUPERSAMPLE
+    scale = side / 256
+    image = Image.new("RGBA", (side, side))
 
-    def box(values):
-        return tuple(round(value * scale) for value in values)
+    def paint(mask, fill):
+        if isinstance(fill, tuple):
+            colors = [tuple(int(color[i:i + 2], 16) for i in (1, 3, 5)) for color in fill]
+            gradient = Image.new("RGBA", (256, 256))
+            pixels = gradient.load()
+            for y in range(256):
+                for x in range(256):
+                    progress = (0.36 * x + 0.64 * y) / 255
+                    pixels[x, y] = tuple(round(colors[0][i] * (1 - progress) + colors[1][i] * progress) for i in range(3)) + (255,)
+            layer = gradient.resize((side, side), Image.Resampling.BILINEAR)
+        else:
+            layer = Image.new("RGBA", (side, side), fill)
+        layer.putalpha(mask)
+        image.alpha_composite(layer)
 
-    # A small transparent gutter keeps the silhouette clear in both light and
-    # dark taskbars; the blue fills almost the full area at notification sizes.
-    gutter = 8 if size <= 24 else 12
-    radius = 47 if size <= 24 else 51
-    mask = Image.new("L", (side, side))
-    ImageDraw.Draw(mask).rounded_rectangle(
-        box((gutter, gutter, 256 - gutter, 256 - gutter)),
-        radius=round(radius * scale),
-        fill=255,
-    )
+    def polygon(points, fill):
+        mask = Image.new("L", (side, side))
+        ImageDraw.Draw(mask).polygon([(round(x * scale), round(y * scale)) for x, y in points], fill=255)
+        paint(mask, fill)
 
-    # A restrained azure-to-royal gradient gives the tile depth without
-    # relying on details that disappear when Windows chooses a smaller frame.
-    # Smooth color needs fewer samples than the silhouette and letter edges.
-    gradient_side = 256
-    image = Image.new("RGBA", (gradient_side, gradient_side))
-    pixels = image.load()
-    for y in range(gradient_side):
-        for x in range(gradient_side):
-            progress = min(1.0, max(0.0, (0.36 * x + 0.64 * y) / (gradient_side - 1)))
-            glow = max(0.0, 1.0 - ((x / gradient_side - 0.23) ** 2 + (y / gradient_side - 0.12) ** 2) ** 0.5 * 1.6)
-            pixels[x, y] = (
-                round(42 - 16 * progress + 5 * glow),
-                round(132 - 54 * progress + 6 * glow),
-                round(241 - 25 * progress + 5 * glow),
-                255,
-            )
-    image = image.resize((side, side), Image.Resampling.BILINEAR)
-    image.putalpha(mask)
-
-    draw = ImageDraw.Draw(image)
-    if size >= 32:
-        # The inset highlight follows the tile; never an external drop shadow.
-        draw.rounded_rectangle(
-            box((gutter + 1, gutter + 1, 255 - gutter, 255 - gutter)),
-            radius=round((radius - 1) * scale),
-            outline=(117, 186, 255, 96),
-            width=max(1, round(1.2 * scale)),
+    def rectangle(bounds, radius, fill):
+        mask = Image.new("L", (side, side))
+        ImageDraw.Draw(mask).rounded_rectangle(
+            tuple(round(value * scale) for value in bounds),
+            radius=round(radius * scale), fill=255,
         )
+        paint(mask, fill)
 
-    # Custom geometry, rather than a system font, makes the identity portable.
-    # The W has open counters and wide white stems at 16px.
-    points = [
-        (48, 81), (74, 81), (93, 145), (115, 99), (137, 99),
-        (160, 145), (181, 81), (207, 81), (174, 181),
-        (149, 181), (126, 135), (103, 181), (78, 181),
-    ]
-    if size <= 24:
-        points = [
-            (43, 79), (72, 79), (92, 145), (114, 98), (138, 98),
-            (160, 145), (182, 79), (211, 79), (176, 183),
-            (148, 183), (126, 139), (104, 183), (76, 183),
-        ]
-    draw.polygon([box(point) for point in points], fill=(255, 255, 255, 255))
+    def rounded_polygon(points, radius):
+        result = []
+        for i, vertex in enumerate(points):
+            def toward(point):
+                dx, dy = point[0] - vertex[0], point[1] - vertex[1]
+                ratio = radius / math.hypot(dx, dy)
+                return vertex[0] + dx * ratio, vertex[1] + dy * ratio
 
-    # A short mint signal sits above the right stem. It stays distinct from
-    # the white letter even in the optically adjusted smallest frames.
-    draw.rounded_rectangle(
-        box((176, 52, 211, 66)),
-        radius=round(7 * scale),
-        fill=(93, 239, 207, 255),
-    )
+            a, b = toward(points[i - 1]), toward(points[(i + 1) % len(points)])
+            for step in range(9):
+                t = step / 8
+                result.append(((1 - t) ** 2 * a[0] + 2 * (1 - t) * t * vertex[0] + t * t * b[0],
+                               (1 - t) ** 2 * a[1] + 2 * (1 - t) * t * vertex[1] + t * t * b[1]))
+        return result
+
+    # A single enclosing core keeps the four modules legible at notification sizes.
+    small = size <= 24
+    points = rounded_polygon([(128, 16), (226, 72), (226, 184), (128, 240), (30, 184), (30, 72)], 13)
+    if not small:
+        polygon([(x, y + 6) for x, y in points], "#36358F")
+    polygon(points, ("#8B89FF", "#3F51D4"))
+    if not small:
+        polygon(rounded_polygon([(128, 24), (219, 76), (219, 181), (128, 232), (37, 181), (37, 76)], 10),
+                ("#8E9EFF", "#4E55DE"))
+    edge = 61 if small else 62
+    radius = 10 if small else 11
+    rectangle((edge, edge, 122, 122), radius, "#F4F7FF")
+    rectangle((135, edge, 195, 122), radius, ("#9EFFF2", "#51D7E9"))
+    rectangle((edge, 135, 122, 195), radius, ("#D9DEFF", "#B8C8FF"))
+    rectangle((135, 135, 195, 195), radius, "#F4F7FF")
     image = image.resize((size, size), Image.Resampling.LANCZOS)
-    # Remove sub-visible Lanczos ringing in fully transparent outside pixels.
-    image.putalpha(image.getchannel("A").point(lambda value: 0 if value <= 2 else value))
+    # Snap sub-visible ringing at both ends of the intended alpha coverage.
+    image.putalpha(image.getchannel("A").point(lambda value: 0 if value <= 2 else 255 if value >= 248 else value))
     return image
 
 
