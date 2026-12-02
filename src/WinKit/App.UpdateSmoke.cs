@@ -62,7 +62,11 @@ public partial class App
         {
             window.Show();
             model.AutomaticChecksEnabled = false;
-            model.CheckAsync(false).GetAwaiter().GetResult();
+            // Preference initialization resumes on the UI dispatcher; keep pumping before reading its result.
+            var automaticCheck = model.CheckAsync(false);
+            WaitWhileBusy(() => !automaticCheck.IsCompleted, 15000);
+            Require(automaticCheck.IsCompleted, "自动检查偏好初始化未结束");
+            automaticCheck.GetAwaiter().GetResult();
             Require(handler.CheckCount == 0 && !model.IsVisible, "关闭自动检查后仍发出请求或提示");
             handler.FailCheckOnce = true;
             model.EntryCommand.Execute(null);

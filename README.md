@@ -571,7 +571,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/StartupProbe/Invoke-St
 `v*` 标签或主工作流手动指定现有 `release_tag` 时会创建/更新对应 Release；手动留空则只构建验收，不发布。已有 Release 重发只替换附件并保留正文；仅不存在的 Release 生成通用下载说明及自动提交说明。build job 仅有 `contents: read`，独立 publish job 在非 PR 且标签非空时使用 `contents: write`；公开更新验证等待构建和发布完成。主构建限时 45 分钟；以工作流断言和本次运行日志为准，以下不是当前工作树已通过测试的声明。
 
 1. **服务层自测**：`tools/Probe --selftest`、`--diff-disk-selftest`、`--ui-settings-selftest`、`--recovery-selftest`、`--selftest-cleanup-selftest` 与 npm、软件快照、结果集、注册表剩余审查、导航生命周期、报告缓存专项，暴露面、监测、进程、环境变量、处置、网络写入、右键菜单写入回滚、安全处置/备份写入与快照预写日志夹具，以及在专用 TEMP 下引用 Release 产品 DLL 的 IntegrationProbe 与 PerformanceProbe，返回非零即失败；另检查产物完整性标签、启动身份策略、有时限的进程等待与工作区清理隔离夹具。用例数随代码变化，不固定为某个总数。上述自测参数属于 Probe，不是 `WinKit.exe` 的参数。
-2. **界面离屏自检**：从同一源码生成隔离的布局夹具，运行 `asInvoker`、win-x64 单 EXE；普通 `master` 推送使用框架依赖格式，其余构建使用自包含格式。夹具仅在源码副本中替换截图辅助实现，并按包格式选择更新界面验收路径，绝不发布。Release 使用未经该替换的正式 EXE，并单独验收嵌入清单与默认普通启动。布局夹具检查进程退出码、`SMOKE OK`、模块渲染数量达到工作流要求及关键模块数据、空态/错误原因。另检查列宽拖动、子视图隐藏、应用操作列未挤压或横向溢出、拖放过滤器与原生接收器状态（不等于实际跨完整性拖放）、非模态导航/可撤销反馈，以及 15 页错误提示均不遮挡操作按钮。
+2. **界面离屏自检**：从同一源码生成隔离的布局夹具，运行 `asInvoker`、win-x64 单 EXE；普通 `master` 推送使用框架依赖格式，其余构建使用自包含格式。夹具仅在源码副本中替换截图辅助实现，并按包格式选择更新界面验收路径，绝不发布。Release 使用未经该替换的正式 EXE，并单独验收嵌入清单与默认普通启动。布局夹具检查进程退出码、`SMOKE OK`、模块渲染数量达到工作流要求及关键模块数据、空态/错误原因。另检查列宽拖动、子视图隐藏、应用操作列未挤压或横向溢出、拖放过滤器与原生接收器状态（不等于实际跨完整性拖放）、非模态导航/可撤销反馈，以及 18 页错误提示均不遮挡操作按钮。
 3. **更新协议与替换事务**：普通 `master` 推送运行无需 EXE 的 `--preferences-only` 偏好、时钟和文件锁回归；界面夹具还验证框架依赖下载被生产校验拒绝、缓存清空、不能重启且窗口与 PATH 草稿保留。完整协议、成功就绪后的界面交互和替换事务在 PR、标签及手动构建中使用自包含 EXE 验证。更新探针检查正式版筛选、来源及重定向限制、24 小时节流、流式进度、取消/失败清理、版本与自包含单文件校验，并拒绝同版本的框架依赖 EXE；下载合同还覆盖缓存保留、检查/下载阶段超时、证书连接失败反馈与单响应读取令牌复用；事务探针覆盖原路径替换、占用、取消、闲置助手清扫、busy 管道传播、更新结果通知、硬链接/目录重解析点防护，以及失败保留原文件和成功后的临时保护清理。IntegrationProbe 另覆盖取消已提交更新后的准备令牌与重启状态通知。
 4. **发布清单与普通启动核对**：直接读取 exe 中嵌入的清单，要求 `level="asInvoker"`，拒绝 `level="requireAdministrator"`；最终命名的 EXE 还必须无参数、默认环境通过真实主窗口交互和正常关闭检查，并核对进程 SID 与完整性。这用于验证启动权限模型，不用于保证 SmartScreen 行为。
 5. **公开包真实更新**：标签发行完成后，在独立 Windows job 中运行低版本单 EXE 探针，通过生产服务从本仓库正式 Release 下载新版，完成助手就绪、旧进程退出、同路径替换和新 GUI 启动；核对 SHA-256、版本、用户 SID、完整性级别、更新成功提示以及临时保护清理。探针仅在自己创建的 GUID 临时目录运行，不替换用户已有程序。
@@ -587,7 +587,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/StartupProbe/Invoke-St
 - `elevation: ... navigation=nonmodal` / `ux-interactions: ... result=OK`：浏览走正常的非模态导航路径，并检查权限说明与可撤销反馈状态。
 - `ux-backup` / `ux-path` / `ux-diff` / `ux-close`：分别验证完整恢复预览与内容变化拒绝、分作用域草稿和冲突保留、结果与比较范围绑定，以及操作完成后安全关闭。
 - `ux-update: ... result=OK`：在真实更新面板操作按钮，验证手动检查失败重试、更新说明、下载取消/重试/校验、操作忙碌保护、助手就绪后才允许关闭，以及 PATH 草稿丢弃提醒；网络边界使用隔离夹具。
-- `ux-errors: pages=15 buttons=unobstructed result=OK`：逐页显示真实错误提示，检查其不遮挡任何可见操作按钮；本地 `--smoke` 同时保存截图，CI 布局夹具只记录尺寸。
+- `ux-errors: pages=18 buttons=unobstructed result=OK`：逐页显示真实错误提示，检查其不遮挡任何可见操作按钮；本地 `--smoke` 同时保存截图，CI 布局夹具只记录尺寸。
 - `theme: ... visual=True result=OK`：在同一真实窗口验证浅色/深色背景与已创建文本的前景同步切换。
 
 失败时可查看上传的 `smoke-log` artifact，其中包括 `smoke-out/smoke.log`、`ci/text-smoke/fixture.json` 以及标准输出/错误，不含截图；权限相关写入与真实桌面操作仍需在相应桌面权限下验证。

@@ -679,7 +679,9 @@ public partial class App : Application
                     var smokeTarget = SmokeUninstallTarget(outputDir);
                     appVm.ShowUninstallCenter = true;
                     appVm.UninstallCenter.AcceptPath(smokeTarget);
-                    Pump(1500);
+                    WaitWhileBusy(() => appVm.UninstallCenter.IsBusy, 45000);
+                    if (appVm.UninstallCenter.IsBusy) throw new TimeoutException("卸载目录识别超时");
+                    Pump();
                     window.UpdateLayout();
                     Pump();
                     Capture(window, outputDir, "apps-uninstall", log);
@@ -701,6 +703,9 @@ public partial class App : Application
                             ?? throw new InvalidOperationException("没有找到粘贴路径按钮"));
                         var same = string.Equals(appVm.UninstallCenter.TargetPath, smokeTarget, StringComparison.OrdinalIgnoreCase);
                         if (!same) throw new InvalidOperationException("粘贴动作没有重新识别夹具路径");
+                        WaitWhileBusy(() => appVm.UninstallCenter.IsBusy, 45000);
+                        if (appVm.UninstallCenter.IsBusy) throw new TimeoutException("粘贴后的卸载目录识别超时");
+                        Pump();
                         log.AppendLine($"  paste: ok=True source=isolated-input target=\"{OneLine(appVm.UninstallCenter.TargetPath)}\" kind=\"{OneLine(appVm.UninstallCenter.TargetKindText)}\" same={same}");
                         InvokeButton(FindVisibleButton(window, b => ReferenceEquals(b.Command, appVm.UninstallCenter.ScanCommand))
                             ?? throw new InvalidOperationException("找不到有效目标的残留扫描操作"));
@@ -757,8 +762,8 @@ public partial class App : Application
                 }
             }
 
-            if (errorPagesChecked != 15)
-                throw new InvalidOperationException($"错误布局自检覆盖不完整：预期15页，实际{errorPagesChecked}页");
+            if (errorPagesChecked != 18)
+                throw new InvalidOperationException($"错误布局自检覆盖不完整：预期18页，实际{errorPagesChecked}页");
             log.AppendLine($"  ux-errors: pages={errorPagesChecked} buttons=unobstructed result=OK");
             NavigateSmoke(window, vm, vm.NavItems.First(n => n.Key == "env"));
             log.AppendLine(ThemeCheck(window, outputDir, log));

@@ -396,8 +396,8 @@ jobs:
           if ($log -notmatch $updatePattern -or $log -match "ux-update: fixture=(?!$updateFixture )") {
             $failures += "更新界面没有验收所选包格式的预期结果"
           }
-          if ($log -notmatch 'ux-errors: pages=15 buttons=unobstructed result=OK') {
-            $failures += "15页错误提示未全部通过遮挡检查"
+          if ($log -notmatch 'ux-errors: pages=18 buttons=unobstructed result=OK') {
+            $failures += "18页错误提示未全部通过遮挡检查"
           }
           if ($log -notmatch 'theme: .*visual=True result=OK') {
             $failures += "真实窗口的深浅主题切换失败"
